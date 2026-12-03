@@ -3,8 +3,8 @@
  * Um único pedido a cada 20 s por ativação, TTL 90 s, mantendo estado no Postgres
  * para consistência no PM2 cluster. O resolver verifica a alternativa e autenticação.
  */
-import { QueryTypes, Op } from 'sequelize';
-import { Activation, PartnerCode, ProviderHealth } from '../../db/models/index.js';
+import { QueryTypes } from 'sequelize';
+import { Activation, PartnerCode } from '../../db/models/index.js';
 import { serversForCode } from './code-pool.service.js';
 import { getServicePlan } from '../service-plans/plan.service.js';
 import { sequelize } from '../../db/sequelize.js';
@@ -34,8 +34,6 @@ export async function requestDeviceFailover(activationId) {
   if (!pool.some(p=>p.id===selected.id)) throw new AppError(409,'PROVIDER_OUT_OF_POOL','Servidor selecionado não pertence ao pool autorizado.');
   const others = pool.filter(p=>p.id!==selected.id && p.status==='active');
   if (!others.length) throw new AppError(409,'NO_ALTERNATIVE','Não há servidor alternativo autorizado.');
-  const healthy = await ProviderHealth.findAll({where:{providerId:{[Op.in]:others.map(p=>p.id)},state:{[Op.in]:['healthy','slow']},lastCheckedAt:{[Op.gt]:new Date(Date.now()-180000)}},attributes:['providerId'],raw:true});
-  if (!healthy.length) throw new AppError(409,'NO_HEALTHY_ALTERNATIVE','Nenhuma alternativa saudável confirmada.');
   const [saved] = await sequelize.query(`INSERT INTO device_failover_requests
     (activation_id,avoid_provider_id,requested_at,expires_at)
     VALUES (:aid,:provider,now(),now()+interval '90 seconds')
@@ -43,7 +41,7 @@ export async function requestDeviceFailover(activationId) {
       SET avoid_provider_id=EXCLUDED.avoid_provider_id,
           requested_at=EXCLUDED.requested_at, expires_at=EXCLUDED.expires_at
     WHERE device_failover_requests.requested_at<now()-interval '20 seconds'
-    RETURNING activation_id`, {replacements:{aid:activationId,provider:selected.id},type:QueryTypes.SELECT});
+    RETURNING requested_at::text AS "requestedAt"`, {replacements:{aid:activationId,provider:selected.id},type:QueryTypes.SELECT});
   if (!saved) return {ok:true,accepted:false,reason:'cooldown'};
   // Confirma credenciais na alternativa ANTES de interromper o player. Se o teste
   // falhar, desfaz apenas a intenção desta tentativa. Nunca transmite credenciais
@@ -56,7 +54,7 @@ export async function requestDeviceFailover(activationId) {
       return {ok:true,accepted:true,reason:'alternative_verified'};
   } catch { /* fallback seguro abaixo */ }
   await sequelize.query(`DELETE FROM device_failover_requests
-    WHERE activation_id=:aid AND avoid_provider_id=:provider`,{replacements:{aid:activationId,provider:selected.id}});
+    WHERE activation_id=:aid AND avoid_provider_id=:provider AND requested_at=CAST(:requestedAt AS timestamptz)`,{replacements:{aid:activationId,provider:selected.id,requestedAt:saved.requestedAt}});
   throw new AppError(409,'ALTERNATIVE_UNVERIFIED','Não foi possível autenticar em outra origem; a TV não foi interrompida.');
 }
 export async function cleanupDeviceFailover() {

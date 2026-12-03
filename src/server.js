@@ -8,6 +8,9 @@ import { startPresence, stopPresence, countOnline } from "./modules/devices/pres
 import { attachRealtime, broadcastDevicePresence } from "./realtime/socket.js";
 import { startDeviceChangeBus, stopDeviceChangeBus } from "./realtime/change-bus.js";
 import { broadcastDeviceHint } from "./realtime/device-channel.js";
+import { clearResolutionCache } from "./modules/provider-monitor/resolve.service.js";
+import { clearMirrorAuth } from "./modules/mirror/mirror.cache.js";
+import { clearMediaResolutionCache } from "./shared/nginx-media.js";
 import dotenv from "dotenv";
 import { pruneRemoteCommands } from './realtime/remote-control.service.js';
 import { cleanupDeviceFailover } from './modules/provider-monitor/device-failover.service.js';
@@ -23,7 +26,14 @@ const server = app.listen(env.port, env.bindHost, () => {
   for (const warning of proxyConfigurationWarnings(env)) console.warn(`[proxy] ${warning}`);
 });
 const stopRealtime = attachRealtime(server);
-startDeviceChangeBus(msg => broadcastDeviceHint(msg, false));
+startDeviceChangeBus(msg => {
+  if (msg.topic === "dns-failover") {
+    clearResolutionCache();
+    clearMirrorAuth();
+    clearMediaResolutionCache();
+  }
+  broadcastDeviceHint(msg, false);
+});
 // Envio de APKs grandes (painel admin → Downloads): o padrão do Node (5 min para receber a requisição inteira) corta
 // uploads em conexões lentas. Configurável: DOWNLOAD_UPLOAD_TIMEOUT_MIN (padrão 30).
 server.requestTimeout = (Number.parseInt(process.env.DOWNLOAD_UPLOAD_TIMEOUT_MIN ?? "", 10) || 30) * 60_000;

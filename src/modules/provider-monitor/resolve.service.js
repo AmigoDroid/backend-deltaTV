@@ -12,8 +12,9 @@ import { serversForCode } from "./code-pool.service.js";
 import {getServicePlan} from "../service-plans/plan.service.js";
 
 // A seleção ocorre na abertura/atualização do catálogo, NUNCA em cada segmento de vídeo.
-// Sem fila de espera: sob pico, usa o servidor original para manter latência da API baixa.
+// A troca só entrega uma reserva autorizada após validar a conta desta ativação.
 const enabled = () => process.env.PROVIDER_MONITOR_ENABLED === "true" && process.env.PROVIDER_SMART_RESOLVER !== "false";
+let cacheGeneration = 0;
 const HEALTH_MS = 20_000, VERIFY_OK_MS = 600_000, VERIFY_BAD_MS = 30_000;
 const MAX_CHECKS = 3500, MAX_HEALTH = 1000, MAX_SIMULTANEOUS = 6;
 const validations = new Map(), healthCache = new Map();
@@ -21,44 +22,49 @@ const inFlight = new Map();
 let verifying = 0;
 const put = (m,k,v,limit) => {m.delete(k);m.set(k,v);if(m.size>limit)m.delete(m.keys().next().value);};
 const keyOf = (p,username,password) => createHash("sha256").update(`${p.id}\0${p.baseUrl}\0${username}\0${password}`).digest("hex");
-export function clearResolutionCache() { validations.clear(); healthCache.clear();}
+export function clearResolutionCache() { cacheGeneration++; validations.clear(); healthCache.clear();}
 
 async function statesOf(servers) {
   const ids = servers.map(s=>s.id);
   const key=ids.slice().sort().join(",");
   const hit=healthCache.get(key);
   if(hit && Date.now()-hit.at<HEALTH_MS)return hit.states;
+  const generation = cacheGeneration;
   const rows=await ProviderHealth.findAll({where:{providerId:ids},attributes:["providerId","state","latencyMs","lastCheckedAt"],raw:true});
   const states=new Map(rows.map(r=>[r.providerId,r]));
+  if (generation !== cacheGeneration) return statesOf(servers);
   put(healthCache,key,{at:Date.now(),states},MAX_HEALTH);
   return states;
 }
 
-async function verifyAlternative(server, username, password) {
+async function verifyAlternative(server, username, password, fresh = false) {
   const key=keyOf(server,username,password), now=Date.now();
   const old=validations.get(key);
-  if(old && now-old.at < (old.ok?VERIFY_OK_MS:VERIFY_BAD_MS))return old.ok;
+  if(old && (!fresh || !old.ok) && now-old.at < (old.ok?VERIFY_OK_MS:VERIFY_BAD_MS))return old.ok;
   if(inFlight.has(key))return inFlight.get(key);
   if(verifying>=MAX_SIMULTANEOUS)return false;
   verifying++;
+  const generation = cacheGeneration;
   const pending=(async()=>{
-    let res;
+    let res, ok = false;
     try {
-      const api = xtreamApiUrl(server.baseUrl);
+      const api = xtreamApiUrl(new URL(server.baseUrl).origin);
       api.searchParams.set("username", username);
       api.searchParams.set("password", password);
       const url = api.toString();
       // Não seguir redirects: credenciais não devem ser encaminhadas para outro domínio.
-      res=await safeGet(url,{maxRedirects:0,timeoutMs:1800,headers:{"user-agent":"DeltaTV-Resolver/1.0",accept:"application/json"}});
+      res=await safeGet(url,{maxRedirects:0,timeoutMs:1800,signal:AbortSignal.timeout(1800),headers:{"user-agent":"DeltaTV-Resolver/1.0",accept:"application/json"}});
       if(res.statusCode!==200)return false;
       let size=0, chunks=[];
       for await(const chunk of res){size+=chunk.length;if(size>32*1024)return false;chunks.push(chunk);}
       const ui=JSON.parse(Buffer.concat(chunks).toString("utf8"))?.user_info;
-      const ok=Number(ui?.auth)===1 && String(ui?.status??"Active").toLowerCase()==="active";
-      put(validations,key,{at:Date.now(),ok},MAX_CHECKS);
-      return ok;
+      ok=Number(ui?.auth)===1 && String(ui?.status??"Active").toLowerCase()==="active";
+      return ok && generation === cacheGeneration;
     }catch{return false;}
-    finally{res?.destroy();}
+    finally{
+      res?.destroy();
+      if (generation === cacheGeneration) put(validations,key,{at:Date.now(),ok},MAX_CHECKS);
+    }
   })().finally(()=>{verifying--;inFlight.delete(key);});
   inFlight.set(key,pending);
   return pending;
@@ -107,6 +113,7 @@ export async function resolveForActivation(activation, original, credentials) {
     }
     // Consulta as prioridades uma única vez, incluindo falha relatada pela TV.
     const [preferences] = await sequelize.query(`SELECT
+      (SELECT provider_id FROM device_provider_routes WHERE activation_id=:aid) AS "lastProviderId",
       (SELECT provider_id FROM device_dns_overrides WHERE activation_id=:aid AND expires_at>now()) AS "deviceProviderId",
       (SELECT provider_id FROM code_dns_emergencies WHERE code_id=:codeId AND expires_at>now()) AS "codeProviderId",
       (SELECT avoid_provider_id FROM device_failover_requests WHERE activation_id=:aid AND expires_at>now()) AS "avoidProviderId"`,
@@ -115,23 +122,26 @@ export async function resolveForActivation(activation, original, credentials) {
     // A emergência pode utilizar uma DNS fora da pool quando o limite já está cheio,
     // SEM excluir permanentemente as associações anteriores do código.
     const servers=(await serversForCode(code,{extraProviderId:preferences?.codeProviderId})).map(server => webProvider(server, activation));
-    if(!servers.length)return {provider:original,verified:false};
+    if(!servers.length)return {provider:null,verified:false};
     const states=await statesOf(servers);
     const originalHealth=states.get(original?.id);
-    const fallback={provider:servers.some(s=>s.id===original?.id) && originalHealth?.state!=="down"?original:null,verified:false};
+    const previousId = preferences?.lastProviderId || original?.id;
+    const recovering = Boolean(avoidId) || originalHealth?.state === "down" || states.get(previousId)?.state === "down";
+    const canReuseOriginal = !recovering && original?.id === previousId;
+    const fallback={provider:canReuseOriginal && servers.some(s=>s.id===original?.id) && originalHealth?.state!=="down"?original:null,verified:false};
     // Precedência: override da ativação > emergência por código > seleção automática.
     // Não sobrepor erro relatado pelo aparelho ou DNS confirmada como down.
     const deviceForced=servers.find(s=>s.id===preferences?.deviceProviderId && s.status==='active');
     if(deviceForced && deviceForced.id!==avoidId && states.get(deviceForced.id)?.state!=='down' &&
-      (deviceForced.id===original?.id || await verifyAlternative(deviceForced,credentials.username,credentials.password))) {
+      (canReuseOriginal && deviceForced.id===original?.id || await verifyAlternative(deviceForced,credentials.username,credentials.password,deviceForced.id!==previousId))) {
       await rememberSelectedProvider(activation.id,deviceForced.id).catch(()=>{});
-      return {provider:deviceForced,verified:deviceForced.id!==original?.id};
+      return {provider:deviceForced,verified:!canReuseOriginal || deviceForced.id!==original?.id};
     }
     const forced=servers.find(s=>s.id===preferences?.codeProviderId && s.status==='active');
     if(forced && forced.id!==avoidId && states.get(forced.id)?.state!=='down' &&
-      (forced.id===original?.id || await verifyAlternative(forced,credentials.username,credentials.password))) {
+      (canReuseOriginal && forced.id===original?.id || await verifyAlternative(forced,credentials.username,credentials.password,forced.id!==previousId))) {
       await rememberSelectedProvider(activation.id,forced.id).catch(()=>{});
-      return {provider:forced,verified:forced.id!==original?.id};
+      return {provider:forced,verified:!canReuseOriginal || forced.id!==original?.id};
     }
     const now=Date.now();
     const freshMs = (await freshnessWindowSeconds()) * 1000;
@@ -140,28 +150,33 @@ export async function resolveForActivation(activation, original, credentials) {
       .sort((a,b)=>(states.get(a.id).state === "slow")-(states.get(b.id).state === "slow")
         || (states.get(a.id).latencyMs??99999)-(states.get(b.id).latencyMs??99999)
         || a.priority-b.priority);
+    if (recovering) {
+      // Reserva sem medição recente só entra após autenticação nesta chamada.
+      const rankedIds = new Set(ranked.map(server => server.id));
+      ranked.push(...servers.filter(server => server.status === "active" && server.id !== avoidId &&
+        states.get(server.id)?.state !== "down" && !rankedIds.has(server.id)));
+    }
     if(!ranked.length)return fallback;
     // Cada GET /client/xtream prioriza a menor latência saudável medida.
     // O cache de 60s do Roku evita requisições repetitivas; o "pin" de 120s
     // não pode sobrepor uma rota comprovadamente mais rápida na reconexão.
     const selected = ranked[0];
-    if(selected.id===original?.id){
+    if(canReuseOriginal && selected.id===original?.id){
       await rememberSelectedProvider(activation.id, selected.id).catch(e=>console.warn("[smart-resolver] estado atual",e.message));
       return {provider:selected,verified:false};}
     // Tenta progressivamente alternativas saudáveis dentro do orçamento de latência.
     // Cada validação possui timeout individual; não bloquear o catálogo indefinidamente.
     const deadline = Date.now() + 5500;
-    const candidates = [selected, ...ranked.filter(s => s.id !== selected.id && s.id !== original?.id)];
-    for (const candidate of candidates.slice(0, 4)) {
+    for (const candidate of ranked) {
       if (Date.now() >= deadline) break;
-      if (await verifyAlternative(candidate, credentials.username, credentials.password)) {
+      if (await verifyAlternative(candidate, credentials.username, credentials.password, candidate.id !== previousId)) {
         await rememberSelectedProvider(activation.id,candidate.id).catch(e=>console.warn("[smart-resolver] estado atual",e.message));
         return { provider: candidate, verified: true };
       }
     }
     return fallback;
   } catch(e) {
-    console.warn("[smart-resolver] fallback seguro",e.message);
-    return {provider:original,verified:false};
+    console.warn("[smart-resolver] erro de resolução",e.message);
+    throw e;
   }
 }

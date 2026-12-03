@@ -1,12 +1,12 @@
 /**
  * DeltaTV: canal de controle/telemetria dos aparelhos.
  * Roku 16+: WebSocket TLS (roWebSocket).
- * Roku legado: HTTPS long-poll (NÃO é um WebSocket RFC 6455).
+ * Roku legado: consulta HTTPS com resposta imediata.
  * A transmissão de mídia NÃO passa por aqui.
  */
 import { WebSocket, WebSocketServer } from 'ws';
-import { Op } from 'sequelize';
-import { Activation, DeviceSession } from '../db/models/index.js';
+import { Op, QueryTypes } from 'sequelize';
+import { Activation, DeviceSession, sequelize } from '../db/models/index.js';
 import { verifyJwt } from '../shared/crypto.js';
 import { observe, ipFamily } from '../modules/connection-audit/service.js';
 import { telemetrySchema } from '../modules/connection-audit/routes.js';
@@ -28,10 +28,7 @@ function clientIp(req) {
 }
 const MAX_PEERS = Math.min(10000, Math.max(100, Number(process.env.DEVICE_WS_MAX_PEERS) || 5000));
 const RECHECK_MS = 30000;
-const MAX_PENDING_POLLS = Math.min(8000, Math.max(100, Number(process.env.DEVICE_POLL_MAX_WAITERS) || 4500));
-const POLL_MS = 40000; // menos consultas de reautenticacao; Nginx timeout >= 60s
 const peers = new Set();
-const waiting = new Set();
 const recent = [];
 // Só metadados e RTT; não armazenar tokens, URL completa ou payload de mídia.
 const deviceLinks = new Map();
@@ -126,7 +123,6 @@ export function broadcastDeviceHint({ topic = 'devices', activationId = null, pa
     if (hint.topic === 'remote-command' && Number(peer.build) >= 66) void deliverCommands(peer);
     else safeSend(peer.ws, hintPacket(hint));
   }
-  for (const waiter of [...waiting]) if (isRelevant(hint, waiter.activationId, waiter.partnerId, waiter.codeId)) waiter.finish();
   if (propagate) publishDeviceChange(hint);
 }
 
@@ -141,7 +137,7 @@ async function deliverCommands(peer) {
 }
 
 export function currentSequence() { return sequence; }
-export function currentDeviceChannelStats() { return { websocket: peers.size, waitingPolls: waiting.size, sequence }; }
+export function currentDeviceChannelStats() { return { websocket: peers.size, waitingPolls: 0, sequence }; }
 
 /** Checa a sessão real no banco; o token de auditoria isoladamente não autoriza comandos. */
 export async function authorizeDevice(token) {
@@ -156,7 +152,7 @@ export async function authorizeDevice(token) {
   return { sessionId: session.id, activationId: activation.id, deviceId: activation.deviceId, partnerId: activation.partnerId, codeId: activation.partnerCodeId, tokenExp: claims.exp * 1000 };
 }
 
-// O long-poll reautentica a cada ~40 s por TV (2 consultas ao banco). Cache curto: revogacao vale em ate 20 s,
+// Cache curto de autenticação: a revogação vale em até 20 s,
 // o WSS ja revalida sessoes a cada 30 s de qualquer forma.
 const AUTH_TTL_MS = 20000;
 const authCache = new Map();
@@ -312,14 +308,45 @@ export function createDeviceWebSocketServer() {
     },
     stop() {
       clearInterval(timer);
-      for (const waiter of [...waiting]) waiter.finish();
       for (const p of [...peers]) p.ws.close(1001, 'Server shutdown');
       wss.close();
     },
   };
 }
 
-/** Emulação segura em Roku legado. O GET fica aberto até 18s, sem consultas repetidas ao banco. */
+// Uma leitura compartilhada por processo recupera quedas após perda do aviso,
+// reinício ou mudança de worker no PM2. Só lê medições já feitas pelo monitor.
+let downByPartner = new Map(), downUntil = 0, downRead;
+async function downProvidersForLegacy(partnerId) {
+  if (!partnerId || process.env.PROVIDER_MONITOR_ENABLED !== 'true' ||
+      process.env.PROVIDER_SMART_RESOLVER === 'false') return [];
+  if (Date.now() >= downUntil && !downRead) {
+    downRead = sequelize.query(`SELECT p.partner_id AS "partnerId", p.id
+      FROM provider_health h JOIN partner_providers p ON p.id = h.provider_id
+      WHERE h.state = 'down' AND p.status = 'active' AND p.deleted_at IS NULL
+      ORDER BY p.partner_id, p.id`, {type: QueryTypes.SELECT})
+      .then(rows => {
+        const grouped = new Map();
+        for (const row of rows) {
+          if (!grouped.has(row.partnerId)) grouped.set(row.partnerId, []);
+          grouped.get(row.partnerId).push(row.id);
+        }
+        downByPartner = grouped;
+        downUntil = Date.now() + 10000;
+      })
+      .catch(err => {
+        // Falha de leitura não impede a entrega dos eventos recentes.
+        downByPartner = new Map();
+        downUntil = Date.now() + 3000;
+        console.warn('[device-poll] saúde das origens', err.message);
+      })
+      .finally(() => { downRead = null; });
+  }
+  if (downRead) await downRead;
+  return downByPartner.get(partnerId) || [];
+}
+
+/** Consulta legada: devolve os avisos já disponíveis nesta requisição. */
 export async function legacyPoll(req, res) {
   let auth;
   try {
@@ -332,25 +359,22 @@ export async function legacyPoll(req, res) {
   deviceOnline(auth.activationId, { ip: req.ip, launchId: req.query.launchId, model: req.query.model, osMajor: Number(req.query.osMajor) });
   const requested = Number(req.query.since);
   const since = Number.isSafeInteger(requested) && requested >= 0 ? requested : 0;
-  const hints = readHints(since, auth.activationId, auth.partnerId, auth.codeId);
   res.set('Cache-Control', 'no-store, no-transform').set('X-Accel-Buffering', 'no');
-  if (hints.length) { res.json({ ok: true, sequence, hints }); return; }
-  // Capacidade cheia: antes respondia 200 vazio imediatamente e a TV repetia o pedido em laco. Agora pede espera longa.
-  if (waiting.size >= MAX_PENDING_POLLS) {
-    res.status(503).set('Retry-After', String(30 + Math.floor(Math.random() * 30))).json({ ok: false, code: 'BUSY' });
-    return;
+  const available = readHints(since, auth.activationId, auth.partnerId, auth.codeId);
+  if (available.some(h => h.topic === 'dns-failover')) return res.json({ok:true, sequence, hints:available});
+  // Ler o cursor e seus eventos juntos, depois do await, para jamais avançar
+  // sobre um comando ou uma queda recebida durante a consulta ao banco.
+  const down = await downProvidersForLegacy(auth.partnerId);
+  const hints = readHints(since, auth.activationId, auth.partnerId, auth.codeId);
+  const link = deviceLinks.get(String(auth.activationId));
+  if (link && down.length && !hints.some(h => h.topic === 'dns-failover') &&
+      Date.now() >= (link.nextDnsReminder || 0)) {
+    // O app legado não informa a origem no poll. Ele compara o providerId
+    // recebido com o que está usando. Alternar evita perder avisos no SceneGraph.
+    const index = (link.dnsReminderIndex || 0) % down.length;
+    hints.push(hintPacket({topic:'dns-failover', providerId:down[index]}));
+    link.dnsReminderIndex = index + 1;
+    link.nextDnsReminder = Date.now() + (down.length === 1 ? 20000 : 5000);
   }
-  let done = false;
-  const waiter = { activationId: auth.activationId, partnerId: auth.partnerId, codeId:auth.codeId, finish: null };
-  const finish = () => {
-    if (done) return;
-    done = true;
-    clearTimeout(timer);
-    waiting.delete(waiter);
-    if (!res.destroyed && !res.writableEnded) res.json({ ok: true, sequence, hints: readHints(since, auth.activationId, auth.partnerId, auth.codeId) });
-  };
-  const timer = setTimeout(finish, POLL_MS);
-  waiter.finish = finish;
-  waiting.add(waiter);
-  res.on('close', () => { done = true; clearTimeout(timer); waiting.delete(waiter); });
+  return res.json({ ok: true, sequence, hints });
 }

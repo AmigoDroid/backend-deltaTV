@@ -11,7 +11,7 @@ test('emergência preserva associações antigas e expira prioridade fora da poo
   assert.match(pool, /extraProviderId/);
   assert.match(pool, /partnerId:code\.partnerId,status:'active'/);
   assert.match(resolver, /extraProviderId:preferences\?\.codeProviderId/);
-  assert.match(resolver, /verifyAlternative\(forced,credentials\.username,credentials\.password\)/);
+  assert.match(resolver, /verifyAlternative\(forced,credentials\.username,credentials\.password[,)]/);
 });
 test('servidor novo e prioridade pertencem à mesma transação',()=>{
   const svc=source('modules/provider-monitor/emergency.service.js');

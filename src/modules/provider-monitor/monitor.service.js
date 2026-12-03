@@ -1,3 +1,4 @@
+import { clearMediaResolutionCache } from "../../shared/nginx-media.js";
 import http from "node:http";
 import https from "node:https";
 import { Op, QueryTypes } from "sequelize";
@@ -94,6 +95,12 @@ async function updateOne(provider) {
     const latencyChanged = r.good && oldLatency != null &&
       Math.abs(effectiveLatency - oldLatency) >= Math.max(250, oldLatency * 0.4);
     await h.update({state,latencyMs:effectiveLatency,lastCheckedAt:r.sampledAt,lastGoodAt:r.good?r.sampledAt:h.lastGoodAt,failures,successes,lastError:r.error});
+    if (stateChanged && state === "down") {
+      clearResolutionCache();
+      clearMirrorAuth();
+      clearMediaResolutionCache();
+      await queueRefreshForDownProvider(provider.id, provider.partnerId).catch(e=>console.warn('[provider-monitor] aviso DNS',e.message));
+    }
     // Totalização horária, sem guardar cada resposta; falha de métrica não desliga failover.
     try { await noteProbe(provider.id,r); }
     catch (metricError) { console.warn('[provider-monitor] agregado de disponibilidade:', metricError.message); }
@@ -135,22 +142,15 @@ export async function monitorOnce() {
     await notifyExpiredEmergencies().catch(e=>console.warn('[provider-monitor] expiração DNS',e.message));
     if (!providers.length) return;
     const changedPartnerIds = new Set();
-    const newlyDown = new Set();
     let changedState = false;
     await workers(providers,async p=>{
       const result = await updateOne(p);
-      if (result.stateChanged) changedState = true;
-      if (result.stateChanged && result.state === "down") newlyDown.add(result.providerId);
+      if (result.stateChanged && result.state !== "down") changedState = true;
       if (result.notify) changedPartnerIds.add(p.partnerId);
     },CONCURRENCY);
     // Revalidar caches de roteamento só quando muda a disponibilidade.
     // Uma oscilação de latência não precisa invalidar as sessões existentes.
     if (changedState) { clearMirrorAuth();clearResolutionCache(); }
-    // Uma notificação autenticada por rede/origem DOWN. Nunca criar uma fila SQL por TV.
-    // Quem perdeu a notificação refaz a seleção na próxima conexão WSS/HTTPS.
-    for (const providerId of newlyDown) {
-      void queueRefreshForDownProvider(providerId).catch(e=>console.warn('[provider-monitor] aviso DNS',e.message));
-    }
     // Um único aviso por parceria e rodada, nunca um por TV nem por usuário.
     for (const partnerId of changedPartnerIds) {
       invalidatePartnerServerAlerts(partnerId);

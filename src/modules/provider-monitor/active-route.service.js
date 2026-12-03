@@ -26,12 +26,7 @@ export async function selectedProviderForDevice(activationId) {
  * A TV confere o providerId contra a origem selecionada e busca a nova rota
  * na API autenticada. WSS é imediato; Roku antigo usa o long-poll HTTPS existente.
  */
-export async function queueRefreshForDownProvider(providerId) {
-  const [provider] = await sequelize.query(`SELECT partner_id AS "partnerId" FROM partner_providers
-    WHERE id=:providerId AND status='active' AND deleted_at IS NULL LIMIT 1`,
-    { replacements:{providerId}, type:QueryTypes.SELECT });
-  if (!provider?.partnerId) return 0;
+export async function queueRefreshForDownProvider(providerId, partnerId) {
   const { broadcastDeviceHint } = await import('../../realtime/device-channel.js');
-  broadcastDeviceHint({topic:'dns-failover',partnerId:provider.partnerId,providerId});
-  return 1;
+  broadcastDeviceHint({topic:'dns-failover',partnerId,providerId});
 }

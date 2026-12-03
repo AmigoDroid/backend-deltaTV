@@ -129,5 +129,7 @@ export const clientWriteLimiter = limiter(60_000, 60, (req) => `clientwrite:${re
 // Heartbeat de presença: poucas chamadas por TV (a cada ~30 s). Chave = token (várias TVs atrás do mesmo NAT não competem).
 export const heartbeatLimiter = limiter(60_000, 20, (req) => {
   const bearer = (req.get("authorization") || "").slice(-64);
-  return `hb:${bearer || req.ip}`;
+  // O poll legado não disputa as 20 chamadas/min com comandos, ACK e telemetria.
+  const group = req.method === "GET" && req.path === "/realtime/poll" ? "hb-poll" : "hb";
+  return `${group}:${bearer || req.ip}`;
 });

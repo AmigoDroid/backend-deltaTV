@@ -39,15 +39,15 @@ export async function cachedMirrorAuth(token, load, ttlMs) {
   if (!p) {
     p = load()
       .then(({ activationId, value }) => {
-        put(token, { activationId, value, ttl: ttlMs });
+        if (inflight.get(token) === p) put(token, { activationId, value, ttl: ttlMs });
         return value;
       })
       .catch((error) => {
         // Só negações "de negócio" (AppError 4xx) ficam; falha de banco/rede não é cacheada.
-        if (error?.status >= 400 && error.status < 500) put(token, { error, ttl: Math.min(ttlMs, NEGATIVE_TTL_MS) });
+        if (inflight.get(token) === p && error?.status >= 400 && error.status < 500) put(token, { error, ttl: Math.min(ttlMs, NEGATIVE_TTL_MS) });
         throw error;
       })
-      .finally(() => inflight.delete(token));
+      .finally(() => { if (inflight.get(token) === p) inflight.delete(token); });
     inflight.set(token, p);
   }
   return p;

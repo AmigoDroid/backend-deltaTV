@@ -6,8 +6,10 @@ const source = relative => readFileSync(new URL(`../../src/${relative}`, import.
 test('avisos de DNS caído são agrupados por rede e não gravam milhares de comandos SQL', () => {
   const monitor = source('modules/provider-monitor/monitor.service.js');
   const notify = source('modules/provider-monitor/active-route.service.js');
-  assert.match(monitor, /for \(const providerId of newlyDown\)/);
-  assert.match(notify, /broadcastDeviceHint\(\{topic:'dns-failover',partnerId:provider\.partnerId,providerId\}\)/);
+  assert.match(monitor, /if \(stateChanged && state === "down"\)/);
+  const dispatch = monitor.indexOf("await queueRefreshForDownProvider(provider.id, provider.partnerId)");
+  assert.ok(dispatch >= 0 && dispatch < monitor.indexOf("await noteProbe(provider.id"));
+  assert.match(notify, /broadcastDeviceHint\(\{topic:'dns-failover',partnerId,providerId\}\)/);
   assert.doesNotMatch(notify, /INSERT INTO device_remote_commands/);
   assert.match(monitor, /SELECT DISTINCT provider_id FROM device_provider_routes/);
 });
