@@ -8,7 +8,9 @@ test('avisos de DNS caído são agrupados por rede e não gravam milhares de com
   const notify = source('modules/provider-monitor/active-route.service.js');
   assert.match(monitor, /if \(stateChanged && state === "down"\)/);
   const dispatch = monitor.indexOf("await queueRefreshForDownProvider(provider.id, provider.partnerId)");
-  assert.ok(dispatch >= 0 && dispatch < monitor.indexOf("await noteProbe(provider.id"));
+  assert.ok(dispatch >= 0 && dispatch < monitor.indexOf("await noteProbe(provider.id,r)"));
+  const fast = monitor.slice(monitor.indexOf("async onChanges(rows)"));
+  assert.ok(fast.indexOf("queueRefreshForDownProvider") >= 0 && fast.indexOf("queueRefreshForDownProvider") < fast.indexOf("ProviderHealthEvent.bulkCreate"));
   assert.match(notify, /broadcastDeviceHint\(\{topic:'dns-failover',partnerId,providerId\}\)/);
   assert.doesNotMatch(notify, /INSERT INTO device_remote_commands/);
   assert.match(monitor, /SELECT DISTINCT provider_id FROM device_provider_routes/);

@@ -1,3 +1,4 @@
+import { metricIds, readMetrics } from "./monitor-snapshot.js";
 import { emergencyRoutes } from "./emergency.routes.js";
 import {partnerPortalSales} from "../partner-portal-sales/sales.routes.js";
 import {contentPortalAccessGuard} from "../partner-portal-sales/sales.service.js";
@@ -71,7 +72,11 @@ r.get('/quality/servers',async(req,res)=>res.set('Cache-Control','no-store').jso
   servers:await providerQuality(req.user.partnerId),alerts:await recentQualityAlerts(req.user.partnerId),
   caveat:'Atribuição ao último servidor selecionado; redirects externos não são observados pelo gateway.'
 }));
-r.get("/overview",async(req,res)=>res.set("Cache-Control","no-store").json(await overview(req.user.partnerId)));
+r.get("/overview",validate({query:z.object({metrics:metricIds.optional()})}),async(req,res)=>{
+  res.set("Cache-Control","no-store");
+  if(req.valid.query.metrics)return res.json(req.user.partnerId ? await readMetrics(req.valid.query.metrics,req.user.partnerId) : {});
+  return res.json(await overview(req.user.partnerId));
+});
 r.get("/service-plan",async(req,res)=>res.set("Cache-Control","no-store").json(await getServicePlan(req.user.partnerId)));
 r.get("/servers/:id/history",validate({params:z.object({id:z.string().uuid()})}),async(req,res)=>{
   const plan=await getServicePlan(req.user.partnerId);

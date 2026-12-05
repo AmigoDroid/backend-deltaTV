@@ -1,3 +1,4 @@
+import { hasRecentMetrics } from "./monitor-snapshot.js";
 import { QueryTypes } from "sequelize";
 import { sequelize } from "../../db/models/index.js";
 import { env } from "../../config/env.js";
@@ -7,14 +8,15 @@ import { availabilityForIds } from "./availability.service.js";
 // Nenhuma sondagem de rede acontece ao carregar a página.
 const INTERVAL = Math.max(10, Math.min(3600, Number(process.env.PROVIDER_MONITOR_INTERVAL_SECONDS) || 15));
 const MAX_PER_CYCLE = Math.max(5, Math.min(250, Number(process.env.PROVIDER_MONITOR_MAX_PER_CYCLE) || 60));
-const enabled = () => env.enableScheduler && process.env.PROVIDER_MONITOR_ENABLED === "true";
+const enabled = async () => process.env.PROVIDER_MONITOR_ENABLED === "true" &&
+  (env.enableScheduler || (process.env.PROVIDER_FAST_MONITOR !== "false" && await hasRecentMetrics()));
 const DEFAULT_PAGE_SIZE = 20;
 const SLOW_MS = Math.max(300, Math.min(5000, Number(process.env.PROVIDER_MONITOR_SLOW_MS) || 2500));
 // Uma única contagem global por minuto, compartilhada por todas as sessões de revenda.
 // Assim a janela de validade acompanha o número real de servidores monitorados, sem uma COUNT por usuário.
 let activeCountCache = { until: 0, value: null, pending: null };
 export async function freshnessWindowSeconds() {
-  if (!enabled()) return 180;
+  if (!await enabled()) return 180;
   const now = Date.now();
   if (activeCountCache.value !== null && activeCountCache.until > now) {
     return Math.max(180, Math.min(3600, INTERVAL * (Math.ceil(activeCountCache.value / MAX_PER_CYCLE) + 2)));
@@ -46,7 +48,7 @@ END`;
 
 /** Consulta paginada; escopo de revenda vem sempre do JWT, nunca da query enviada pelo navegador. */
 export async function listServerHealth({ partnerId = null, q = "", status = "", page = 1, pageSize = DEFAULT_PAGE_SIZE } = {}) {
-  const monitorEnabled = enabled();
+  const monitorEnabled = await enabled();
   const size = Math.max(1, Math.min(50, Number(pageSize) || DEFAULT_PAGE_SIZE));
   const currentPage = Math.max(1, Math.min(100000, Number(page) || 1));
   // Ao monitorar milhares de origens, não declarar queda por medição antiga.
@@ -110,7 +112,7 @@ export function invalidatePartnerServerAlerts(partnerId) {
  * A janela de validade evita alarmes baseados em medições antigas.
  */
 export async function getPartnerServerAlerts(partnerId) {
-  if (!enabled()) return { monitorEnabled: false, thresholdMs: SLOW_MS, total: 0, slow: 0, down: 0, unstable: 0, items: [] };
+  if (!await enabled()) return { monitorEnabled: false, thresholdMs: SLOW_MS, total: 0, slow: 0, down: 0, unstable: 0, items: [] };
   const key = String(partnerId);
   const cached = alertCache.get(key);
   if (cached && cached.until > Date.now()) return cached.value;

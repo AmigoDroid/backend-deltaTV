@@ -1,3 +1,4 @@
+import { startFastMonitor } from "./fast-monitor.js";
 import { clearMediaResolutionCache } from "../../shared/nginx-media.js";
 import http from "node:http";
 import https from "node:https";
@@ -29,6 +30,8 @@ const MAX_PER_CYCLE = int("PROVIDER_MONITOR_MAX_PER_CYCLE",60,5,250);
 // TTL sempre menor que o intervalo, mesmo se o .env antigo ainda usar 60000 ms.
 // Isso impede que várias rodadas reaproveitem uma mesma falha como se fossem novas medições.
 const PROBE_TTL_MS = Math.min(int("PROVIDER_MONITOR_DEDUP_TTL_MS",5000,1000,120_000), INTERVAL*1000-1000);
+let fastMonitor, initialTimer, panelTimer;
+const panelChanges = new Set();
 let timer, running=false, alertRunning=false, cycles=0, lastCleanup=0, alertCursor=null;
 
 /** Sondagem HTTP leve na URL base cadastrada: NÃO acrescenta /player_api.php.
@@ -83,6 +86,14 @@ const sharedProbe = createSharedProbe(probeServer, { ttlMs: PROBE_TTL_MS, maxEnt
 
 async function updateOne(provider) {
   try {
+    if (fastMonitor) {
+      // A rotina normal conserva seu lote, intervalo e agregados. Uma única máquina
+      // de estados por origem aplica as amostras HTTP e confirma a queda.
+      const shared = TIMEOUT===2000 ? fastMonitor.sample(provider.baseUrl,PROBE_TTL_MS) : null;
+      const sample = await (shared || sharedProbe(provider.baseUrl));
+      if (sample) await noteProbe(provider.id,sample);
+      return {stateChanged:false,notify:false};
+    }
     const r=await sharedProbe(provider.baseUrl);
     const [h]=await ProviderHealth.findOrCreate({where:{providerId:provider.id},defaults:{providerId:provider.id}});
     // Se o lote atual reaproveitou uma medição já aplicada a este provedor, não
@@ -230,9 +241,31 @@ async function alertOutages() {
 export function startProviderMonitor() {
   if(process.env.PROVIDER_MONITOR_ENABLED!=="true") {console.log("[provider-monitor] desativado");return;}
   const run=()=>monitorOnce().catch(e=>console.error("[provider-monitor]",e.message));
-  setTimeout(run,10_000).unref();timer=setInterval(run,INTERVAL*1000);timer.unref();
+  if (fastMonitor || timer) return;
+  if (process.env.PROVIDER_FAST_MONITOR !== "false") {
+    fastMonitor=startFastMonitor({slowMs:SLOW,onStandard:run,standardMs:INTERVAL*1000,startStandardMs:10000,
+      async onChanges(rows) {
+        clearResolutionCache(); clearMirrorAuth(); clearMediaResolutionCache();
+        await Promise.all(rows.filter(row=>row.state==="down").map(row=>
+          queueRefreshForDownProvider(row.id,row.partnerId).catch(e=>console.warn("[provider-monitor] aviso DNS",e.message))));
+        for (const row of rows) panelChanges.add(row.partnerId);
+        if (!panelTimer) panelTimer=setTimeout(()=>{
+          panelTimer=null;
+          for (const partnerId of panelChanges) {
+            invalidatePartnerServerAlerts(partnerId);
+            broadcastChange({partnerId,topic:"server-health"});
+          }
+          panelChanges.clear();
+        },2000).unref();
+        void ProviderHealthEvent.bulkCreate(rows.map(row=>({providerId:row.id,state:row.state,
+          latencyMs:row.latency,note:row.error,occurredAt:row.checked}))).catch(e=>console.warn("[provider-monitor] histórico",e.message));
+      }
+    });
+    return;
+  }
+  initialTimer=setTimeout(run,10000).unref();timer=setInterval(run,INTERVAL*1000).unref();
 }
-export function stopProviderMonitor(){if(timer)clearInterval(timer);}
+export function stopProviderMonitor(){fastMonitor?.stop();fastMonitor=null;clearTimeout(initialTimer);clearTimeout(panelTimer);panelTimer=null;panelChanges.clear();clearInterval(timer);timer=null;}
 
 export async function overview(partnerId) {
   const providers=await PartnerProvider.findAll({where:{partnerId,deletedAt:null},order:[["priority","ASC"]],raw:true});
