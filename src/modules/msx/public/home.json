@@ -3,7 +3,7 @@
   "headline": "DeltaTV",
   "template": { "type": "control", "layout": "0,0,8,1", "color": "msx-glass" },
   "items": [
-    { "icon": "play-circle-outline", "label": "Abrir DeltaTV", "action": "link:https://x.deltatv.com.br/" },
-    { "icon": "info-outline", "label": "Sobre o serviço", "action": "content:https://x.deltatv.com.br/msx/about.json" }
+    { "icon": "play-circle-outline", "label": "Abrir DeltaTV", "action": "link:http://x.deltatv.com.br/" },
+    { "icon": "info-outline", "label": "Sobre o serviço", "action": "content:http://x.deltatv.com.br/msx/about.json" }
   ]
 }

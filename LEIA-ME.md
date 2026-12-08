@@ -7,7 +7,7 @@ Não há migration nem dependência nova.
 ## Configuração no Media Station X
 Em Settings > Start Parameter > Setup, informe:
 
-`menu:https://x.deltatv.com.br/msx/menu.json`
+`menu:http://x.deltatv.com.br/msx/menu.json`
 
 ## O que foi integrado
 - Login por código do parceiro + usuário + senha.
@@ -30,5 +30,14 @@ Em Settings > Start Parameter > Setup, informe:
 - Arquivos alterados: `src/modules/msx/public/index.html`, `app.css`, `app.js`. Rotas, API e backend não mudaram.
 
 ## Interface na raiz
-- A interface agora abre direto em `https://x.deltatv.com.br/` (também continua em `/msx/`). O parâmetro do MSX não muda: `menu:https://x.deltatv.com.br/msx/menu.json`.
+- A interface agora abre direto em `http://x.deltatv.com.br/` (também continua em `/msx/`). O parâmetro do MSX não muda: `menu:http://x.deltatv.com.br/msx/menu.json`.
 - Os arquivos estáticos recebem um CSP próprio (sem `upgrade-insecure-requests`), aplicado só a eles; a API mantém o CSP do helmet.
+
+## Logos e pôsteres
+- Canais mostram o logo (caixa 16:10, imagem contida), filmes e séries mostram o pôster (2:3), como no Player Web. Temporadas usam o pôster da série.
+- Sem imagem, ou se ela falhar ao carregar, o card mostra um visual de reserva em gradiente (iniciais do canal ou ícone de filme/série).
+- O front-end procura a imagem nos campos `srcImage`, `image`, `logo`, `icon`, `stream_icon`, `cover`, `poster`, `thumbnail` e `thumb` de cada item da API `/catalog/items`.
+- Se o navegador bloquear imagens `http` em página `https` (conteúdo misto), elas caem no visual de reserva.
+
+## Parâmetro em HTTP
+Os endereços do MSX (`menu.json`, `home.json`, `about.json`, `start.json`) agora usam `http://x.deltatv.com.br`. Parâmetro do MSX: `menu:http://x.deltatv.com.br/msx/menu.json`.

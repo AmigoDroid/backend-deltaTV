@@ -51,10 +51,40 @@
   };
   var LABELS = { live: "AO VIVO", movie: "FILME", series: "SÉRIE" };
   function card(kind, title, sub, onclick) {
-    var b = document.createElement("button"); b.type = "button"; b.className = "item item--" + kind;
+    var b = document.createElement("button"); b.type = "button"; b.className = "item item--tile item--" + kind;
     b.innerHTML = ICONS[kind] + "<strong>" + safe(title) + "</strong><small>" + safe(sub) + "</small>"; b.onclick = onclick; $("items").appendChild(b); return b;
   }
-  function skeletons(n) { var box = $("items"); box.innerHTML = ""; for (var i = 0; i < n; i++) { var s = document.createElement("div"); s.className = "item skeleton"; box.appendChild(s); } }
+  /* imagem do item: aceita os nomes de campo mais comuns (srcImage do player web, logo/icon/cover do Xtream) */
+  function imgOf(item) {
+    if (!item) return "";
+    var keys = ["srcImage", "image", "logo", "icon", "stream_icon", "cover", "poster", "thumbnail", "thumb"];
+    for (var i = 0; i < keys.length; i++) { var v = item[keys[i]]; if (typeof v === "string" && /^(https?:)?\/\//i.test(v.trim())) return v.trim(); }
+    return "";
+  }
+  function initials(title) { var w = String(title || "").replace(/[^A-Za-zÀ-ÿ0-9 ]/g, " ").trim().split(/\s+/); return ((w[0] || "?").charAt(0) + (w.length > 1 ? w[1].charAt(0) : "")).toUpperCase(); }
+  /* card com logo (canais) ou pôster (filmes/séries), como no Player Web; sem imagem ou com falha mostra um visual de reserva */
+  function media(kind, title, src, onclick, sub) {
+    var b = document.createElement("button"); b.type = "button"; b.className = "item item--media item--" + kind;
+    var thumb = document.createElement("span"); thumb.className = "thumb " + (src ? "loading" : "none");
+    var ph = document.createElement("span"); ph.className = "ph"; ph.innerHTML = kind === "live" ? "<b>" + safe(initials(title)) + "</b>" : ICONS[kind]; thumb.appendChild(ph);
+    if (src) {
+      var img = document.createElement("img"); img.alt = ""; img.decoding = "async"; img.setAttribute("loading", "lazy"); img.setAttribute("referrerpolicy", "no-referrer");
+      img.onload = function () { thumb.className = "thumb ok"; };
+      img.onerror = function () { thumb.className = "thumb bad"; if (img.parentNode) img.parentNode.removeChild(img); };
+      img.src = src; thumb.appendChild(img);
+    }
+    var play = document.createElement("span"); play.className = "play"; play.innerHTML = "&#9654;"; thumb.appendChild(play);
+    var h = document.createElement("strong"); h.textContent = title || ""; h.title = title || "";
+    b.appendChild(thumb); b.appendChild(h);
+    if (sub) { var sm = document.createElement("small"); sm.textContent = sub; b.appendChild(sm); }
+    b.onclick = onclick; $("items").appendChild(b); return b;
+  }
+  function gridFor(kind) { return kind === "live" ? "live" : "poster"; }
+  function setGrid(mode) { $("items").className = "items items--" + mode; state.grid = mode; }
+  function skeletons(n) {
+    var box = $("items"), poster = state.grid !== "live"; box.innerHTML = "";
+    for (var i = 0; i < n; i++) { var s = document.createElement("div"); s.className = "item item--media skeleton"; s.innerHTML = '<span class="thumb loading"></span><strong>&nbsp;</strong>'; box.appendChild(s); }
+  }
   function setLevel(level, series) { state.level = level; state.series = series || null; $("back-level").className = level === "items" ? "btn btn-ghost btn-sm hidden" : "btn btn-ghost btn-sm"; }
   function setCount(n) { $("catalog-count").textContent = n ? n + (n === 1 ? " item" : " itens") : ""; }
   function titleFor(kind) { return kind === "live" ? "Canais" : kind === "movie" ? "Filmes" : "Séries"; }
@@ -73,7 +103,7 @@
   }
   function failSession(e) { save(null); show("login"); $("login-error").textContent = e.message || "Entre novamente."; focusFirst(); }
   function loadGroups() {
-    setLevel("items"); $("groups").innerHTML = ""; skeletons(8); setCount(0); $("more").className = "btn btn-ghost hidden"; $("catalog-title").textContent = "Carregando categorias...";
+    setLevel("items"); $("groups").innerHTML = ""; setGrid(gridFor(state.kind)); skeletons(12); setCount(0); $("more").className = "btn btn-ghost hidden"; $("catalog-title").textContent = "Carregando categorias...";
     authorized("/catalog/groups?kind=" + encodeURIComponent(state.kind)).then(function (data) {
       var groups = data.groups || []; if (!groups.length) { $("items").innerHTML = ""; $("catalog-title").textContent = "Nenhuma categoria encontrada"; return; }
       groups.forEach(function (group, index) {
@@ -86,7 +116,7 @@
   }
   function loadItems(append) {
     if (!state.groupId) return; var q = "kind=" + encodeURIComponent(state.kind) + "&groupId=" + encodeURIComponent(state.groupId) + "&pageSize=60";
-    if (append && state.cursor) q += "&cursor=" + encodeURIComponent(state.cursor); else skeletons(8);
+    if (append && state.cursor) q += "&cursor=" + encodeURIComponent(state.cursor); else { setGrid(gridFor(state.kind)); skeletons(12); }
     $("catalog-title").textContent = "Carregando...";
     authorized("/catalog/items?" + q).then(function (data) {
       var rows = state.kind === "series" ? (data.series || []) : (data.items || []); state.cursor = data.nextCursor; if (!append) $("items").innerHTML = "";
@@ -96,19 +126,20 @@
     }).catch(function (e) { $("items").innerHTML = ""; $("catalog-title").textContent = e.message; if (e.status === 401) failSession(e); });
   }
   function addItem(item) {
-    card(state.kind, item.title, LABELS[item.kind] || LABELS[state.kind], function () { if (state.kind === "series") loadSeasons(item); else play(item.title, item.playUrl); });
+    var kind = state.kind;
+    media(kind, item.title, imgOf(item), function () { if (kind === "series") loadSeasons(item); else play(item.title, item.playUrl); });
   }
   function loadSeasons(series) {
     authorized("/catalog/series/" + encodeURIComponent(series.id) + "/seasons").then(function (data) {
       var seasons = data.seasons || []; if (!seasons.length) { notice("Nenhum episódio disponível."); return; }
-      setLevel("seasons", series); $("items").innerHTML = ""; $("more").className = "btn btn-ghost hidden"; $("catalog-title").textContent = series.title;
-      seasons.forEach(function (s) { card("series", "Temporada " + s.season, s.episodeCount + " episódios", function () { loadEpisodes(series, s.season); }); });
+      setLevel("seasons", series); setGrid("poster"); $("items").innerHTML = ""; $("more").className = "btn btn-ghost hidden"; $("catalog-title").textContent = series.title;
+      seasons.forEach(function (s) { media("series", "Temporada " + s.season, imgOf(series), function () { loadEpisodes(series, s.season); }, s.episodeCount + " episódios"); });
       setCount(seasons.length); focusItems();
     }).catch(function (e) { notice(e.message); });
   }
   function loadEpisodes(series, season) {
     authorized("/catalog/series/" + encodeURIComponent(series.id) + "/episodes?season=" + encodeURIComponent(season) + "&pageSize=100").then(function (data) {
-      setLevel("episodes", series); $("items").innerHTML = ""; $("catalog-title").textContent = series.title + " · Temporada " + season;
+      setLevel("episodes", series); setGrid("tile"); $("items").innerHTML = ""; $("catalog-title").textContent = series.title + " · Temporada " + season;
       var eps = data.episodes || [];
       eps.forEach(function (ep) { card("series", ep.title, "EPISÓDIO " + (ep.episode || ""), function () { play(ep.title, ep.playUrl); }); });
       setCount(eps.length); focusItems();
