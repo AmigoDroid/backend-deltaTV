@@ -1,5 +1,9 @@
 // Política exclusiva dos dispositivos do PlayerWeb. Não altera URLs persistidas do parceiro.
-export const isWebActivation = activation => activation?.Device?.platform === "web" || /^webtv-/i.test(activation?.installationId || "");
+// O app MSX (appId "delta-tv-msx") reaproveita a identidade "web", mas NÃO segue a política do PlayerWeb:
+// fala só HTTP e consulta o provedor direto (sem HTTPS automático e sem rota espelho).
+export const MSX_APP_ID = "delta-tv-msx";
+export const isMsxActivation = activation => activation?.Device?.appId === MSX_APP_ID;
+export const isWebActivation = activation => !isMsxActivation(activation) && (activation?.Device?.platform === "web" || /^webtv-/i.test(activation?.installationId || ""));
 export const usesWebHttps = activation => isWebActivation(activation) && !activation?.playlistUrlEnc && activation?.webAutoHttps !== false;
 
 /** Troca somente o protocolo; mantém caminho, query e portas personalizadas. */

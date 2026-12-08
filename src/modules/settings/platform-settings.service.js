@@ -1,4 +1,5 @@
 import { PlatformSetting } from "../../db/models/index.js";
+import { isWebActivation } from "../web/web-https.js";
 import { audit } from "../../shared/audit.js";
 import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { clearResolutionCache } from "../provider-monitor/resolve.service.js";
@@ -23,7 +24,7 @@ export async function savePlatformSettings(value, actor) {
   return copy(value);
 }
 export async function webActivationDefaults(activation) {
-  if (!(activation?.Device?.platform === "web" || /^webtv-/i.test(activation?.installationId || ""))) return activation;
+  if (!isWebActivation(activation)) return activation;
   const { web } = await getPlatformSettings();
   return { ...(activation.toJSON ? activation.toJSON() : activation), webAutoHttps: web.autoHttps };
 }

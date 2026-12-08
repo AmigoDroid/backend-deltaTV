@@ -71,25 +71,26 @@ export function createApp() {
   // Arquivos (APK) hospedados na VPS: público, sem login; as TVs/aparelhos dos clientes baixam daqui.
   app.use("/dl", appDownloadFiles);
 
-  // Interface e configuração pública do Media Station X: servida na raiz "/" (domínio dedicado x.deltatv.com.br) e também em "/msx" (compatível com o menu já configurado).
-  // O helmet envia "upgrade-insecure-requests"; sem HTTPS no domínio, o navegador tenta carregar app.css/app.js por https e falha.
-  // O CSP abaixo vale só para os arquivos estáticos do MSX (setHeaders), nunca para as respostas da API.
+  // Interface e configuração pública do Media Station X: servida na raiz "/" (domínio dedicado x.deltatv.com.br) e também em "/msx".
+  // O MSX usa SOMENTE HTTP: o CSP abaixo (só dos arquivos estáticos do MSX) não tem "upgrade-insecure-requests" e não admite https,
+  // e o HSTS do helmet é removido nas respostas do MSX para o navegador da TV nunca ser forçado a https.
+  // A interface consulta o provedor direto (connect-src/media-src http:), sem passar pela API.
   const msxCsp = [
     "default-src 'self'",
     "script-src 'self'",
     "script-src-attr 'unsafe-inline'",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src https://fonts.gstatic.com",
-    "img-src 'self' data: https: http:",
-    "media-src * blob:",
-    "connect-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: http:",
+    "media-src http: blob:",
+    "connect-src 'self' http:",
     "base-uri 'self'",
     "form-action 'self'",
   ].join("; ");
+  const msxNoHsts = (_req, res, next) => { res.removeHeader("Strict-Transport-Security"); next(); };
   const msxStatic = express.static(fileURLToPath(new URL("./modules/msx/public", import.meta.url)), {
     index: "index.html",
     fallthrough: true,
-    setHeaders: (res) => res.setHeader("Content-Security-Policy", msxCsp),
+    setHeaders: (res) => { res.removeHeader("Strict-Transport-Security"); res.setHeader("Content-Security-Policy", msxCsp); },
   });
   app.use("/msx", msxStatic);
   app.use("/", msxStatic);
@@ -100,7 +101,7 @@ export function createApp() {
   app.use("/api/v1/client/messages", clientMessages);
   // App (TVs): limite por aparelho (token), antes do limitador global por IP.
   app.use("/api/v1/client", clientLimiter, clientRoutes);
-  app.use("/api/v1/msx", clientLimiter, msxRoutes);
+  app.use("/api/v1/msx", msxNoHsts, clientLimiter, msxRoutes);
   app.use(apiLimiter);
   // Notificar após respostas bem-sucedidas; o convite público também cria uma parceria.
   app.use((req, res, next) => {

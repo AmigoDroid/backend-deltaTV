@@ -3,14 +3,12 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { validate } from "../../shared/validate.js";
 import { AppError } from "../../shared/errors.js";
-import { env } from "../../config/env.js";
 import { activationIpLimiter, partnerCodeIpLimiter, partnerCredLimiter, refreshLimiter } from "../../middleware/security.js";
 import { requireDevice } from "../access/access.middleware.js";
-import { refreshSession, playTokenFor } from "../access/access.service.js";
+import { refreshSession } from "../access/access.service.js";
 import { Device } from "../../db/models/index.js";
 import * as activationService from "../activations/activation.service.js";
-import { xtreamAccountOf } from "../xtream/xtream.client.js";
-import * as catalog from "../xtream/xtream.catalog.js";
+import { xtreamCredentialsOf, probeAccount } from "../xtream/xtream.service.js";
 
 const router = Router();
 const noStore = (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); };
@@ -42,7 +40,7 @@ router.post("/login", activationIpLimiter, partnerCodeIpLimiter, partnerCredLimi
     code: req.valid.body.code,
     username: req.valid.body.username,
     password: req.valid.body.password,
-    web: true,
+    web: false, // MSX não usa a política HTTPS do PlayerWeb
   });
   const result = await activationService.activatePrepared({ prepared, mac, installationId, meta: meta(req) });
   const device = await Device.findByPk(result.activation.deviceId);
@@ -69,48 +67,27 @@ router.post("/session/logout", async (req, res) => {
   res.status(204).end();
 });
 
-async function accountFor(req) {
-  const account = await xtreamAccountOf(req.device.activation);
-  if (!account) throw new AppError(422, "XTREAM_UNAVAILABLE", "A lista vinculada não oferece catálogo Xtream compatível com o MSX.");
-  return account;
-}
-const kindSchema = z.enum(["live", "movie", "series"]);
-const pageQuery = z.object({ kind: kindSchema, groupId: z.string().regex(/^xg_\d{1,10}$/), cursor: z.string().max(200).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional(), q: z.string().max(100).optional() });
+// Conexão DIRETA com o provedor (como o app Roku): o servidor só valida a licença e entrega painel + usuário + senha.
+// Quem consulta o painel Xtream (categorias, canais, filmes, séries) e reproduz é o próprio MSX; nada passa pela API/proxy.
+// O MSX usa SOMENTE HTTP: o endereço do painel é sempre devolvido com http://.
+const httpOrigin = (raw) => { const u = new URL(raw); u.protocol = "http:"; return u.origin; };
 
-router.get("/catalog/groups", validate({ query: z.object({ kind: kindSchema }) }), async (req, res) => {
-  const data = await catalog.listGroups({ account: await accountFor(req), kind: req.valid.query.kind });
-  res.json(data);
-});
-
-router.get("/catalog/items", validate({ query: pageQuery }), async (req, res) => {
-  const { kind, groupId, cursor, pageSize, q } = req.valid.query;
-  const account = await accountFor(req);
-  const data = kind === "series"
-    ? await catalog.listSeries({ account, groupId, cursor, pageSize, q })
-    : await catalog.listItems({ account, kind, groupId, cursor, pageSize, q });
-  const token = playTokenFor(req.device.activation.id, req.device.session.id);
-  const collection = kind === "series" ? data.series : data.items;
-  const items = collection.map((item) => ({
-    ...item,
-    playUrl: kind === "series" ? null : `${env.publicBaseUrl}/api/v1/play/me/${item.id}${item.ext || ""}?t=${encodeURIComponent(token)}`,
-  }));
-  res.json({ ...data, [kind === "series" ? "series" : "items"]: items });
-});
-
-router.get("/catalog/series/:seriesId/seasons", validate({ params: z.object({ seriesId: z.string().regex(/^xs\d{1,12}$/) }) }), async (req, res) => {
-  res.json(await catalog.listSeasons({ account: await accountFor(req), seriesId: req.valid.params.seriesId }));
-});
-
-router.get("/catalog/series/:seriesId/episodes", validate({
-  params: z.object({ seriesId: z.string().regex(/^xs\d{1,12}$/) }),
-  query: z.object({ season: z.coerce.number().int().min(0).optional(), cursor: z.string().max(200).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional() }),
-}), async (req, res) => {
-  const data = await catalog.listEpisodes({ account: await accountFor(req), seriesId: req.valid.params.seriesId, ...req.valid.query });
-  const token = playTokenFor(req.device.activation.id, req.device.session.id);
-  res.json({ ...data, episodes: data.episodes.map((item) => ({
-    ...item,
-    playUrl: `${env.publicBaseUrl}/api/v1/play/me/${item.id}${item.ext || ""}?t=${encodeURIComponent(token)}`,
-  })) });
+router.get("/xtream", async (req, res) => {
+  const cred = await xtreamCredentialsOf(req.device.activation);
+  if (!cred.verifiedAlternative) {
+    const probe = await probeAccount(cred);
+    if (!probe.ok && probe.reason === "invalid") {
+      throw new AppError(403, "PROVIDER_ACCOUNT_INVALID", probe.status
+        ? `A conta no provedor está ${probe.status}. Contate seu fornecedor.`
+        : "Usuário ou senha recusados pelo provedor. Contate seu fornecedor.");
+    }
+  }
+  res.json({
+    baseUrl: httpOrigin(cred.baseUrl),
+    username: cred.username,
+    password: cred.password,
+    expiresAt: req.device.decision.expiresAt,
+  });
 });
 
 export default router;

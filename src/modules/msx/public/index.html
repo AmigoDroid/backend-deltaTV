@@ -4,81 +4,79 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#0a0e2a">
+  <meta name="theme-color" content="#090b14">
   <title>DeltaTV MSX</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 42 42'%3E%3Crect width='42' height='42' rx='10' fill='%230c1030'/%3E%3Cpath d='M12 9l23 12-23 12z' fill='none' stroke='%236d6bff' stroke-width='4.5' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <link rel="icon" href="/img/logo.png">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <main id="app">
+<div id="stage">
 
-    <!-- ===== Login ===== -->
-    <section id="login" class="screen login-screen">
-      <button id="exit-msx-login" class="btn btn-ghost btn-sm exit-corner" type="button">← Voltar ao MSX</button>
-      <div class="login-copy">
-        <span class="logo">
-          <svg width="46" height="46" viewBox="0 0 42 42" aria-hidden="true"><rect width="42" height="42" rx="10" fill="#0c1030"/><path d="M13 9.5l22 11.5-22 11.5z" fill="none" stroke="#6d6bff" stroke-width="4.5" stroke-linejoin="round"/></svg>
-          <span>Delta<b>TV</b></span>
-        </span>
-        <h1>Sua TV, do seu jeito.</h1>
-        <p class="lead">Canais ao vivo, filmes e séries direto no Media Station X. Entre com os dados do seu parceiro.</p>
-        <div class="login-pills"><span>Ao vivo</span><span>Filmes</span><span>Séries</span></div>
+  <!-- Login -->
+  <section id="login" class="screen">
+    <button id="exit-login" class="btn f" type="button">← Voltar ao MSX</button>
+    <div class="login-copy">
+      <div class="brand"><img src="/img/logo.png" alt=""><b>DELTA</b><i>TV</i></div>
+      <h1>Sua TV, do seu jeito.</h1>
+      <p>Canais ao vivo, filmes e séries direto no Media Station X. Entre com os dados do seu parceiro.</p>
+    </div>
+    <form id="login-form" class="login-card">
+      <h2>Entrar na sua conta</h2>
+      <label>Código do parceiro<input id="partner-code" autocomplete="off" required maxlength="12" placeholder="Ex.: ABC123"></label>
+      <label>Usuário<input id="username" autocomplete="username" required maxlength="128"></label>
+      <label>Senha<input id="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+      <button class="btn primary f" type="submit">Entrar</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </section>
+
+  <!-- Início / Configurações (com menu lateral) -->
+  <section id="main" class="screen hidden">
+    <aside id="side">
+      <div class="brand"><img src="/img/logo.png" alt=""><b>DELTA</b><i>TV</i></div>
+      <nav id="nav"></nav>
+      <p class="foot">Delta TV v1.0.1 • Não vendemos conteúdo</p>
+    </aside>
+    <div id="home" class="pane">
+      <div id="hero"><div class="shade-l"></div><div class="shade-b"></div>
+        <span id="h-kicker"></span><h1 id="h-title"></h1><p id="h-sub"></p><div id="dots"></div>
       </div>
-      <form id="login-form" class="card-panel login-card">
-        <h2>Entrar na sua conta</h2>
-        <label class="field"><span>Código do parceiro</span><input id="partner-code" autocomplete="off" required maxlength="12" placeholder="Ex.: ABC123"></label>
-        <label class="field"><span>Usuário</span><input id="username" autocomplete="username" required maxlength="128"></label>
-        <label class="field"><span>Senha</span><input id="password" type="password" autocomplete="current-password" required maxlength="128"></label>
-        <button class="btn btn-primary" type="submit">Entrar</button>
-        <p id="login-error" class="error" aria-live="polite"></p>
-      </form>
-    </section>
+      <div id="cards"></div>
+    </div>
+    <div id="settings" class="pane hidden">
+      <h1>Configurações</h1>
+      <p class="dim">Conta</p><p id="acc" class="acc">Conta conectada</p>
+      <button id="exit-msx" class="btn f" type="button">Voltar ao MSX</button>
+      <button id="logout" class="btn f" type="button">Sair da conta</button>
+    </div>
+  </section>
 
-    <!-- ===== Catálogo ===== -->
-    <section id="home" class="screen hidden">
-      <header class="topbar">
-        <span class="logo logo-sm">
-          <svg width="34" height="34" viewBox="0 0 42 42" aria-hidden="true"><rect width="42" height="42" rx="10" fill="#0c1030"/><path d="M13 9.5l22 11.5-22 11.5z" fill="none" stroke="#6d6bff" stroke-width="4.5" stroke-linejoin="round"/></svg>
-          <span>Delta<b>TV</b></span>
-        </span>
-        <nav id="tabs" class="tabs" aria-label="Categorias">
-          <button data-kind="live" class="tab active" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/></svg>Ao vivo</button>
-          <button data-kind="movie" class="tab" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v5M16 4v5"/></svg>Filmes</button>
-          <button data-kind="series" class="tab" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v12H4zM8 3l4 4 4-4"/></svg>Séries</button>
-        </nav>
-        <div class="topbar-end">
-          <span id="account-label" class="account"></span>
-          <button id="exit-msx" class="btn btn-ghost btn-sm" type="button">Voltar ao MSX</button>
-          <button id="logout" class="btn btn-ghost btn-sm" type="button">Sair</button>
-        </div>
-      </header>
-      <div id="groups" class="groups" aria-label="Subcategorias"></div>
-      <section class="catalog-area">
-        <div class="catalog-head">
-          <button id="back-level" class="btn btn-ghost btn-sm hidden" type="button">← Voltar</button>
-          <h1 id="catalog-title">Selecione uma categoria</h1>
-          <span id="catalog-count" class="count"></span>
-        </div>
-        <div id="items" class="items"></div>
-        <button id="more" class="btn btn-ghost hidden" type="button">Carregar mais</button>
-      </section>
-    </section>
+  <!-- Filmes / Séries -->
+  <section id="cat" class="screen hidden">
+    <div class="side2 w332"><h2 id="cat-title"></h2><small id="cat-count"></small><div id="cats" class="list"></div></div>
+    <button id="cat-home" class="btn f" type="button">← Início</button>
+    <h1 id="grid-title"></h1><span id="grid-count"></span>
+    <div id="grid"></div>
+    <p id="cat-empty" class="empty"></p>
+  </section>
 
-    <!-- ===== Player ===== -->
-    <section id="player" class="screen hidden player-screen">
-      <div class="player-bar">
-        <button id="back-player" class="btn btn-ghost btn-sm" type="button">← Voltar</button>
-        <h2 id="player-title"></h2>
-      </div>
-      <video id="video" controls autoplay playsinline></video>
-      <p id="player-error" class="error"></p>
-    </section>
+  <!-- TV ao vivo -->
+  <section id="live" class="screen hidden">
+    <div class="side2 w284"><h2>TV ao vivo</h2><small id="live-count"></small><div id="lcats" class="list"></div></div>
+    <div id="chans" class="list"></div>
+    <div id="pv"><div id="pv-art"></div><div id="pv-name"></div><button id="pv-play" class="btn primary f" type="button">▶ Assistir ao vivo</button></div>
+    <p id="live-empty" class="empty"></p>
+  </section>
 
-    <div id="notice" role="status" aria-live="polite"></div>
-  </main>
-  <script src="/app.js"></script>
+  <!-- Player -->
+  <section id="player" class="screen hidden">
+    <video id="video" controls autoplay playsinline></video>
+    <div class="pbar"><button id="back-player" class="btn f" type="button">← Voltar</button><h2 id="player-title"></h2></div>
+    <p id="player-error" class="error"></p>
+  </section>
+
+  <div id="notice" role="status"></div>
+</div>
+<script src="/app.js"></script>
 </body>
 </html>
