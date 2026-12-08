@@ -71,8 +71,28 @@ export function createApp() {
   // Arquivos (APK) hospedados na VPS: público, sem login; as TVs/aparelhos dos clientes baixam daqui.
   app.use("/dl", appDownloadFiles);
 
-  // Interface e configuração pública do Media Station X.
-  app.use("/msx", express.static(fileURLToPath(new URL("./modules/msx/public", import.meta.url)), { index: "index.html", fallthrough: true }));
+  // Interface e configuração pública do Media Station X: servida na raiz "/" (domínio dedicado x.deltatv.com.br) e também em "/msx" (compatível com o menu já configurado).
+  // O helmet envia "upgrade-insecure-requests"; sem HTTPS no domínio, o navegador tenta carregar app.css/app.js por https e falha.
+  // O CSP abaixo vale só para os arquivos estáticos do MSX (setHeaders), nunca para as respostas da API.
+  const msxCsp = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "script-src-attr 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src https://fonts.gstatic.com",
+    "img-src 'self' data: https: http:",
+    "media-src * blob:",
+    "connect-src 'self'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join("; ");
+  const msxStatic = express.static(fileURLToPath(new URL("./modules/msx/public", import.meta.url)), {
+    index: "index.html",
+    fallthrough: true,
+    setHeaders: (res) => res.setHeader("Content-Security-Policy", msxCsp),
+  });
+  app.use("/msx", msxStatic);
+  app.use("/", msxStatic);
 
   // Sessões de players white-label têm limite próprio por token (não por IP público compartilhado).
   app.use("/api/v1/player-apps", whiteLabelPublic);
