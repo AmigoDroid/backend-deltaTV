@@ -4,6 +4,8 @@ import {maintenanceGate,publicControls} from './modules/superadmin/settings.js';
 import { broadcastDeviceHint } from "./realtime/device-channel.js";
 import { classifyDeviceChange } from "./realtime/change-routing.js";
 import express from "express";
+import { fileURLToPath } from "node:url";
+import msxRoutes from "./modules/msx/msx.routes.js";
 import { broadcastChange } from "./realtime/socket.js";
 import { invalidateDashboardCache } from "./modules/dashboard/dashboard.routes.js";
 import helmet from "helmet";
@@ -41,7 +43,7 @@ export function createApp() {
     cors((req, done) => done(null, {
       origin(origin, cb) {
         // Sem Origin (apps nativos, curl, players) é permitido; navegadores só nas origens configuradas.
-        if (!origin || env.corsOrigins.includes(origin) ||
+        if (!origin || origin === `${req.protocol}://${req.get("host")}` || env.corsOrigins.includes(origin) ||
           (origin === env.partnerPortalUrl && /^\/api\/v1\/public\/client-apps\//.test(req.path))) return cb(null, true);
         return cb(new AppError(403, "CORS_NOT_ALLOWED", "Origem não permitida."));
       },
@@ -69,12 +71,16 @@ export function createApp() {
   // Arquivos (APK) hospedados na VPS: público, sem login; as TVs/aparelhos dos clientes baixam daqui.
   app.use("/dl", appDownloadFiles);
 
+  // Interface e configuração pública do Media Station X.
+  app.use("/msx", express.static(fileURLToPath(new URL("./modules/msx/public", import.meta.url)), { index: "index.html", fallthrough: true }));
+
   // Sessões de players white-label têm limite próprio por token (não por IP público compartilhado).
   app.use("/api/v1/player-apps", whiteLabelPublic);
   app.use("/api/v1/client/tv-messages",clientMessages);
   app.use("/api/v1/client/messages", clientMessages);
   // App (TVs): limite por aparelho (token), antes do limitador global por IP.
   app.use("/api/v1/client", clientLimiter, clientRoutes);
+  app.use("/api/v1/msx", clientLimiter, msxRoutes);
   app.use(apiLimiter);
   // Notificar após respostas bem-sucedidas; o convite público também cria uma parceria.
   app.use((req, res, next) => {

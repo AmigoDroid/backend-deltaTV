@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>DeltaTV MSX</title>
+  <link rel="stylesheet" href="/msx/app.css">
+</head>
+<body>
+  <main id="app">
+    <section id="login" class="screen login-screen">
+      <div class="brand"><span class="brand-mark">D</span><div><strong>DeltaTV</strong><small>MEDIA STATION X</small></div></div><button id="exit-msx-login" class="ghost">Voltar ao MSX</button>
+      <form id="login-form" class="login-card">
+        <h1>Entrar na sua conta</h1>
+        <p>Use os dados fornecidos pelo seu parceiro.</p>
+        <label>Código do parceiro<input id="partner-code" autocomplete="off" required maxlength="12"></label>
+        <label>Usuário<input id="username" autocomplete="username" required maxlength="128"></label>
+        <label>Senha<input id="password" type="password" autocomplete="current-password" required maxlength="128"></label>
+        <button class="primary" type="submit">Entrar</button>
+        <p id="login-error" class="error" aria-live="polite"></p>
+      </form>
+    </section>
+    <section id="home" class="screen hidden">
+      <header><div class="brand compact"><span class="brand-mark">D</span><strong>DeltaTV</strong></div><div id="account-label"></div><button id="exit-msx" class="ghost">Voltar ao MSX</button><button id="logout" class="ghost">Sair</button></header>
+      <nav id="tabs" aria-label="Categorias">
+        <button data-kind="live" class="tab active">Ao vivo</button>
+        <button data-kind="movie" class="tab">Filmes</button>
+        <button data-kind="series" class="tab">Séries</button>
+      </nav>
+      <div id="groups" class="groups"></div>
+      <section class="catalog-area"><h1 id="catalog-title">Selecione uma categoria</h1><div id="items" class="items"></div><button id="more" class="ghost hidden">Carregar mais</button></section>
+    </section>
+    <section id="player" class="screen hidden player-screen">
+      <button id="back-player" class="ghost">← Voltar</button>
+      <h2 id="player-title"></h2>
+      <video id="video" controls autoplay playsinline></video>
+      <p id="player-error" class="error"></p>
+    </section>
+    <div id="notice" role="status" aria-live="polite"></div>
+  </main>
+  <script src="/msx/app.js"></script>
+</body>
+</html>
