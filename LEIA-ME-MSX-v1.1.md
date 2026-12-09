@@ -1,4 +1,4 @@
-# MSX v1.1.0 — novo início, Favoritos e Voltar
+# MSX v1.2.0 (novo player) — novo início, Favoritos e Voltar
 
 Extraia este ZIP na pasta que contém `backend-deltaTV/` e reinicie o backend.
 

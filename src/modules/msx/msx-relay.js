@@ -30,6 +30,7 @@ export const RELAY_ACTIONS = new Map([
   ["get_series", ["category_id"]],
   ["get_series_info", ["series_id"]],
   ["get_vod_info", ["vod_id"]],
+  ["get_short_epg", ["stream_id", "limit"]],
 ]);
 const VALUE = /^[A-Za-z0-9_-]{1,40}$/;
 const cache = new Map();
@@ -65,7 +66,7 @@ async function readBody(res) {
 /** Consulta o painel e devolve o corpo JSON (Buffer). */
 export async function relayXtream(cred, query, { fetcher = safeGet } = {}) {
   const url = buildRelayUrl(cred, query);
-  const key = createHash("sha256").update(`${cred.baseUrl}\0${cred.username}\0${cred.password}\0${url.searchParams.get("action")}\0${url.searchParams.get("category_id") ?? ""}\0${url.searchParams.get("series_id") ?? ""}\0${url.searchParams.get("vod_id") ?? ""}`).digest("hex");
+  const key = createHash("sha256").update(`${cred.baseUrl}\0${cred.username}\0${cred.password}\0${url.searchParams.get("action")}\0${url.searchParams.get("category_id") ?? ""}\0${url.searchParams.get("series_id") ?? ""}\0${url.searchParams.get("vod_id") ?? ""}\0${url.searchParams.get("stream_id") ?? ""}`).digest("hex");
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.body;
 

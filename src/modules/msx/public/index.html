@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#090b14">
   <title>DeltaTV MSX</title>
   <link rel="icon" href="/img/logo.png">
-  <link rel="stylesheet" href="/app.css?v=1.1.0">
+  <link rel="stylesheet" href="/app.css?v=1.2.0">
 </head>
 <body>
 <div id="stage">
@@ -27,6 +27,7 @@
       <label>Senha<input id="password" type="password" autocomplete="current-password" required maxlength="128"></label>
       <button class="btn primary f" type="submit">Entrar</button>
       <p id="login-error" class="error"></p>
+      <button id="retry" class="btn f hidden" type="button">Tentar novamente</button>
     </form>
   </section>
 
@@ -46,7 +47,7 @@
       <p class="dim">Conta</p><p id="acc" class="acc">Conta conectada</p>
       <button id="exit-msx" class="btn f" type="button">Voltar ao MSX</button>
       <button id="logout" class="btn f" type="button">Sair da conta</button>
-      <p class="foot">Delta TV v1.1.0 • Não vendemos conteúdo</p>
+      <p class="foot">Delta TV v1.2.0 • Não vendemos conteúdo</p>
     </div>
   </section>
 
@@ -70,10 +71,28 @@
 
   <!-- Player -->
   <section id="player" class="screen hidden">
-    <video id="video" controls autoplay playsinline></video>
-    <div class="pbar"><button id="back-player" class="btn f" type="button">← Voltar</button><button id="player-fav" class="btn f" type="button">☆ Favoritar</button><h2 id="player-title"></h2></div>
-    <p id="player-status" class="dim"></p>
+    <video id="video" autoplay playsinline tabindex="-1"></video>
+    <div id="spin" class="hidden"></div>
+    <div id="osd">
+      <div class="osd-top"><span id="osd-logo"></span>
+        <div><h2 id="player-title"></h2><p id="osd-sub"></p></div><span id="osd-clock"></span></div>
+      <div class="osd-bottom">
+        <p id="epg-now"></p><p id="epg-next"></p>
+        <div id="timeline"><span id="t-cur">0:00</span><div class="bar"><i id="t-fill"></i></div><span id="t-dur">0:00</span></div>
+        <div class="controls">
+          <button id="back-player" class="btn f" type="button">✕ Sair</button>
+          <button id="p-prev" class="btn f" type="button">⏮ Anterior</button>
+          <button id="p-rew" class="btn f" type="button">−10s</button>
+          <button id="p-play" class="btn primary f" type="button">❚❚ Pausar</button>
+          <button id="p-fwd" class="btn f" type="button">+10s</button>
+          <button id="p-next" class="btn f" type="button">Próximo ⏭</button>
+          <button id="player-fav" class="btn f" type="button">☆ Favoritar</button>
+        </div>
+      </div>
+    </div>
+    <p id="player-status"></p>
     <p id="player-error" class="error"></p>
+    <button id="p-retry" class="btn primary f hidden" type="button">Tentar novamente</button>
   </section>
 
   <div id="confirm" class="hidden" role="dialog" aria-labelledby="confirm-t">
@@ -85,6 +104,6 @@
 </div>
 <script src="/vendor/hls.min.js"></script>
 <script src="/vendor/mpegts.min.js"></script>
-<script src="/app.js?v=1.1.0"></script>
+<script src="/app.js?v=1.2.0"></script>
 </body>
 </html>
