@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#090b14">
   <title>DeltaTV MSX</title>
   <link rel="icon" href="/img/logo.png">
-  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/app.css?v=1.1.0">
 </head>
 <body>
 <div id="stage">
@@ -30,24 +30,23 @@
     </form>
   </section>
 
-  <!-- Início / Configurações (com menu lateral) -->
+  <!-- Início / Configurações -->
   <section id="main" class="screen hidden">
-    <aside id="side">
-      <div class="brand"><img src="/img/logo.png" alt=""><b>DELTA</b><i>TV</i></div>
-      <nav id="nav"></nav>
-      <p class="foot">Delta TV v1.0.1 • Não vendemos conteúdo</p>
-    </aside>
     <div id="home" class="pane">
       <div id="hero"><div class="shade-l"></div><div class="shade-b"></div>
+        <div class="brand"><img src="/img/logo.png" alt=""><b>DELTA</b><i>TV</i></div>
         <span id="h-kicker"></span><h1 id="h-title"></h1><p id="h-sub"></p><div id="dots"></div>
       </div>
       <div id="cards"></div>
+      <div id="tiles"></div>
     </div>
     <div id="settings" class="pane hidden">
+      <button id="set-home" class="btn f" type="button">← Início</button>
       <h1>Configurações</h1>
       <p class="dim">Conta</p><p id="acc" class="acc">Conta conectada</p>
       <button id="exit-msx" class="btn f" type="button">Voltar ao MSX</button>
       <button id="logout" class="btn f" type="button">Sair da conta</button>
+      <p class="foot">Delta TV v1.1.0 • Não vendemos conteúdo</p>
     </div>
   </section>
 
@@ -58,28 +57,34 @@
     <h1 id="grid-title"></h1><span id="grid-count"></span>
     <div id="grid"></div>
     <p id="cat-empty" class="empty"></p>
+    <p class="hint">Segure OK (ou tecla amarela) para favoritar</p>
   </section>
 
   <!-- TV ao vivo -->
   <section id="live" class="screen hidden">
     <div class="side2 w284"><h2>TV ao vivo</h2><small id="live-count"></small><div id="lcats" class="list"></div></div>
     <div id="chans" class="list"></div>
-    <div id="pv"><div id="pv-art"></div><div id="pv-name"></div><button id="pv-play" class="btn primary f" type="button">▶ Assistir ao vivo</button></div>
+    <div id="pv"><div id="pv-art"></div><div id="pv-name"></div><button id="pv-play" class="btn primary f" type="button">▶ Assistir ao vivo</button><button id="pv-fav" class="btn f" type="button">☆ Favoritar</button></div>
     <p id="live-empty" class="empty"></p>
   </section>
 
   <!-- Player -->
   <section id="player" class="screen hidden">
     <video id="video" controls autoplay playsinline></video>
-    <div class="pbar"><button id="back-player" class="btn f" type="button">← Voltar</button><h2 id="player-title"></h2></div>
+    <div class="pbar"><button id="back-player" class="btn f" type="button">← Voltar</button><button id="player-fav" class="btn f" type="button">☆ Favoritar</button><h2 id="player-title"></h2></div>
     <p id="player-status" class="dim"></p>
     <p id="player-error" class="error"></p>
   </section>
 
+  <div id="confirm" class="hidden" role="dialog" aria-labelledby="confirm-t">
+    <div><h2 id="confirm-t">Sair do DeltaTV?</h2>
+      <button id="stay" class="btn primary f" type="button">Continuar assistindo</button>
+      <button id="leave" class="btn f" type="button">Sair</button></div>
+  </div>
   <div id="notice" role="status"></div>
 </div>
 <script src="/vendor/hls.min.js"></script>
 <script src="/vendor/mpegts.min.js"></script>
-<script src="/app.js"></script>
+<script src="/app.js?v=1.1.0"></script>
 </body>
 </html>
