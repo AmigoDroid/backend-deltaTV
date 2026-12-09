@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#090b14">
   <title>DeltaTV MSX</title>
   <link rel="icon" href="/img/logo.png">
-  <link rel="stylesheet" href="/app.css?v=1.2.0">
+  <link rel="stylesheet" href="/app.css?v=1.3.0">
 </head>
 <body>
 <div id="stage">
@@ -47,7 +47,7 @@
       <p class="dim">Conta</p><p id="acc" class="acc">Conta conectada</p>
       <button id="exit-msx" class="btn f" type="button">Voltar ao MSX</button>
       <button id="logout" class="btn f" type="button">Sair da conta</button>
-      <p class="foot">Delta TV v1.2.0 • Não vendemos conteúdo</p>
+      <p class="foot">Delta TV v1.3.0 • Não vendemos conteúdo</p>
     </div>
   </section>
 
@@ -64,6 +64,7 @@
   <!-- TV ao vivo -->
   <section id="live" class="screen hidden">
     <div class="side2 w284"><h2>TV ao vivo</h2><small id="live-count"></small><div id="lcats" class="list"></div></div>
+    <button id="live-home" class="btn f" type="button">← Início</button>
     <div id="chans" class="list"></div>
     <div id="pv"><div id="pv-art"></div><div id="pv-name"></div><button id="pv-play" class="btn primary f" type="button">▶ Assistir ao vivo</button><button id="pv-fav" class="btn f" type="button">☆ Favoritar</button></div>
     <p id="live-empty" class="empty"></p>
@@ -104,6 +105,6 @@
 </div>
 <script src="/vendor/hls.min.js"></script>
 <script src="/vendor/mpegts.min.js"></script>
-<script src="/app.js?v=1.2.0"></script>
+<script src="/app.js?v=1.3.0"></script>
 </body>
 </html>

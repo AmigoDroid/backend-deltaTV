@@ -140,7 +140,16 @@
   /* ---------- telas ---------- */
   var SCREENS = ["login", "main", "cat", "live", "player"];
   function show(id) { if (S.screen === "main" && id !== "main") S.homeFocus = document.activeElement; S.screen = id; $("confirm").classList.add("hidden"); SCREENS.forEach(function (n) { $(n).classList.toggle("hidden", n !== id); }); }
-  function fit() { var s = Math.min(window.innerWidth / 1280, window.innerHeight / 720), st = $("stage"); st.style.transform = "scale(" + s + ")"; st.style.left = (window.innerWidth - 1280 * s) / 2 + "px"; st.style.top = (window.innerHeight - 720 * s) / 2 + "px"; }
+  /* tela deitada: mesmo desenho 1280x720, esticado para a proporção real (sem faixas pretas).
+     Tela em pé ou quase quadrada: layout "compact" com 480 de largura. */
+  function fit() {
+    var w = window.innerWidth, hh = window.innerHeight, st = $("stage"), compact = w / hh < 1.2;
+    /* teclado virtual só diminui a altura: não troca o layout enquanto digita */
+    if (fit.w === w && document.activeElement && document.activeElement.tagName === "INPUT") return;
+    fit.w = w;
+    var s = compact ? Math.min(w / 480, 1.6) : Math.min(w / 1280, hh / 720);
+    st.classList.toggle("compact", compact); st.style.width = w / s + "px"; st.style.height = hh / s + "px"; st.style.transform = "scale(" + s + ")";
+  }
 
   var ICON = {
     home: '<path d="M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10"/>', live: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>',
@@ -153,7 +162,7 @@
   function buildTiles() {
     var box = $("tiles"); box.innerHTML = "";
     TILES.forEach(function (n) {
-      var b = h("button", "f"); b.type = "button"; b.style.left = n[2] + "px"; b.innerHTML = svg(n[0]) + "<span>" + n[1] + "</span>";
+      var b = h("button", "f"); b.type = "button"; b.innerHTML = svg(n[0]) + "<span>" + n[1] + "</span>";
       b.onclick = function () { if (n[0] === "fav") openFavs(); else setPane("settings"); };
       box.appendChild(b);
     });
@@ -182,7 +191,7 @@
     var d = $("dots"); d.innerHTML = ""; SLIDES.forEach(function () { d.appendChild(document.createElement("i")); });
     var c = $("cards"); c.innerHTML = "";
     CARDS.forEach(function (k, i) {
-      var b = h("button", "card f"); b.type = "button"; b.style.left = k[4] + "px"; b.style.backgroundImage = "url(/img/card" + i + ".png)"; b.style.color = k[3];
+      var b = h("button", "card f"); b.type = "button"; b.style.backgroundImage = "url(/img/card" + i + ".png)"; b.style.color = k[3];
       b.innerHTML = svg(k[0]) + "<b style='color:#fff'>" + k[1] + "</b><small>" + k[2] + "</small><em style='color:#fff'>›</em>"; b.onclick = function () { openKind(k[0]); }; c.appendChild(b);
     });
     showSlide(0); if (!buildHome.t) buildHome.t = setInterval(function () { if (S.screen === "main" && S.pane === "home") showSlide(slide + 1); }, 7000);
@@ -377,7 +386,7 @@
       Array.prototype.forEach.call($("chans").children, function (b) { if (b.item && it && b.item.id === it.id) o = b; });
       if (it) preview(it);
     }
-    focusSoon(o); if (o && o.scrollIntoView) o.scrollIntoView({ block: "nearest" });
+    focusSoon(o); if (o && o.scrollIntoView) o.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   /* painel de informações: some após 5s tocando; qualquer tecla, ponteiro ou toque traz de volta */
   function osdOn() { return !$("osd").classList.contains("off"); }
@@ -550,6 +559,7 @@
 
   $("login-form").addEventListener("submit", function (e) { e.preventDefault(); doLogin(); });
   $("logout").onclick = logout; $("back-player").onclick = backPlayer; $("exit-msx").onclick = exitToMsx; $("exit-login").onclick = exitToMsx;
+  $("live-home").onclick = function () { setPane("home"); };
   $("set-home").onclick = function () { setPane("home"); };
   $("stay").onclick = closeConfirm; $("leave").onclick = exitToMsx;
   $("pv-fav").onclick = function () { if (S.previewItem) toggleFav(S.previewItem); };
@@ -558,6 +568,8 @@
   window.addEventListener("resize", fit); fit();
   guard();
   bindPlayer();
+  /* no toque, segurar o dedo favorita */
+  document.addEventListener("contextmenu", function (e) { var el = e.target; while (el && !el.item) el = el.parentElement; if (el) { e.preventDefault(); toggleFav(el.item); } });
   $("retry").onclick = resume;
   if (S.auth && S.auth.refreshToken) { toLogin(); resume(); }
   else toLogin();
