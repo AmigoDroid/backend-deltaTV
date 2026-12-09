@@ -170,7 +170,7 @@
   function setPane(p) {
     var wasMain = S.screen === "main", from = S.homeFocus;
     if (wasMain && S.pane === "home" && p !== "home") from = S.homeFocus = document.activeElement;
-    S.req++; S.pane = p; if (!wasMain) show("main"); $("confirm").classList.add("hidden");
+    S.req++; S.pane = p; if (p === "settings") listInfo(); if (!wasMain) show("main"); $("confirm").classList.add("hidden");
     $("home").classList.toggle("hidden", p !== "home"); $("settings").classList.toggle("hidden", p !== "settings");
     focusSoon(p === "home" ? (from && $("home").contains(from) ? from : $("cards").firstChild) : $("exit-msx"));
   }
@@ -497,8 +497,26 @@
     if (NAVH.leaving) return;
     NAVH.d = (e.state && e.state.dtv) || 0; back("history"); guard();
   });
-  function askExit() { $("confirm").classList.remove("hidden"); focusSoon($("stay")); }
-  function closeConfirm() { $("confirm").classList.add("hidden"); focusSoon(S.screen === "login" ? $("partner-code") : S.pane === "home" ? $("cards").firstChild : $("exit-msx")); }
+  function ask(title, msg, no, yes, action) {
+    ask.from = document.activeElement; ask.action = action;
+    $("confirm-t").textContent = title; $("confirm-msg").textContent = msg; $("stay").textContent = no; $("leave").textContent = yes;
+    $("confirm").classList.remove("hidden"); focusSoon($("stay"));
+  }
+  function askExit() { ask("Sair do DeltaTV?", "", "Continuar assistindo", "Sair", exitToMsx); }
+  /* lista atual: mostra os dados (nunca a senha) */
+  function listInfo() {
+    var box = $("list-info"), c = S.cfg; box.innerHTML = ""; $("del-list").classList.toggle("hidden", !c); if (!c) return;
+    var until = c.expiresAt ? new Date(c.expiresAt) : null;
+    [["Servidor", c.originalBaseUrl || c.baseUrl], ["Usuário", c.username], ["Acesso válido até", until && !isNaN(until) ? until.toLocaleDateString("pt-BR") : "Não informado"], ["Favoritos salvos", favs().length]]
+      .forEach(function (r) { box.appendChild(h("dt", "", r[0])); box.appendChild(h("dd", "", String(r[1]))); });
+  }
+  /* remove deste aparelho: favoritos, cache do catálogo e sessão. A conta no provedor não é alterada. */
+  function deleteList() {
+    try { localStorage.removeItem(favKey()); } catch (_) {}
+    S.mem = {}; S.rows = []; S.previewItem = null; $("partner-code").value = $("username").value = $("password").value = "";
+    logout();
+  }
+  function closeConfirm() { $("confirm").classList.add("hidden"); focusSoon(ask.from); }
   function exitToMsx() {
     var before = location.href, steps = NAVH.d + 1; NAVH.leaving = true; $("confirm").classList.add("hidden");
     if (history.length > steps) history.go(-steps);
@@ -561,7 +579,8 @@
   $("logout").onclick = logout; $("back-player").onclick = backPlayer; $("exit-msx").onclick = exitToMsx; $("exit-login").onclick = exitToMsx;
   $("live-home").onclick = function () { setPane("home"); };
   $("set-home").onclick = function () { setPane("home"); };
-  $("stay").onclick = closeConfirm; $("leave").onclick = exitToMsx;
+  $("stay").onclick = closeConfirm; $("leave").onclick = function () { $("confirm").classList.add("hidden"); ask.action(); };
+  $("del-list").onclick = function () { ask("Apagar a lista atual?", "A lista e os favoritos serão removidos deste aparelho. Para usar de novo, será preciso entrar outra vez.", "Cancelar", "Apagar lista", deleteList); };
   $("pv-fav").onclick = function () { if (S.previewItem) toggleFav(S.previewItem); };
   $("player-fav").onclick = function () { if (S.item) toggleFav(S.item); };
   $("cat-home").onclick = function () { if (S.series) leaveSeries(); else setPane("home"); };

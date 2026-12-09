@@ -176,3 +176,12 @@ button,input{font:inherit;color:inherit}
 .compact #confirm .btn{display:block;width:240px;margin:8px auto}
 #live-home{display:none}
 .compact #live-home{display:block;position:absolute;right:12px;top:12px}
+
+/* lista atual */
+#settings .acc{margin-bottom:12px}
+#list-info{display:grid;grid-template-columns:auto 1fr;gap:6px 20px;margin:0 0 24px;font-size:17px}
+#list-info dt{color:#c3c7d8}#list-info dd{margin:0;word-break:break-all}
+.btn.danger{color:#ff8a8a}
+#confirm>div{max-width:92%}#confirm p{margin:0 auto 22px;max-width:480px}#confirm p:empty{display:none}
+.compact #settings{padding:80px 20px 20px}.compact #set-home{left:20px}
+.compact #settings .foot{position:static;margin-top:20px}

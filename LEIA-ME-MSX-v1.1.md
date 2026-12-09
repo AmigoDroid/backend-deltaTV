@@ -7,3 +7,5 @@ Extraia este ZIP na pasta que contém `backend-deltaTV/` e reinicie o backend.
 - Voltar: sobe um nível (player → episódios → séries → início) e mantém o foco. No início, pergunta antes de sair.
 
 Testar na TV: Voltar em cada tela; OK curto (abre) e OK segurado (favorita).
+
+- v1.4.0: Configurações mostra a lista atual e permite apagá-la deste aparelho.

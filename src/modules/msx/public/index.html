@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#090b14">
   <title>DeltaTV MSX</title>
   <link rel="icon" href="/img/logo.png">
-  <link rel="stylesheet" href="/app.css?v=1.3.0">
+  <link rel="stylesheet" href="/app.css?v=1.4.0">
 </head>
 <body>
 <div id="stage">
@@ -44,10 +44,12 @@
     <div id="settings" class="pane hidden">
       <button id="set-home" class="btn f" type="button">← Início</button>
       <h1>Configurações</h1>
-      <p class="dim">Conta</p><p id="acc" class="acc">Conta conectada</p>
+      <p class="dim">Lista atual</p><p id="acc" class="acc">Conta conectada</p>
+      <dl id="list-info"></dl>
       <button id="exit-msx" class="btn f" type="button">Voltar ao MSX</button>
+      <button id="del-list" class="btn danger f" type="button">Apagar lista deste aparelho</button>
       <button id="logout" class="btn f" type="button">Sair da conta</button>
-      <p class="foot">Delta TV v1.3.0 • Não vendemos conteúdo</p>
+      <p class="foot">Delta TV v1.4.0 • Não vendemos conteúdo</p>
     </div>
   </section>
 
@@ -97,7 +99,7 @@
   </section>
 
   <div id="confirm" class="hidden" role="dialog" aria-labelledby="confirm-t">
-    <div><h2 id="confirm-t">Sair do DeltaTV?</h2>
+    <div><h2 id="confirm-t">Sair do DeltaTV?</h2><p id="confirm-msg" class="dim"></p>
       <button id="stay" class="btn primary f" type="button">Continuar assistindo</button>
       <button id="leave" class="btn f" type="button">Sair</button></div>
   </div>
@@ -105,6 +107,6 @@
 </div>
 <script src="/vendor/hls.min.js"></script>
 <script src="/vendor/mpegts.min.js"></script>
-<script src="/app.js?v=1.3.0"></script>
+<script src="/app.js?v=1.4.0"></script>
 </body>
 </html>
