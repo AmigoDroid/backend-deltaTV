@@ -9,6 +9,7 @@ import { refreshSession } from "../access/access.service.js";
 import { Device } from "../../db/models/index.js";
 import * as activationService from "../activations/activation.service.js";
 import { xtreamCredentialsOf, probeAccount } from "../xtream/xtream.service.js";
+import { relayXtream } from "./msx-relay.js";
 
 const router = Router();
 const noStore = (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); };
@@ -67,12 +68,13 @@ router.post("/session/logout", async (req, res) => {
   res.status(204).end();
 });
 
-// Conexão DIRETA com o provedor (como o app Roku): o servidor só valida a licença e entrega painel + usuário + senha.
-// Quem consulta o painel Xtream (categorias, canais, filmes, séries) e reproduz é o próprio MSX; nada passa pela API/proxy.
-// O MSX usa SOMENTE HTTP: o endereço do painel é sempre devolvido com http://.
-const httpOrigin = (raw) => { const u = new URL(raw); u.protocol = "http:"; return u.origin; };
+// Credenciais do provedor para a REPRODUÇÃO (o <video> do aparelho abre /live|movie|series/usuário/senha/id direto no provedor).
+// O catálogo (categorias, canais, filmes, séries) vai pelo relay GET /api abaixo, porque painéis Xtream quase nunca liberam CORS.
+// "baseUrl" é sempre http:// (compatível com o app só-HTTP); "originalBaseUrl" é o endereço como está cadastrado no provedor,
+// usado pela interface quando ela própria foi aberta por HTTPS (conteúdo misto bloqueia http dentro de página https).
+const originOf = (raw, protocol) => { const u = new URL(raw); if (protocol) u.protocol = protocol; return u.origin; };
 
-router.get("/xtream", async (req, res) => {
+async function providerCredentials(req) {
   const cred = await xtreamCredentialsOf(req.device.activation);
   if (!cred.verifiedAlternative) {
     const probe = await probeAccount(cred);
@@ -82,12 +84,25 @@ router.get("/xtream", async (req, res) => {
         : "Usuário ou senha recusados pelo provedor. Contate seu fornecedor.");
     }
   }
+  return cred;
+}
+
+router.get("/xtream", async (req, res) => {
+  const cred = await providerCredentials(req);
   res.json({
-    baseUrl: httpOrigin(cred.baseUrl),
+    baseUrl: originOf(cred.baseUrl, "http:"),
+    originalBaseUrl: originOf(cred.baseUrl),
     username: cred.username,
     password: cred.password,
     expiresAt: req.device.decision.expiresAt,
   });
+});
+
+// Catálogo Xtream por relay: ?action=get_vod_streams&category_id=12 (lista fechada em msx-relay.js).
+router.get("/api", async (req, res) => {
+  const cred = await xtreamCredentialsOf(req.device.activation);
+  const body = await relayXtream(cred, req.query);
+  res.type("application/json").send(body);
 });
 
 export default router;

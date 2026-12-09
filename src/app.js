@@ -38,12 +38,54 @@ export function createApp() {
   app.disable("x-powered-by");
   app.set("trust proxy", env.trustProxy);
   app.use(requestContext);
+  // Interface e configuração pública do Media Station X: servida na raiz "/" (domínio dedicado x.deltatv.com.br) e também em "/msx".
+  // IMPORTANTE: fica ANTES do helmet e do CORS da API. O MSX (msx.benzac.de) busca start.json/menu.json de OUTRA origem; o CORS da API
+  // só aceita as origens do painel e respondia 403 sem Access-Control-Allow-Origin, que o navegador mostra como "status: 0".
+  // Estes arquivos são públicos e somente leitura, então recebem "Access-Control-Allow-Origin: *" (só quando o arquivo é de fato servido).
+  // CSP: o app abre por http ou https; provedor e imagens podem ser http: ou https:; hls.js usa blob: (worker e MSE).
+  const msxCsp = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "script-src-attr 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: http: https:",
+    "media-src 'self' http: https: blob:",
+    "connect-src 'self' http: https:",
+    "worker-src 'self' blob:",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join("; ");
+  const apiHost = (() => { try { return new URL(env.publicBaseUrl).host; } catch { return ""; } })();
+  // Nunca forçar https neste host: o navegador da TV pode ter guardado HSTS (o helmet envia 1 ano + includeSubDomains).
+  // Numa resposta HTTPS, "max-age=0" manda o navegador ESQUECER esse HSTS; em http o cabeçalho é ignorado, então não se envia nada.
+  const msxHsts = (req, res) => {
+    res.removeHeader("Strict-Transport-Security");
+    if (req.secure && req.get("host") !== apiHost) res.setHeader("Strict-Transport-Security", "max-age=0");
+  };
+  const msxNoHsts = (req, res, next) => { msxHsts(req, res); next(); };
+  const msxStatic = express.static(fileURLToPath(new URL("./modules/msx/public", import.meta.url)), {
+    index: "index.html",
+    fallthrough: true,
+    setHeaders: (res, filePath) => {
+      msxHsts(res.req, res);
+      res.setHeader("Content-Security-Policy", msxCsp);
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      // TVs guardam cache de forma agressiva: HTML/JSON/JS/CSS sempre revalidam; só as bibliotecas e imagens podem ficar em cache.
+      res.setHeader("Cache-Control", /\/(vendor|img)\//.test(filePath.replace(/\\/g, "/")) ? "public, max-age=86400" : "no-cache");
+    },
+  });
+  app.use("/msx", msxStatic);
+  app.use("/", msxStatic);
+
   app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
   app.use(
     cors((req, done) => done(null, {
       origin(origin, cb) {
         // Sem Origin (apps nativos, curl, players) é permitido; navegadores só nas origens configuradas.
-        if (!origin || origin === `${req.protocol}://${req.get("host")}` || env.corsOrigins.includes(origin) ||
+        const sameHostMsx = /^\/api\/v1\/msx(\/|$)/.test(req.path) && (() => { try { return new URL(origin).host === req.get("host"); } catch { return false; } })();
+        if (!origin || origin === `${req.protocol}://${req.get("host")}` || sameHostMsx || env.corsOrigins.includes(origin) ||
           (origin === env.partnerPortalUrl && /^\/api\/v1\/public\/client-apps\//.test(req.path))) return cb(null, true);
         return cb(new AppError(403, "CORS_NOT_ALLOWED", "Origem não permitida."));
       },
@@ -70,30 +112,6 @@ export function createApp() {
 
   // Arquivos (APK) hospedados na VPS: público, sem login; as TVs/aparelhos dos clientes baixam daqui.
   app.use("/dl", appDownloadFiles);
-
-  // Interface e configuração pública do Media Station X: servida na raiz "/" (domínio dedicado x.deltatv.com.br) e também em "/msx".
-  // O MSX usa SOMENTE HTTP: o CSP abaixo (só dos arquivos estáticos do MSX) não tem "upgrade-insecure-requests" e não admite https,
-  // e o HSTS do helmet é removido nas respostas do MSX para o navegador da TV nunca ser forçado a https.
-  // A interface consulta o provedor direto (connect-src/media-src http:), sem passar pela API.
-  const msxCsp = [
-    "default-src 'self'",
-    "script-src 'self'",
-    "script-src-attr 'unsafe-inline'",
-    "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: http:",
-    "media-src http: blob:",
-    "connect-src 'self' http:",
-    "base-uri 'self'",
-    "form-action 'self'",
-  ].join("; ");
-  const msxNoHsts = (_req, res, next) => { res.removeHeader("Strict-Transport-Security"); next(); };
-  const msxStatic = express.static(fileURLToPath(new URL("./modules/msx/public", import.meta.url)), {
-    index: "index.html",
-    fallthrough: true,
-    setHeaders: (res) => { res.removeHeader("Strict-Transport-Security"); res.setHeader("Content-Security-Policy", msxCsp); },
-  });
-  app.use("/msx", msxStatic);
-  app.use("/", msxStatic);
 
   // Sessões de players white-label têm limite próprio por token (não por IP público compartilhado).
   app.use("/api/v1/player-apps", whiteLabelPublic);

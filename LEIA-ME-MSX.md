@@ -1,18 +1,37 @@
-# MSX com o visual do app Roku, direto no provedor e só HTTP
+# MSX — correção: erro "status: 0", navegação e reprodução HLS/TS
 
-Extraia este ZIP sobre a raiz do projeto `backend-deltaTV` (preserva `src/...`) e reinicie o backend.
+Extraia este ZIP sobre a raiz do `backend-deltaTV` (preserva `src/`, `nginx/`, `tests/`) e reinicie o backend.
+**Não apague a pasta `src/modules/msx/public/img`** (as imagens não mudaram e não vêm neste ZIP).
 
-## O que mudou
-1. **Visual/layout do Roku** em `src/modules/msx/public/` (`index.html`, `app.css`, `app.js`, `img/`): menu lateral, banner rotativo, cartões, categorias + grade de capas, lista de canais com pré-visualização, temporadas/episódios.
-2. **Busca direta no provedor:** novo `GET /api/v1/msx/xtream` (painel `http://`, usuário, senha). A interface consulta `player_api.php` e reproduz direto no provedor. As rotas `/api/v1/msx/catalog/*` e o link de reprodução pelo gateway `/api/v1/play` deixaram de ser usados pelo MSX e foram removidos de `msx.routes.js`.
-3. **Somente HTTP:** CSP do MSX sem `https`, sem fontes externas, HSTS removido nas respostas do MSX, painel sempre devolvido como `http://`, imagens trazidas para `http://`.
-4. **MSX fora da política "PlayerWeb":** `web-https.js`, `mirror/mode.js` e `platform-settings.service.js` agora tratam `appId = delta-tv-msx` como não-web (sem HTTPS automático nem proxy forçado). O login do MSX passa `web: false`.
+## O que estava errado
 
-## Atenção
-- O navegador do MSX consulta o painel de outro domínio: o painel do provedor precisa aceitar isso (cabeçalho CORS). Se o catálogo não carregar, é o primeiro ponto a verificar.
-- Como no app Roku, usuário e senha reais do provedor chegam ao aparelho, mesmo para listas configuradas como "proxy" no painel admin.
-- Painel que só atende por HTTPS não funciona no MSX (só http).
-- Aparelhos já logados continuam valendo; o acesso passa a usar o novo fluxo na próxima abertura.
+| Sintoma | Causa | Correção |
+|---|---|---|
+| `start parameter error: Server responded with status: 0` | (1) O MSX, quando carregado por `https://msx.benzac.de` ou com o *security lock* ligado, **só aceita os JSONs por HTTPS** e troca `http://` por `https://` sozinho. Sem a porta 443, a conexão é recusada → status 0. (2) Mesmo com 443, o CORS da API respondia **403 sem `Access-Control-Allow-Origin`** para a origem do MSX (o navegador também mostra status 0). | `app.js`: arquivos do MSX agora são servidos **antes** do helmet/CORS, com `Access-Control-Allow-Origin: *`. JSONs passam a usar `https://`. **Mantenha a 443** (ver `nginx/x-msx.example.conf`). |
+| "o MSX sempre considera a minha URL como https" | Regra do próprio MSX (acima). Além disso o helmet envia HSTS de 1 ano com `includeSubDomains`, que o navegador da TV guarda. | Em respostas HTTPS do host do MSX o servidor manda `Strict-Transport-Security: max-age=0` (o navegador esquece o HSTS antigo). |
+| Navegação quebrada (listas vazias) | A interface consultava o painel Xtream **direto do navegador**. Painéis quase nunca enviam CORS → catálogo vazio ("Não foi possível consultar o servidor do provedor"). | Novo relay somente-leitura `GET /api/v1/msx/api?action=…` (`msx-relay.js`): lista fechada de ações, destino vindo do banco, SSRF-safe, cache de 60 s. Só o JSON do catálogo passa pelo servidor; **nenhum vídeo**. |
+| Navegação: OK/Voltar | OK no player voltava a tela (o botão "Voltar" tinha o foco); "Voltar" no início fazia `history.go(1 - length)` e podia recarregar a página. | OK/Play/Pause alterna; ←/→ pulam 10 s (filmes/séries); ↑ foca "Voltar"; Stop sai. Saída do início usa `history.back()` com aviso. |
+| HLS/TS não tocam | O app só fazia `<video src=…>`: depende do player nativo da TV, sem plano B, sem diagnóstico. | Cascata: **nativo → hls.js → mpegts.js** (locais em `public/vendor/`), com tempo limite por tentativa e diagnóstico na tela. |
 
-## Fora desta versão (existem no Roku)
-Favoritos, "Continuar assistindo" e busca.
+## Passos
+
+1. **nginx de `x.deltatv.com.br`**: porta **80 e 443**, ambas servindo o app, **sem redirect 80→443** e **sem HSTS** (modelo em `nginx/x-msx.example.conf`). Certificado válido na 443.
+2. Reinicie o backend.
+3. Na TV: MSX → Configurações → Start Parameter → **Setup** → host `x.deltatv.com.br` com o **security lock ligado** (HTTPS). Se já havia um parâmetro salvo, redefina.
+4. Confira do seu computador:
+   ```
+   curl -i  http://x.deltatv.com.br/msx/start.json     # 200, sem Location:
+   curl -i https://x.deltatv.com.br/msx/start.json     # 200, certificado válido
+   curl -i -H 'Origin: https://msx.benzac.de' https://x.deltatv.com.br/msx/start.json   # 200 + Access-Control-Allow-Origin: *
+   ```
+
+## Limites (o que o código sozinho não resolve)
+
+- **Reprodução**: o player nativo da TV não precisa de CORS; **hls.js e mpegts.js precisam** que o provedor envie CORS nos streams. Sem isso, só funciona o que a TV abrir nativamente. A tela mostra o motivo (ex.: `hls.js: manifestLoadError HTTP 0 (provedor sem CORS?)`).
+- **Página do player aberta por HTTPS + provedor só HTTP** = conteúdo misto, o navegador bloqueia. A interface avisa na tela. Mantenha o link `link:http://x.deltatv.com.br/` do `home.json`.
+- Painel que só atende HTTPS: o `/xtream` agora também devolve `originalBaseUrl`; ele só é usado se a página abrir por HTTPS.
+- Se o HSTS vier do domínio raiz (`deltatv.com.br`) com `includeSubDomains`, `max-age=0` em `x.` não o anula: confira com `curl -sI https://deltatv.com.br | grep -i strict`.
+
+## Testes
+
+`tests/unit/msx-relay.test.js` (4 testes). A suíte unitária existente tem 26 falhas **anteriores** a esta correção (idênticas no projeto original); nenhuma nova.

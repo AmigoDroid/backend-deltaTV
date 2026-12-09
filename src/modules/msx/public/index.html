@@ -72,11 +72,14 @@
   <section id="player" class="screen hidden">
     <video id="video" controls autoplay playsinline></video>
     <div class="pbar"><button id="back-player" class="btn f" type="button">← Voltar</button><h2 id="player-title"></h2></div>
+    <p id="player-status" class="dim"></p>
     <p id="player-error" class="error"></p>
   </section>
 
   <div id="notice" role="status"></div>
 </div>
+<script src="/vendor/hls.min.js"></script>
+<script src="/vendor/mpegts.min.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

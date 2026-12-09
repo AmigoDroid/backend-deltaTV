@@ -1,6 +1,7 @@
 (function () {
   "use strict";
-  /* DeltaTV MSX. Login/licença pela API do DeltaTV; catálogo e reprodução DIRETO no provedor (Xtream), só por HTTP. */
+  /* DeltaTV MSX. Login/licença e catálogo pela API do DeltaTV (relay somente-leitura do painel Xtream, sem CORS no aparelho);
+     a REPRODUÇÃO é direta no provedor: <video> nativo -> hls.js -> mpegts.js, com diagnóstico na tela. ES5 de propósito (navegadores de TV antigos). */
   var API = "/api/v1/msx", KEY = "deltatv-msx-session-v1", PAGE = 60;
   var $ = function (id) { return document.getElementById(id); };
   var S = { auth: load(), cfg: null, kind: "movie", screen: "login", pane: "home", cats: [], catId: null, rows: [], shown: 0, mem: {}, series: null, seasons: null, from: "cat", cands: [], ci: 0 };
@@ -48,16 +49,13 @@
   }
   function authed(path) { return api(path).catch(function (e) { if (e.status !== 401) throw e; return refresh().then(function () { return api(path); }); }); }
 
-  /* ---------- provedor Xtream (direto, sem passar pela API) ---------- */
+  /* ---------- catálogo Xtream (via relay da API: painéis quase nunca liberam CORS para navegador) ---------- */
   function px(action, extra, tries) {
-    var c = S.cfg; tries = tries || 3;
-    var url = c.baseUrl + "/player_api.php?username=" + encodeURIComponent(c.username) + "&password=" + encodeURIComponent(c.password) + "&action=" + action + (extra || "");
-    return ajax("GET", url).then(function (r) {
-      if (r.status === 200 && r.data != null) return r.data;
-      throw new Error("x");
-    }).catch(function () {
-      if (tries > 1) return new Promise(function (ok) { setTimeout(ok, 400); }).then(function () { return px(action, extra, tries - 1); });
-      throw new Error("Não foi possível consultar o servidor do provedor.");
+    tries = tries || 2;
+    return authed("/api?action=" + action + (extra || "")).catch(function (e) {
+      if (e.status && e.status < 500) throw e; /* 4xx não adianta repetir */
+      if (tries > 1) return new Promise(function (ok) { setTimeout(ok, 500); }).then(function () { return px(action, extra, tries - 1); });
+      throw new Error(e.status ? e.message : "Não foi possível consultar o servidor.");
     });
   }
   var ACT = { live: ["get_live_categories", "get_live_streams"], movie: ["get_vod_categories", "get_vod_streams"], series: ["get_series_categories", "get_series"] };
@@ -90,7 +88,10 @@
       return (S.mem[k] = flat);
     });
   }
-  function streamUrl(section, id, ext) { var c = S.cfg; return c.baseUrl + "/" + section + "/" + encodeURIComponent(c.username) + "/" + encodeURIComponent(c.password) + "/" + id + "." + ext; }
+  /* a página aberta por https só consegue tocar provedor https (conteúdo misto); por http usa-se http */
+  function streamBase() { var c = S.cfg; return (location.protocol === "https:" && /^https:/i.test(c.originalBaseUrl || "")) ? c.originalBaseUrl : c.baseUrl; }
+  function kindOf(ext) { ext = String(ext || "").toLowerCase(); return ext === "m3u8" ? "hls" : ext === "ts" ? "ts" : "file"; }
+  function streamUrl(section, id, ext) { var c = S.cfg; return streamBase() + "/" + section + "/" + encodeURIComponent(c.username) + "/" + encodeURIComponent(c.password) + "/" + id + "." + ext; }
 
   /* ---------- telas ---------- */
   var SCREENS = ["login", "main", "cat", "live", "player"];
@@ -137,7 +138,7 @@
       var b = h("button", "card f"); b.type = "button"; b.style.left = k[4] + "px"; b.style.backgroundImage = "url(/img/card" + i + ".png)"; b.style.color = k[3];
       b.innerHTML = svg(k[0]) + "<b style='color:#fff'>" + k[1] + "</b><small>" + k[2] + "</small><em style='color:#fff'>›</em>"; b.onclick = function () { openKind(k[0]); }; c.appendChild(b);
     });
-    showSlide(0); setInterval(function () { if (S.screen === "main" && S.pane === "home") showSlide(slide + 1); }, 7000);
+    showSlide(0); if (!buildHome.t) buildHome.t = setInterval(function () { if (S.screen === "main" && S.pane === "home") showSlide(slide + 1); }, 7000);
   }
 
   /* filmes / séries / ao vivo */
@@ -178,7 +179,7 @@
   function poster(it) {
     var b = h("button", "poster f"), art = h("span", "art"), ph = h("b", "", initials(it.title)); b.type = "button"; art.appendChild(ph); logo(art, it.logo, function () {});
     b.appendChild(art); b.appendChild(h("strong", "", it.title));
-    b.onclick = function () { if (S.kind === "series") openSeries(it); else play(it.title, [streamUrl("movie", it.id, it.ext || "mp4")], "cat"); };
+    b.onclick = function () { if (S.kind === "series") openSeries(it); else play(it.title, [cand("movie", it.id, it.ext || "mp4")], "cat", false); };
     return b;
   }
   function chanRow(it) {
@@ -190,7 +191,8 @@
     var art = $("pv-art"); art.innerHTML = ""; art.textContent = initials(it.title); logo(art, it.logo, function () {});
     $("pv-name").textContent = it.title; $("pv-play").onclick = function () { playLive(it); };
   }
-  function playLive(it) { play(it.title, [streamUrl("live", it.id, "m3u8"), streamUrl("live", it.id, "ts")], "live"); }
+  function cand(section, id, ext) { return { url: streamUrl(section, id, ext), kind: kindOf(ext) }; }
+  function playLive(it) { play(it.title, [cand("live", it.id, "m3u8"), cand("live", it.id, "ts")], "live", true); }
 
   /* séries: temporadas na lateral, episódios na grade */
   function openSeries(s) {
@@ -209,24 +211,103 @@
     $("grid-count").textContent = list.length + (list.length === 1 ? " episódio" : " episódios");
     list.forEach(function (e) {
       var b = h("button", "poster ep f"), art = h("span", "art", "E" + (e.num || "")); b.type = "button"; b.appendChild(art); b.appendChild(h("strong", "", e.title || "Episódio " + e.num));
-      b.onclick = function () { play(s.title + " · T" + season + " E" + e.num, [streamUrl("series", e.id, e.ext)], "cat"); }; g.appendChild(b);
+      b.onclick = function () { play(s.title + " · T" + season + " E" + e.num, [cand("series", e.id, e.ext)], "cat", false); }; g.appendChild(b);
     });
     var f = g.firstChild; if (f) f.focus();
   }
   function leaveSeries() { S.series = null; S.seasons = null; openKind("series"); }
 
-  /* player */
-  function play(title, cands, from) {
-    S.from = from; S.cands = cands; S.ci = 0; $("player-title").textContent = title; $("player-error").textContent = ""; show("player");
-    var v = $("video"); v.onerror = function () {
-      if (S.ci < S.cands.length - 1) { S.ci++; v.src = S.cands[S.ci]; v.load(); var q = v.play(); if (q && q.catch) q.catch(function () {}); }
-      else $("player-error").textContent = "Não foi possível reproduzir este conteúdo.";
-    };
-    v.src = cands[0]; v.load(); var p = v.play(); if (p && p.catch) p.catch(function () { $("player-error").textContent = "Pressione OK para iniciar a reprodução."; });
-    $("back-player").focus();
+  /* player: tenta, em ordem, o motor nativo do aparelho, hls.js (HLS por MSE) e mpegts.js (TS por MSE).
+     hls.js/mpegts.js leem o stream por XHR/fetch, então só funcionam se o provedor liberar CORS; o nativo não precisa. */
+  var PL = { tok: 0, timer: null, hls: null, ts: null, q: [], log: [], live: false, blocked: false, idle: null };
+  function nat(type) { try { return !!document.createElement("video").canPlayType(type); } catch (_) { return false; } }
+  function hlsOk() { try { return !!(window.Hls && window.Hls.isSupported()); } catch (_) { return false; } }
+  function tsOk() { try { return !!(window.mpegts && window.mpegts.isSupported()); } catch (_) { return false; } }
+  function status(t) { $("player-status").textContent = t || ""; }
+  function killEngines() {
+    clearTimeout(PL.timer); PL.timer = null;
+    if (PL.hls) { try { PL.hls.destroy(); } catch (_) {} PL.hls = null; }
+    if (PL.ts) { try { PL.ts.pause(); PL.ts.unload(); PL.ts.detachMediaElement(); PL.ts.destroy(); } catch (_) {} PL.ts = null; }
   }
-  function stopPlayer() { var v = $("video"); v.onerror = null; v.pause(); v.removeAttribute("src"); v.load(); }
+  function buildQueue(cands) {
+    var q = [];
+    cands.forEach(function (c) {
+      var N = { label: "nativo", run: runNative, url: c.url };
+      if (c.kind === "hls") {
+        var H = { label: "hls.js", run: runHls, url: c.url };
+        if (hlsOk() && !(nat("application/vnd.apple.mpegurl") || nat("application/x-mpegURL"))) q.push(H, N); else { q.push(N); if (hlsOk()) q.push(H); }
+      } else if (c.kind === "ts") {
+        var T = { label: "mpegts.js", run: runTs, url: c.url };
+        if (tsOk() && !nat("video/mp2t")) q.push(T, N); else { q.push(N); if (tsOk()) q.push(T); }
+      } else q.push(N);
+    });
+    return q;
+  }
+  function runNative(a, v) { v.src = a.url; v.load(); startPlay(v); }
+  function startPlay(v) { var p = v.play(); if (p && p.catch) p.catch(function (e) { if (e && e.name === "NotAllowedError") { PL.blocked = true; status("Pressione OK para iniciar a reprodução."); } }); }
+  function runHls(a, v, fail) {
+    var h = new window.Hls({ lowLatencyMode: false, manifestLoadingMaxRetry: 1, levelLoadingMaxRetry: 2, fragLoadingMaxRetry: 3, maxBufferLength: 30, backBufferLength: 30 }), rec = false;
+    PL.hls = h;
+    h.on(window.Hls.Events.ERROR, function (_e, d) {
+      if (!d || !d.fatal) return;
+      if (d.type === window.Hls.ErrorTypes.MEDIA_ERROR && !rec) { rec = true; try { h.recoverMediaError(); } catch (_) {} return; }
+      var code = d.response && d.response.code != null ? " HTTP " + d.response.code : "";
+      fail(d.details + code + (/ManifestLoad|FragLoad|LevelLoad/.test(d.details || "") && d.response && d.response.code === 0 ? " (provedor sem CORS?)" : ""));
+    });
+    h.on(window.Hls.Events.MANIFEST_PARSED, function () { startPlay(v); });
+    h.loadSource(a.url); h.attachMedia(v);
+  }
+  function runTs(a, v, fail) {
+    var t = window.mpegts.createPlayer({ type: "mpegts", isLive: PL.live, url: a.url }, { enableWorker: false, lazyLoadMaxDuration: 40, liveBufferLatencyChasing: false });
+    PL.ts = t;
+    t.on(window.mpegts.Events.ERROR, function (type, detail) { fail(type + (detail ? "/" + detail : "")); });
+    t.attachMediaElement(v); t.load(); startPlay(v);
+  }
+  function nextAttempt() {
+    var v = $("video"), a = PL.q.shift(), tok;
+    killEngines();
+    if (!a) { giveUp(); return; }
+    tok = ++PL.tok; PL.blocked = false;
+    status("Carregando (" + a.label + ")...");
+    function fail(why) { if (tok !== PL.tok) return; PL.log.push(a.label + ": " + why); nextAttempt(); }
+    function good() { if (tok !== PL.tok) return; clearTimeout(PL.timer); status(""); $("player-error").textContent = "";
+      v.onerror = function () { if (tok === PL.tok) $("player-error").textContent = "A reprodução foi interrompida."; }; }
+    v.onplaying = good; v.ontimeupdate = function () { if (v.currentTime > 0) good(); };
+    v.onerror = function () { var e = v.error; fail("erro do player" + (e ? " (código " + e.code + ")" : "")); };
+    PL.timer = setTimeout(function () { if (PL.blocked) return; fail("sem imagem em " + (PL.live ? 12 : 25) + "s"); }, PL.live ? 12000 : 25000);
+    try { a.run(a, v, fail); } catch (e) { fail("exceção " + (e && e.message)); }
+  }
+  function giveUp() {
+    var all = PL.log.join(" | "), hint = "";
+    if (location.protocol === "https:" && /^http:/i.test((S.cands[0] || {}).url || "")) hint = " A página está em HTTPS e o provedor em HTTP (conteúdo misto bloqueado): abra o app por http://.";
+    else if (/sem CORS|HTTP 0/.test(all)) hint = " O provedor não libera acesso pelo navegador e o player nativo do aparelho não abriu este formato.";
+    status(""); $("player-error").textContent = "Não foi possível reproduzir este conteúdo." + hint + (all ? " [" + all + "]" : "");
+  }
+  function play(title, cands, from, live) {
+    S.from = from; S.cands = cands; PL.live = !!live; PL.log = []; PL.q = buildQueue(cands);
+    $("player-title").textContent = title; $("player-error").textContent = ""; show("player");
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    showBar(); nextAttempt();
+  }
+  function stopPlayer() {
+    var v = $("video"); PL.tok++; PL.q = []; killEngines(); clearTimeout(PL.idle);
+    v.onerror = v.onplaying = v.ontimeupdate = null; v.pause(); v.removeAttribute("src"); v.load(); status(""); $("player-error").textContent = "";
+  }
   function backPlayer() { stopPlayer(); show(S.from === "live" ? "live" : "cat"); focusSoon(S.from === "live" ? ($("chans").querySelector(".chan") || $("lcats").firstChild) : ($("grid").querySelector(".poster") || $("cats").firstChild)); }
+  /* barra do player some após 4s; qualquer tecla mostra de novo */
+  function showBar() { var b = $("player").querySelector(".pbar"); b.classList.remove("off"); clearTimeout(PL.idle); PL.idle = setTimeout(function () { if (S.screen === "player") b.classList.add("off"); }, 4000); }
+  function seek(d) { var v = $("video"); if (PL.live || !isFinite(v.duration) || !v.duration) return; v.currentTime = Math.max(0, Math.min(v.duration - 1, v.currentTime + d)); notice((d > 0 ? "▶▶ +" : "◀◀ -") + Math.abs(d) + "s"); }
+  /* teclas no player: OK/Play/Pause alterna; ←/→ pula (só filmes e episódios); ↑ foca "Voltar"; Stop sai */
+  function playerKey(e) {
+    var k = e.keyCode, v = $("video"), onBack = document.activeElement && document.activeElement.id === "back-player"; showBar();
+    if (k === 413 || k === 178) { e.preventDefault(); backPlayer(); return true; }
+    if (k === 415 || k === 19 || k === 10252 || k === 179 || ((k === 13 || k === 32) && !onBack)) { e.preventDefault(); if (v.paused) startPlay(v); else v.pause(); return true; }
+    if (k === 412 || k === 37) { e.preventDefault(); seek(k === 412 ? -30 : -10); return true; }
+    if (k === 417 || k === 39) { e.preventDefault(); seek(k === 417 ? 30 : 10); return true; }
+    if (k === 38) { e.preventDefault(); $("back-player").focus(); return true; }
+    if (k === 40) { e.preventDefault(); if (onBack) document.activeElement.blur(); return true; }
+    return false;
+  }
 
   /* login / sessão */
   function toLogin(msg) { stopPlayer(); S.cfg = null; show("login"); $("login-error").textContent = msg || ""; focusSoon($("partner-code")); }
@@ -242,7 +323,11 @@
     }).catch(function (e) { toLogin(e.message); });
   }
   function logout() { api("/session/logout", { method: "POST" }).catch(function () {}).then(function () { save(null); toLogin(); }); }
-  function exitToMsx() { window.history.go(1 - window.history.length); }
+  function exitToMsx() {
+    var before = location.href;
+    if (window.history.length > 1) window.history.back();
+    setTimeout(function () { if (location.href === before) { try { window.close(); } catch (_) {} notice("Para sair, use o botão Voltar ou Início do controle."); } }, 700);
+  }
 
   /* ---------- controle remoto ---------- */
   function visible(el) { return !el.disabled && el.offsetWidth > 0 && el.offsetHeight > 0; }
@@ -270,8 +355,8 @@
   document.addEventListener("keydown", function (e) {
     var k = e.keyCode, tag = (document.activeElement && document.activeElement.tagName) || "";
     if (k === 8 && tag === "INPUT") return;
-    if (k === 27 || k === 8 || k === 10009 || k === 461 || k === 166) { e.preventDefault(); goBack(); return; }
-    if (S.screen === "player" && document.activeElement && document.activeElement.id !== "back-player") return;
+    if (k === 27 || k === 8 || k === 10009 || k === 461 || k === 166 || e.key === "XF86Back" || e.key === "GoBack" || e.key === "BrowserBack") { e.preventDefault(); goBack(); return; }
+    if (S.screen === "player") { playerKey(e); return; }
     var map = { 37: "left", 38: "up", 39: "right", 40: "down" }; if (!map[k]) return;
     if (tag === "INPUT" && (k === 37 || k === 39)) return;
     e.preventDefault(); move(map[k]);
