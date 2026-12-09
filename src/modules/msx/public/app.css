@@ -20,12 +20,14 @@ button,input{font:inherit;color:inherit}
 .brand img{width:44px;height:44px}.brand i{font-style:normal;color:#8a6cff}
 
 /* login */
-#login{background:radial-gradient(900px 500px at 20% 20%,#1b1650,#090b14 70%)}
+#login{background:linear-gradient(rgba(5,7,18,.45),rgba(5,7,18,.6)),#090b14 url(/img/bg.jpg) center/cover no-repeat}
+.logo{display:block;border-radius:16px;box-shadow:0 8px 30px rgba(0,0,0,.55)}
 #exit-login{position:absolute;left:36px;top:24px}
-.login-copy{position:absolute;left:80px;top:190px;width:520px}
-.login-copy h1{font-size:46px;margin:26px 0 14px;line-height:1.1}
+.login-copy{position:absolute;left:80px;top:90px;width:520px}
+.login-copy .logo{width:300px;height:225px}
+.login-copy h1{font-size:44px;margin:24px 0 12px;line-height:1.1}
 .login-copy p{font-size:20px;color:#c3c7d8;margin:0}
-.login-card{position:absolute;left:720px;top:110px;width:480px;padding:30px;background:#101321;border:1px solid #1e2038;border-radius:18px}
+.login-card{position:absolute;left:720px;top:110px;width:480px;padding:30px;background:rgba(10,12,28,.9);border:1px solid #2a2f5a;border-radius:18px}
 .login-card h2{margin:0 0 14px;font-size:26px}
 .login-card label{display:block;font-size:15px;color:#c3c7d8;margin:10px 0}
 .login-card input{display:block;width:100%;margin-top:6px;padding:12px 14px;font-size:19px;background:#141830;border:2px solid #252c43;border-radius:12px;outline:none}
@@ -36,7 +38,7 @@ button,input{font:inherit;color:inherit}
 
 /* início */
 #hero{position:absolute;left:0;top:0;width:100%;height:350px;background:#101321 center/cover no-repeat}
-#hero .brand{position:absolute;right:36px;top:28px;padding:10px 18px;border-radius:14px;background:rgba(9,11,20,.65)}
+#hero .logo{position:absolute;right:36px;top:24px;width:160px;height:120px;border:1px solid rgba(255,255,255,.18)}
 .shade-l{position:absolute;inset:0;background:linear-gradient(90deg,rgba(9,11,20,.92),rgba(9,11,20,.35) 60%,transparent)}
 .shade-b{position:absolute;left:0;right:0;bottom:0;height:130px;background:linear-gradient(transparent,#090b14)}
 #hero span{position:absolute;left:38px;top:98px;font-size:20px;font-weight:700;color:#b9a6ff;letter-spacing:1px}
@@ -145,11 +147,12 @@ button,input{font:inherit;color:inherit}
 /* celular em pé / telas estreitas */
 .compact #login{overflow:auto}
 .compact #exit-login{left:16px;top:12px}
-.compact .login-copy{left:24px;right:24px;top:70px;width:auto}
+.compact .login-copy{left:24px;right:24px;top:64px;width:auto}
+.compact .login-copy .logo{width:160px;height:120px}
 .compact .login-copy h1{font-size:30px;margin:16px 0 8px}.compact .login-copy p{font-size:16px}
-.compact .login-card{left:16px;right:16px;top:300px;width:auto;margin-bottom:20px;padding:22px}
+.compact .login-card{left:16px;right:16px;top:370px;width:auto;margin-bottom:20px;padding:22px}
 .compact #hero{position:relative;height:280px}
-.compact #hero .brand{right:12px;top:12px;font-size:20px}.compact #hero .brand img{width:28px;height:28px}
+.compact #hero .logo{right:12px;top:12px;width:112px;height:84px}
 .compact #hero h1{left:20px;right:20px;width:auto;top:110px;font-size:30px;line-height:36px}
 .compact #hero span{left:20px;top:80px}.compact #hero p{left:20px;right:20px;width:auto;top:190px;font-size:17px}
 .compact #dots{left:20px;top:250px}

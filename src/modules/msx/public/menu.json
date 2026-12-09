@@ -1,1 +1,1 @@
-{"headline":"DeltaTV","menu":[{"icon":"live-tv","label":"Abrir DeltaTV","data":"https://x.deltatv.com.br/msx/home.json"},{"type":"separator"},{"icon":"info-outline","label":"Sobre","data":"https://x.deltatv.com.br/msx/about.json"}]}
+{"headline":"DeltaTV","menu":[{"icon":"live-tv","label":"Abrir DeltaTV","data":"https://x.deltatv.com.br/msx/home.json","image":"https://x.deltatv.com.br/msx/img/delta-icon.png"},{"type":"separator"},{"icon":"info-outline","label":"Sobre","data":"https://x.deltatv.com.br/msx/about.json"}]}
