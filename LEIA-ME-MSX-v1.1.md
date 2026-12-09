@@ -12,3 +12,4 @@ Testar na TV: Voltar em cada tela; OK curto (abre) e OK segurado (favorita).
 - v1.5.0: logo nova (img/delta-logo.jpg, ícone delta-icon.png) e capa de fundo só na tela de login (img/bg.jpg); logo antiga removida.
 - v1.5.2: start.json com objeto "launcher" (ícone da Delta TV no Launcher MSX); menu.json com image no item principal.
 - v1.5.3: imagem do launcher (img/delta-logo.jpg) quadrada com margem de segurança, para não ser cortada.
+- v1.5.5: ícone do MSX quadrado (img/delta-logo-sq.jpg): a logo original ocupa toda a largura e o espaço de cima/baixo é extensão da própria arte.
