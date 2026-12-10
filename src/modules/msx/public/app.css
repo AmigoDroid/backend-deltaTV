@@ -189,6 +189,9 @@ button,input{font:inherit;color:inherit}
 .compact #settings{padding:80px 20px 20px}.compact #set-home{left:20px}
 .compact #settings .foot{position:static;margin-top:20px}
 
+/* fundo das grades (Filmes, Séries e TV ao vivo): a coluna lateral .side2 é opaca e fica por cima, então o fundo só aparece na área de conteúdo */
+#cat,#live{background:linear-gradient(rgba(9,11,20,.18),rgba(9,11,20,.18)),#090b14 url(/img/grid-bg.jpg) center/cover no-repeat}
+
 /* TVs Samsung/LG mais antigas (Chromium < 84): sem "gap" em flexbox */
 @supports not (top:max(1px,2px)){
 .brand>*+*{margin-left:10px}#dots>*+*{margin-left:8px}#cards>*+*{margin-left:19px}#tiles>*+*{margin-left:20px}
