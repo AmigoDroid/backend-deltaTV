@@ -47,7 +47,8 @@ async function sendRokuZip(req, res, partnerId) {
 
 const serverIds = z.object({ id: z.string().uuid(), serverId: z.string().uuid() });
 const activationIds = z.object({ id: z.string().uuid(), activationId: z.string().uuid() });
-const listQuery = z.object({ ...pageQuery, q: z.string().trim().max(70).optional() });
+const listQuery = z.object({ ...pageQuery, q: z.string().trim().max(70).optional(),
+  status: z.enum(["pending", "rejected", "draft", "active", "suspended", "archived"]).optional() });
 const httpUrl = z.string().trim().url().max(500).refine(raw => {
   try { return ["https:", "http:"].includes(new URL(raw).protocol); } catch { return false; }
 }, "Informe um endereço HTTP(S) válido.");
@@ -59,6 +60,9 @@ const appBaseBody = z.object({
   planType: z.enum(["limited", "unlimited"]), activationLimit: z.number().int().min(1).max(1_000_000).nullable().optional(),
   monthlyFeeCents: z.number().int().min(0).max(100_000_000),
   paidThrough: z.iso.date().nullable().optional(), notes: z.string().max(2000).nullable().optional(),
+  billingExempt: z.boolean().optional(),
+  // Libera o app por fora do plano do parceiro. Só o superadmin pode usar (conferido também no serviço).
+  overridePlan: z.boolean().optional(),
 }).strict();
 // Zod 4 não permite .omit() sobre objetos com refinamentos. Derivamos os
 // schemas de um objeto base e só depois aplicamos a regra de criação.
@@ -84,6 +88,14 @@ const paymentBody = z.object({
 export const adminRouter = Router();
 // Provisionamento e preços: exclusivos do superadmin. Operadores não podem alterar o contrato comercial.
 adminRouter.use((req, res, next) => requirePermission("white-label:manage")(req, res, next));
+adminRouter.get("/pending-count", async (_req, res) => res.set("Cache-Control", "no-store").json(await service.pendingCount()));
+adminRouter.post("/:id/authorize", validate({ params: id, body: z.object({
+  partnerId: z.string().uuid(), name: z.string().trim().min(2).max(120).optional(),
+  planType: z.enum(["limited", "unlimited"]).default("unlimited"), activationLimit: z.number().int().min(1).max(1_000_000).nullable().optional(),
+  billingExempt: z.boolean().default(true), monthlyFeeCents: z.number().int().min(0).max(100_000_000).default(0),
+  paidThrough: z.iso.date().nullable().optional(), overridePlan: z.boolean().default(false),
+}).strict() }), async (req, res) => res.json(await service.authorizeApp(req.valid.params.id, req.valid.body, actorOf(req))));
+adminRouter.post("/:id/reject", validate({ params: id }), async (req, res) => res.json(await service.rejectApp(req.valid.params.id, actorOf(req))));
 adminRouter.get("/", validate({ query: listQuery }), async (req, res) => res.json(await service.listApps(req.valid.query)));
 adminRouter.post("/", validate({ body: createBody }), async (req, res) =>
   res.status(201).json(await service.createApp(req.valid.body, actorOf(req))));
@@ -133,7 +145,7 @@ for (const action of ["revoke", "restore"]) {
 export const partnerRouter = Router();
 const owned = (req) => req.user.partnerId; // nunca aceitar ownerPartnerId no corpo/URL da revenda.
 partnerRouter.get("/", validate({ query: listQuery }), async (req, res) =>
-  res.json(await service.listApps({ ...req.valid.query, partnerId: owned(req) })));
+  res.json(await service.listApps({ ...req.valid.query, status: undefined, partnerId: owned(req) })));
 partnerRouter.get("/:id", validate({ params: id }), async (req, res) =>
   res.json(await service.getApp(req.valid.params.id, owned(req))));
 partnerRouter.get("/:id/servers", validate({ params: id }), async (req, res) =>
@@ -189,6 +201,12 @@ const sessionLimiter = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders:
   keyGenerator: req => "wl-session:" + createHash("sha256").update(String(req.body?.sessionToken || req.ip)).digest("hex"),
   validate: false,
   message: { code: "RATE_LIMIT", message: "Muitas verificações desta sessão. Aguarde." } });
+// Apps desconhecidos viram "pendentes": limite por IP contra quem tenta lotar a fila do superadmin.
+const registerLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 20, standardHeaders: "draft-7", legacyHeaders: false, validate: false,
+  message: { code: "RATE_LIMIT", message: "Muitas tentativas. Tente novamente mais tarde." } });
+const helloBody = z.object({ platform: z.enum(["roku", "androidtv", "samsung", "lg", "web", "other"]).default("other"),
+  appName: z.string().trim().min(2).max(120).optional(), installationId: z.string().regex(/^[a-zA-Z0-9_-]{16,128}$/).optional() }).strict();
+const registrationKeyOf = req => { const v = req.get("x-app-registration-key"); return v ? String(v).slice(0, 200) : null; };
 const publicKey = z.object({ appKey: z.string().regex(/^[a-z][a-z0-9-]{2,63}$/) });
 const activationBody = z.object({
   installationId: z.string().regex(/^[a-zA-Z0-9_-]{16,128}$/),
@@ -201,8 +219,12 @@ publicRouter.get("/:appKey/appearance", appearanceLimiter, validate({ params: pu
   res.set("Cache-Control", "public, max-age=120").json(await appearance.publicAppearance(req.valid.params.appKey)));
 publicRouter.get("/:appKey", infoLimiter, validate({ params: publicKey }), async (req, res) =>
   res.set("Cache-Control", "no-store").json(await service.publicAppInfo(req.valid.params.appKey)));
+publicRouter.post("/:appKey/hello", registerLimiter, validate({ params: publicKey, body: helloBody }), async (req, res) =>
+  res.set("Cache-Control", "no-store").json(await service.appHello(req.valid.params.appKey,
+    { platform: req.valid.body.platform, appName: req.valid.body.appName, ip: req.ip, registrationKey: registrationKeyOf(req) })));
 publicRouter.post("/:appKey/activate", publicLimiter, activationDeviceLimiter, validate({ params: publicKey, body: activationBody }), async (req, res) =>
-  res.set("Cache-Control", "no-store").json(await service.activateByXtream(req.valid.params.appKey, req.valid.body)));
+  res.set("Cache-Control", "no-store").json(await service.activateByXtream(req.valid.params.appKey, req.valid.body,
+    { ip: req.ip, registrationKey: registrationKeyOf(req) })));
 
 publicRouter.post("/:appKey/session", sessionLimiter,
   validate({ params: publicKey, body: z.object({ sessionToken: z.string().min(40).max(4096) }).strict() }),

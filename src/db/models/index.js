@@ -291,9 +291,11 @@ export const WebAccess = def("WebAccess", "web_accesses", {
 // Downloads de aplicativos para os revendedores (migration 20261106000001): nome, versão, link e código numérico do Downloader.
 // Apps white-label: cada registro é um aplicativo de um cliente, isolado do DeltaTV.
 export const WhiteLabelApp = def("WhiteLabelApp", "white_label_apps", {
-  partnerId: { type: T.UUID, allowNull: false }, appKey: str(64, { allowNull: false, unique: true }),
+  partnerId: { type: T.UUID }, appKey: str(64, { allowNull: false, unique: true }), // NULL = app pendente, ainda sem parceiro
   name: str(120, { allowNull: false }), logoUrl: str(500), downloadUrl: str(500),
-  status: str(20, { allowNull: false, defaultValue: "draft" }),
+  status: str(20, { allowNull: false, defaultValue: "draft" }), // pending|rejected|draft|active|suspended|archived
+  planOverride: { type: T.BOOLEAN, allowNull: false, defaultValue: false }, billingExempt: { type: T.BOOLEAN, allowNull: false, defaultValue: false },
+  platform: str(32), firstSeenIp: str(64), firstSeenAt: ts(), lastSeenAt: ts(), authorizedAt: ts(), authorizedBy: { type: T.UUID },
   planType: str(20, { allowNull: false, defaultValue: "limited" }), activationLimit: { type: T.INTEGER },
   monthlyFeeCents: int(0), paidThrough: { type: T.DATEONLY }, notes: T.TEXT,
   appearanceEnabled: { type: T.BOOLEAN, allowNull: false, defaultValue: false },

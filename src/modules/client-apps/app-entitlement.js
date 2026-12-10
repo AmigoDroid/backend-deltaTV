@@ -1,8 +1,18 @@
-import { Partner, PartnerApp, PartnerServicePlan, ServicePlanCatalog } from '../../db/models/index.js';
+import { Partner, PartnerApp, PartnerServicePlan, ServicePlanCatalog, WhiteLabelApp } from '../../db/models/index.js';
 import { defaultTier, featuresFor, inheritedPlanOverrides } from '../service-plans/plan.rules.js';
 import { sequelize } from '../../db/models/index.js';
 import { QueryTypes } from 'sequelize';
 import { AppError } from '../../shared/errors.js';
+
+// As vagas de app do plano são um único "pool": apps de plataforma (PartnerApp) + apps white-label do parceiro.
+// Apps white-label liberados pelo superadmin por fora do plano (plan_override) NÃO ocupam vaga.
+export async function usedAppSlots(partnerId, transaction) {
+  const [platformApps, whiteLabelApps] = await Promise.all([
+    PartnerApp.count({ where: { partnerId, status: ['active', 'paused'] }, transaction }),
+    WhiteLabelApp.count({ where: { partnerId, planOverride: false, status: ['active', 'suspended'] }, transaction }),
+  ]);
+  return platformApps + whiteLabelApps;
+}
 
 export const slotError = () => new AppError(409, 'APP_SLOT_UNAVAILABLE', 'Seu plano não inclui app próprio disponível. Faça upgrade.');
 
@@ -29,7 +39,7 @@ export async function effectiveAppSlots(partnerId, transaction, { lock = false }
   const overrides=inheritedPlanOverrides({tier,maxAppsOverride:assigned?.maxAppsOverride},
     packageAssignment?.packageSnapshot,packageAssignment?.explicitOverrides);
   const included=catalog ? Number(featuresFor(tier,overrides,catalog).maxApps??0) : 0;
-  const used = await PartnerApp.count({ where: { partnerId, status: ['active', 'paused'] }, transaction });
+  const used = await usedAppSlots(partnerId, transaction);
   return { included, used, available: Math.max(0, included - used), plan: catalog?.name ?? null };
 }
 
@@ -40,6 +50,6 @@ export async function assertAppSlot(partnerId, transaction) {
 }
 
 export async function assertNoSlotDowngrade(partnerId, limit, transaction) {
-  const used = await PartnerApp.count({ where: { partnerId, status: ['active', 'paused'] }, transaction });
+  const used = await usedAppSlots(partnerId, transaction);
   if (used > limit) throw new AppError(409, 'APP_SLOTS_EXCEED_PLAN', `Este parceiro possui ${used} aplicativo(s). Desvincule antes de reduzir as vagas para ${limit}.`);
 }

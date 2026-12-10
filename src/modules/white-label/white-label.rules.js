@@ -10,8 +10,14 @@ export function extendMonthlyAccess(previousDate, months, now = new Date()) {
   return new Date(Date.UTC(year, startMonth + months, 0)).toISOString().slice(0, 10);
 }
 export const effectiveAppState = (app, partnerStatus, now = new Date()) => {
+  // App que acabou de se anunciar (ou foi recusado) não tem parceiro: o estado é o próprio status.
+  if (app.status === "pending" || app.status === "rejected") return app.status;
   if (partnerStatus !== "active") return "owner_inactive";
   if (app.status !== "active") return app.status;
+  // Liberado sem mensalidade pelo superadmin: não depende de paid_through.
+  if (app.billingExempt) return "active";
   if (!app.paidThrough || app.paidThrough < utcDay(now)) return "payment_required";
   return "active";
 };
+// Estados que ocupam uma vaga de app do plano do parceiro (apps com plan_override não contam: o superadmin os liberou por fora do plano).
+export const SLOT_STATUSES = ["active", "suspended"];

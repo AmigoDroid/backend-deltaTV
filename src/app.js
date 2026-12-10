@@ -91,7 +91,7 @@ export function createApp() {
       },
       methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"],
       exposedHeaders: ["Content-Range", "Accept-Ranges", "Content-Length"],
-      allowedHeaders: ["Content-Type", "Authorization", "Range", "X-Webhook-Signature", "X-Webhook-Timestamp"],
+      allowedHeaders: ["Content-Type", "Authorization", "Range", "X-Webhook-Signature", "X-Webhook-Timestamp", "X-App-Registration-Key"],
     })),
   );
   // Importação de até 32 MB: validar papel ANTES de analisar payload grande.

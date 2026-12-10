@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { signJwt, verifyJwt } from "../../shared/crypto.js";
 import { Op } from "sequelize";
 import {
@@ -11,7 +11,9 @@ import { paged, pageOf } from "../../shared/pagination.js";
 import { assertPublicUrl } from "../../shared/ssrf.js";
 import { probeAccount, xtreamOrigin } from "../xtream/xtream.service.js";
 
-import { utcDay, extendMonthlyAccess, effectiveAppState } from "./white-label.rules.js";
+import { utcDay, extendMonthlyAccess, effectiveAppState, SLOT_STATUSES } from "./white-label.rules.js";
+import { assertPlanAllowsApp, assertPlanStillIncludesApps, isSuperadmin } from "./app-plan.js";
+import { broadcastChange } from "../../realtime/socket.js";
 const WHITE_LABEL_SESSION_TTL = 20 * 60; // autorização curta; o player precisa renovar durante o uso
 const WHITE_LABEL_RECHECK_SECONDS = 5 * 60;
 const WHITE_LABEL_REAUTH_SECONDS = 24 * 60 * 60; // rever a conta Xtream ao menos uma vez por dia
@@ -23,6 +25,8 @@ const appSummary = (app, count = 0, partnerStatus = "active") => ({
   id: app.id, partnerId: app.partnerId, appKey: app.appKey, name: app.name,
   logoUrl: app.logoUrl, downloadUrl: app.downloadUrl,
   status: app.status, appearanceEnabled: !!app.appearanceEnabled, effectiveStatus: effectiveAppState(app, partnerStatus),
+  planOverride: !!app.planOverride, billingExempt: !!app.billingExempt, platform: app.platform ?? null,
+  firstSeenAt: app.firstSeenAt ?? null, lastSeenAt: app.lastSeenAt ?? null, firstSeenIp: app.firstSeenIp ?? null, authorizedAt: app.authorizedAt ?? null,
   planType: app.planType, activationLimit: app.activationLimit,
   activeActivations: count, availableActivations: app.planType === "unlimited" ? null : Math.max(0, app.activationLimit - count),
   monthlyFeeCents: app.monthlyFeeCents, paidThrough: app.paidThrough,
@@ -40,6 +44,7 @@ async function getOwned(id, partnerId, { transaction, lock } = {}) {
 }
 async function checkedApp(id, partnerId, options = {}) {
   const app = await getOwned(id, partnerId, options);
+  if (!app.partnerId) return { app, partner: null }; // app pendente: ainda sem parceiro
   const partner = await Partner.findByPk(app.partnerId, { transaction: options.transaction });
   if (!partner) throw notFound("Contratante");
   return { app, partner };
@@ -47,8 +52,12 @@ async function checkedApp(id, partnerId, options = {}) {
 export async function createApp(input, actor) {
   const partner = await Partner.findByPk(input.partnerId);
   if (!partner || partner.status === "deleted") throw notFound("Parceiro ou revenda");
+  const { overridePlan = false, ...fields } = input;
+  if (overridePlan && !isSuperadmin(actor)) throw new AppError(403, "OVERRIDE_SUPERADMIN_ONLY", "Somente o superadmin pode liberar um app por fora do plano.");
   return sequelize.transaction(async (transaction) => {
-    const app = await WhiteLabelApp.create({ ...input,
+    // O plano do parceiro manda: só apps que ocupam vaga (active/suspended) passam pela checagem.
+    if (SLOT_STATUSES.includes(fields.status ?? "draft")) await assertPlanAllowsApp(partner.id, { override: overridePlan, actor, transaction });
+    const app = await WhiteLabelApp.create({ ...fields, planOverride: !!overridePlan,
       planType: input.planType ?? "limited",
       activationLimit: input.planType === "unlimited" ? null : input.activationLimit,
       status: input.status ?? "draft",
@@ -58,14 +67,16 @@ export async function createApp(input, actor) {
     return appSummary(app, 0, partner.status);
   });
 }
-export async function listApps({ page, pageSize, partnerId, q } = {}) {
-  const where = { ...(partnerId ? { partnerId } : {}) };
+export async function listApps({ page, pageSize, partnerId, q, status } = {}) {
+  // Por padrão a lista principal NÃO mostra apps aguardando autorização/recusados: eles têm aba própria.
+  const where = { ...(partnerId ? { partnerId } : {}),
+    ...(status ? { status } : { status: { [Op.notIn]: ["pending", "rejected"] } }) };
   if (q) where[Op.or] = [
     { name: { [Op.iLike]: `%${q}%` } }, { appKey: { [Op.iLike]: `%${q}%` } },
   ];
   const { rows, count } = await WhiteLabelApp.findAndCountAll({ where,
     include: [{ model: Partner, attributes: ["id", "name", "kind", "status"] }],
-    order: [["createdAt", "DESC"]], ...pageOf({ page, pageSize }), distinct: true });
+    order: [[status === "pending" ? "firstSeenAt" : "createdAt", "DESC"]], ...pageOf({ page, pageSize }), distinct: true });
   const data = await Promise.all(rows.map(async (app) => ({
     ...appSummary(app, await countActive(app.id), app.Partner?.status),
     partnerName: app.Partner?.name, partnerKind: app.Partner?.kind,
@@ -74,23 +85,32 @@ export async function listApps({ page, pageSize, partnerId, q } = {}) {
 }
 export async function getApp(id, partnerId) {
   const { app, partner } = await checkedApp(id, partnerId);
-  return { ...appSummary(app, await countActive(id), partner.status),
-    partnerName: partner.name, notes: partnerId ? undefined : app.notes };
+  return { ...appSummary(app, await countActive(id), partner?.status),
+    partnerName: partner?.name ?? null, notes: partnerId ? undefined : app.notes };
 }
 export async function updateApp(id, input, actor) {
   return sequelize.transaction(async (transaction) => {
     const { app, partner } = await checkedApp(id, null, { transaction, lock: true });
-    const nextType = input.planType ?? app.planType;
-    const nextLimit = nextType === "unlimited" ? null : input.activationLimit ?? app.activationLimit;
+    if (["pending", "rejected"].includes(app.status)) throw new AppError(409, "APP_NOT_AUTHORIZED", "Autorize o aplicativo antes de editar o contrato.");
+    const { overridePlan, ...patch } = input;
+    if (overridePlan !== undefined && !isSuperadmin(actor)) throw new AppError(403, "OVERRIDE_SUPERADMIN_ONLY", "Somente o superadmin altera a liberação por fora do plano.");
+    const nextOverride = overridePlan ?? app.planOverride;
+    const nextStatus = patch.status ?? app.status;
+    // Passou a ocupar vaga (ou perdeu o override): reconfere o plano do parceiro.
+    const occupiesNow = SLOT_STATUSES.includes(app.status) && !app.planOverride;
+    if (SLOT_STATUSES.includes(nextStatus) && !nextOverride && !occupiesNow)
+      await assertPlanAllowsApp(app.partnerId, { actor, transaction });
+    const nextType = patch.planType ?? app.planType;
+    const nextLimit = nextType === "unlimited" ? null : patch.activationLimit ?? app.activationLimit;
     if (nextType === "limited" && (!Number.isInteger(nextLimit) || nextLimit < 1))
       throw new AppError(422, "ACTIVATION_LIMIT_REQUIRED", "Informe o limite de ativações do plano.");
     if (nextType === "limited" && nextLimit < await countActive(id, transaction))
       throw new AppError(409, "LIMIT_BELOW_USAGE", "O limite não pode ser menor que o número de aparelhos ativos.");
-    const fields = { ...input, planType: nextType, activationLimit: nextLimit };
+    const fields = { ...patch, planOverride: nextOverride, planType: nextType, activationLimit: nextLimit };
     await app.update(fields, { transaction });
     await audit({ actor, action: "white-label.update", entityType: "white_label_app", entityId: app.id,
-      metadata: { fields: Object.keys(input), status: app.status, planType: app.planType, activationLimit: nextLimit }, transaction });
-    return appSummary(app, await countActive(id, transaction), partner.status);
+      metadata: { fields: Object.keys(input), status: app.status, planType: app.planType, activationLimit: nextLimit, planOverride: nextOverride }, transaction });
+    return appSummary(app, await countActive(id, transaction), partner?.status);
   });
 }
 export async function addServer(appId, partnerId, input, actor) {
@@ -197,12 +217,12 @@ export async function listPayments(appId, partnerId) {
  * NUNCA grava username/password/M3U. O app preserva as credenciais localmente e consulta o servidor IPTV direto.
  * A instalação deve gerar e persistir um UUID aleatório no primeiro uso.
  */
-export async function activateByXtream(appKey, { installationId, username, password, platform }) {
-  const app = await WhiteLabelApp.findOne({ where: { appKey } });
-  if (!app) throw notFound("Aplicativo");
-  const partner = await Partner.findByPk(app.partnerId);
-  if (effectiveAppState(app, partner?.status) !== "active")
-    throw new AppError(403, "APP_SUBSCRIPTION_INACTIVE", "Aplicativo indisponível. Contate o responsável pelo serviço.");
+export async function activateByXtream(appKey, { installationId, username, password, platform }, meta = {}) {
+  // App desconhecido: registra como PENDENTE (o superadmin vê no painel) e recusa o login até ser autorizado.
+  const app = await WhiteLabelApp.findOne({ where: { appKey } }) ?? (await registerPendingApp(appKey, { platform, ...meta })).app;
+  const partner = app.partnerId ? await Partner.findByPk(app.partnerId) : null;
+  assertUsableState(app, partner);
+  await assertPlanStillIncludesApps(app);
   const servers = await WhiteLabelAppServer.findAll({ where: { appId: app.id, status: "active" },
     order: [["priority", "ASC"], ["createdAt", "ASC"]] });
   if (!servers.length) throw new AppError(503, "NO_SERVERS", "O responsável ainda não configurou servidores para o aplicativo.");
@@ -224,7 +244,7 @@ export async function activateByXtream(appKey, { installationId, username, passw
   const activation = await sequelize.transaction(async (transaction) => {
     // Trava a LINHA DO APP antes de contar as vagas: duas TVs simultâneas não ultrapassam o limite.
     const locked = await WhiteLabelApp.findByPk(app.id, { transaction, lock: transaction.LOCK.UPDATE });
-    const currentPartner = await Partner.findByPk(app.partnerId, { transaction });
+    const currentPartner = locked.partnerId ? await Partner.findByPk(locked.partnerId, { transaction }) : null;
     if (effectiveAppState(locked, currentPartner?.status) !== "active")
       throw new AppError(403, "APP_SUBSCRIPTION_INACTIVE", "Assinatura indisponível.");
     let existing = await WhiteLabelAppActivation.findOne({ where: { appId: app.id, installationHash },
@@ -262,9 +282,9 @@ export async function validateAppSession(appKey, sessionToken) {
   if (!app || payload.appId !== app.id) throw new AppError(401, "INVALID_TOKEN", "Sessão do aplicativo inválida.");
   if (!Number.isInteger(payload.authAt) || Math.floor(Date.now() / 1000) - payload.authAt >= WHITE_LABEL_REAUTH_SECONDS)
     throw new AppError(401, "REAUTH_REQUIRED", "Valide novamente seu usuário e senha IPTV.");
-  const partner = await Partner.findByPk(app.partnerId);
-  if (effectiveAppState(app, partner?.status) !== "active")
-    throw new AppError(403, "APP_SUBSCRIPTION_INACTIVE", "Assinatura do aplicativo indisponível.");
+  const partner = app.partnerId ? await Partner.findByPk(app.partnerId) : null;
+  assertUsableState(app, partner);
+  await assertPlanStillIncludesApps(app);
   const activation = await WhiteLabelAppActivation.findOne({ where: { id: payload.activationId, appId: app.id, status: "active" } });
   if (!activation) throw new AppError(403, "DEVICE_REVOKED", "Ativação deste aparelho não está autorizada.");
   if (!activation.lastSeenAt || Date.now() - new Date(activation.lastSeenAt).getTime() > 300_000)
@@ -276,4 +296,107 @@ export async function publicAppInfo(appKey) {
   const app = await WhiteLabelApp.findOne({ where: { appKey }, attributes: ["name", "appKey", "logoUrl", "status"] });
   if (!app || app.status === "archived") throw notFound("Aplicativo");
   return { name: app.name, appKey: app.appKey, logoUrl: app.logoUrl };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Autorização de apps: o app se anuncia (pending) -> o superadmin escolhe o parceiro e o plano -> o parceiro define os DNS.
+// ---------------------------------------------------------------------------------------------------------------
+function assertUsableState(app, partner) {
+  const state = effectiveAppState(app, partner?.status);
+  if (state === "active") return;
+  if (state === "pending") throw new AppError(403, "APP_PENDING_AUTHORIZATION", "Aplicativo aguardando autorização. Contate o responsável pelo serviço.");
+  if (state === "rejected") throw new AppError(403, "APP_REJECTED", "Aplicativo não autorizado. Contate o responsável pelo serviço.");
+  throw new AppError(403, "APP_SUBSCRIPTION_INACTIVE", "Aplicativo indisponível. Contate o responsável pelo serviço.");
+}
+const digest = (value) => createHash("sha256").update(String(value ?? "")).digest();
+// Configuração lida a cada chamada (variáveis de ambiente):
+//   WL_REGISTRATION_KEY   segredo opcional embutido no app (cabeçalho X-App-Registration-Key). Sem ele, qualquer appKey novo pode virar "pendente".
+//   WL_MAX_PENDING_APPS   teto de apps pendentes ao mesmo tempo (padrão 100), contra quem tenta lotar a fila.
+const registrationSecret = () => process.env.WL_REGISTRATION_KEY || "";
+const maxPendingApps = () => Math.min(Math.max(Number.parseInt(process.env.WL_MAX_PENDING_APPS || "100", 10) || 100, 1), 5000);
+function registrationKeyOk(provided) {
+  const expected = registrationSecret();
+  return !expected || timingSafeEqual(digest(provided), digest(expected));
+}
+
+/** Cria (uma única vez) o registro PENDENTE de um app desconhecido; se já existe, só atualiza o último contato. */
+export async function registerPendingApp(appKey, { platform = null, appName = null, ip = null, registrationKey = null } = {}) {
+  const existing = await WhiteLabelApp.findOne({ where: { appKey } });
+  if (existing) {
+    if (!existing.lastSeenAt || Date.now() - new Date(existing.lastSeenAt).getTime() > 300_000)
+      await existing.update({ lastSeenAt: new Date(), ...(existing.platform ? {} : { platform }) });
+    return { app: existing, created: false };
+  }
+  // Resposta idêntica à de app inexistente: quem não tem a chave não descobre que o registro automático existe.
+  if (!registrationKeyOk(registrationKey)) throw notFound("Aplicativo");
+  if (await WhiteLabelApp.count({ where: { status: "pending" } }) >= maxPendingApps())
+    throw new AppError(429, "TOO_MANY_PENDING_APPS", "Há muitos aplicativos aguardando autorização. Tente novamente mais tarde.");
+  const now = new Date();
+  let app, created = true;
+  try {
+    app = await WhiteLabelApp.create({ appKey, name: String(appName || appKey).trim().slice(0, 120) || appKey, status: "pending",
+      planType: "unlimited", activationLimit: null, platform, firstSeenIp: ip ? String(ip).slice(0, 64) : null, firstSeenAt: now, lastSeenAt: now });
+  } catch (error) {
+    if (error?.name !== "SequelizeUniqueConstraintError") throw error;
+    app = await WhiteLabelApp.findOne({ where: { appKey } }); created = false; // corrida: outra TV registrou primeiro
+  }
+  if (created) {
+    await audit({ actor: { type: "device", id: null, ip }, action: "white-label.pending.registered", entityType: "white_label_app", entityId: app.id,
+      metadata: { appKey, platform } });
+    broadcastChange({ topic: "white-label" }); // o painel do superadmin atualiza a fila sem recarregar
+  }
+  return { app, created };
+}
+
+/** Chamado pelo app ao abrir: informa em que pé está a autorização, sem exigir usuário e senha. */
+export async function appHello(appKey, meta = {}) {
+  const { app } = await registerPendingApp(appKey, meta);
+  const partner = app.partnerId ? await Partner.findByPk(app.partnerId) : null;
+  const state = effectiveAppState(app, partner?.status);
+  let hasServers = false;
+  if (state === "active" || state === "payment_required") hasServers = (await WhiteLabelAppServer.count({ where: { appId: app.id, status: "active" } })) > 0;
+  const messages = {
+    pending: "Aplicativo aguardando autorização.", rejected: "Aplicativo não autorizado.",
+    active: hasServers ? "" : "Aguardando o responsável configurar os servidores.",
+  };
+  return { state, authorized: state === "active", hasServers, name: app.name, message: messages[state] ?? "Aplicativo indisponível." };
+}
+
+export async function pendingCount() {
+  return { count: await WhiteLabelApp.count({ where: { status: "pending" } }) };
+}
+
+/** Superadmin autoriza: define o parceiro dono, o plano do app e se passa por cima do plano do parceiro. */
+export async function authorizeApp(id, input, actor) {
+  if (input.overridePlan && !isSuperadmin(actor)) throw new AppError(403, "OVERRIDE_SUPERADMIN_ONLY", "Somente o superadmin pode liberar um app por fora do plano.");
+  const partner = await Partner.findByPk(input.partnerId);
+  if (!partner || partner.status === "deleted") throw notFound("Parceiro ou revenda");
+  return sequelize.transaction(async (transaction) => {
+    const app = await WhiteLabelApp.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (!app) throw notFound("Aplicativo");
+    if (!["pending", "rejected"].includes(app.status)) throw new AppError(409, "APP_NOT_PENDING", "Este aplicativo já foi autorizado.");
+    // O plano do parceiro manda; só o superadmin passa por cima (overridePlan).
+    await assertPlanAllowsApp(partner.id, { override: !!input.overridePlan, actor, transaction });
+    const planType = input.planType ?? "unlimited";
+    if (planType === "limited" && !(Number.isInteger(input.activationLimit) && input.activationLimit >= 1))
+      throw new AppError(422, "ACTIVATION_LIMIT_REQUIRED", "Informe o limite de ativações do plano.");
+    await app.update({ partnerId: partner.id, name: input.name ?? app.name, status: "active", planType,
+      activationLimit: planType === "unlimited" ? null : input.activationLimit,
+      billingExempt: input.billingExempt ?? true, monthlyFeeCents: input.monthlyFeeCents ?? 0, paidThrough: input.paidThrough ?? null,
+      planOverride: !!input.overridePlan, authorizedAt: new Date(), authorizedBy: actor.id ?? null }, { transaction });
+    await audit({ actor, action: "white-label.authorize", entityType: "white_label_app", entityId: app.id,
+      metadata: { partnerId: partner.id, appKey: app.appKey, planType, planOverride: !!input.overridePlan, billingExempt: app.billingExempt }, transaction });
+    return appSummary(app, 0, partner.status);
+  });
+}
+
+export async function rejectApp(id, actor) {
+  return sequelize.transaction(async (transaction) => {
+    const app = await WhiteLabelApp.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (!app) throw notFound("Aplicativo");
+    if (app.status !== "pending") throw new AppError(409, "APP_NOT_PENDING", "Somente aplicativos pendentes podem ser recusados.");
+    await app.update({ status: "rejected" }, { transaction });
+    await audit({ actor, action: "white-label.reject", entityType: "white_label_app", entityId: app.id, metadata: { appKey: app.appKey }, transaction });
+    return appSummary(app, 0, null);
+  });
 }
