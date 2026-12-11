@@ -13,6 +13,30 @@
 
 function XtGetConfig() as Object
     res = { ok: false, message: "", clearAuth: false, cfg: invalid }
+    ' App white-label: a conexao vem do login do proprio app (wl_cfg no registro do Roku), nunca do /client/xtream.
+    ' Este bloco tinha sido removido por engano no commit "update IPv6" e o catalogo dos apps white-label deixava de abrir.
+    if DeltaWhiteLabelMode() then
+        if RegRead("wl_session") = "" then
+            res.message = "Entre com sua conta IPTV."
+            res.clearAuth = true
+            return res
+        end if
+        cfg = ParseJson(RegRead("wl_cfg"))
+        if type(cfg) <> "roAssociativeArray" then
+            res.message = "Dados de acesso não disponíveis. Faça login novamente."
+            res.clearAuth = true
+            return res
+        end if
+        if ToText(cfg.baseUrl) = "" or ToText(cfg.username) = "" or ToText(cfg.password) = "" then
+            res.message = "Dados de acesso incompletos."
+            res.clearAuth = true
+            return res
+        end if
+        if ToText(cfg.userAgent) = "" then cfg.userAgent = "Mozilla/5.0"
+        res.ok = true
+        res.cfg = cfg
+        return res
+    end if
     if not DeltaServerConfigured() then
         res.message = "Servidor não configurado (edite source/Config.brs)."
         return res

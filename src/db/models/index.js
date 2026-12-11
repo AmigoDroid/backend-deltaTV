@@ -299,6 +299,8 @@ export const WhiteLabelApp = def("WhiteLabelApp", "white_label_apps", {
   planType: str(20, { allowNull: false, defaultValue: "limited" }), activationLimit: { type: T.INTEGER },
   monthlyFeeCents: int(0), paidThrough: { type: T.DATEONLY }, notes: T.TEXT,
   appearanceEnabled: { type: T.BOOLEAN, allowNull: false, defaultValue: false },
+  // Código do parceiro cujo pool de DNS o app usa (migration 20270118000001). NULL = lista própria do app.
+  partnerCodeId: { type: T.UUID },
 });
 export const WhiteLabelAppAppearance = sequelize.define("WhiteLabelAppAppearance", {
   appId: { type: T.UUID, primaryKey: true, allowNull: false },

@@ -79,6 +79,11 @@ function isRelevant(hint, activationId, partnerId, codeId) {
   if (hint.partnerId && String(hint.partnerId) !== String(partnerId)) return false;
   return true;
 }
+// Apps white-label (peer somente-avisos): módulo carregado sob demanda, só quando um app desses conecta.
+// Tópicos aceitos por esses peers: apenas avisos de DNS e reconexão. Nunca comandos, listas ou telemetria.
+const WL_HINT_TOPICS = new Set(['dns-failover', 'dns-emergency', 'dns-emergency-end', 'reconnect']);
+const whiteLabelChannel = () => import('./white-label-channel.js');
+const isWhiteLabelPeer = peer => peer?.kind === 'wl';
 function hintPacket(hint) {
   return { type: hint.topic === 'remote-command' ? 'command-ready' : 'check-status',
     topic: hint.topic, scope: hint.priority === 'targeted' ? 'targeted' : 'global',
@@ -120,6 +125,7 @@ export function broadcastDeviceHint({ topic = 'devices', activationId = null, pa
   recent.push(hint);
   if (recent.length > 256) recent.shift();
   for (const peer of peers) if (isRelevant(hint, peer.activationId, peer.partnerId, peer.codeId)) {
+    if (isWhiteLabelPeer(peer)) { if (WL_HINT_TOPICS.has(hint.topic)) safeSend(peer.ws, hintPacket(hint)); continue; }
     if (hint.topic === 'remote-command' && Number(peer.build) >= 66) void deliverCommands(peer);
     else safeSend(peer.ws, hintPacket(hint));
   }
@@ -200,6 +206,19 @@ export function createDeviceWebSocketServer() {
         if (authenticating || msg?.type !== 'auth' || typeof msg.token !== 'string' || msg.token.length > 4096) { ws.close(1008, 'Auth required'); return; }
         authenticating = true;
         try {
+          if (msg.mode === 'wl') {
+            // App white-label: valida o sessionToken do app; peer só recebe avisos de DNS.
+            const appKey = typeof (msg.appKey ?? msg.appkey) === 'string' ? String(msg.appKey ?? msg.appkey).slice(0, 64) : null;
+            const wl = await (await whiteLabelChannel()).authorizeWhiteLabelPeer(msg.token, appKey);
+            if (ws.readyState !== WebSocket.OPEN) return;
+            peer = { ...wl, ws, alive: true, lastSeen: Date.now(), build: String(msg.build || '').slice(0, 16) };
+            peers.add(peer);
+            if (pending) { pendingAuth--; pending = false; }
+            clearTimeout(timeout);
+            safeSend(ws, { type: 'ready', transport: 'websocket', heartbeatSeconds: 45, sequence });
+            safeSend(ws, { type: 'check-status', topic: 'reconnect', scope: 'global' });
+            return;
+          }
           const auth = await authorizeDevice(msg.token);
           if (ws.readyState !== WebSocket.OPEN) return;
           peer = { ...auth, ws, alive: true, lastSeen: Date.now(), build: String(msg.build || '').slice(0,16),
@@ -219,6 +238,13 @@ export function createDeviceWebSocketServer() {
         return;
       }
       if (Date.now() >= peer.tokenExp) { ws.close(1008, 'Token expired'); return; }
+      if (isWhiteLabelPeer(peer)) {
+        // Somente-avisos: nada de presença, telemetria, ações ou listas.
+        if (msg?.type === 'heartbeat') safeSend(ws, { type: 'heartbeat-ack' });
+        else if (msg?.type === 'ping') safeSend(ws, { type: 'pong' });
+        else ws.close(1008, 'Unsupported action');
+        return;
+      }
       if (msg?.type === 'heartbeat') {
         // A sessão permanece online mesmo na Home, sem qualquer vídeo tocando.
         deviceOnline(peer.activationId, { ip: clientIp(req) });
@@ -261,7 +287,7 @@ export function createDeviceWebSocketServer() {
       } else safeSend(ws, { type: 'pong' });
     });
     ws.on('pong', () => {
-      if (peer) { peer.alive = true; deviceOnline(peer.activationId, { ip: clientIp(req) }); }
+      if (peer) { peer.alive = true; if (!isWhiteLabelPeer(peer)) deviceOnline(peer.activationId, { ip: clientIp(req) }); }
     });
     ws.on('close', cleanup);
     ws.on('error', cleanup);
@@ -284,7 +310,23 @@ export function createDeviceWebSocketServer() {
     if (rechecking) return;
     rechecking = true;
     try {
-      const active = [...peers].filter(p => p.ws.readyState === WebSocket.OPEN);
+      const open = [...peers].filter(p => p.ws.readyState === WebSocket.OPEN);
+      const active = open.filter(p => !isWhiteLabelPeer(p));
+      const wlPeers = open.filter(isWhiteLabelPeer);
+      if (wlPeers.length) {
+        try {
+          const verdicts = await (await whiteLabelChannel()).recheckWhiteLabelPeers(wlPeers);
+          for (const p of wlPeers) {
+            const v = verdicts.get(p);
+            if (!v?.ok) { p.ws.close(1008, 'Session revoked'); continue; }
+            if (String(v.codeId) !== String(p.codeId)) {
+              // O parceiro trocou o código do app: o app busca a rota nova do pool novo.
+              p.codeId = v.codeId;
+              safeSend(p.ws, { type: 'check-status', topic: 'dns-route', scope: 'targeted' });
+            }
+          }
+        } catch (e) { console.warn('[device-ws] white-label recheck failed:', e.message); }
+      }
       const ids = [...new Set(active.map(p => String(p.sessionId)))];
       const allowed = new Set();
       for (let i = 0; i < ids.length; i += 400) {
@@ -347,7 +389,38 @@ async function downProvidersForLegacy(partnerId) {
 }
 
 /** Consulta legada: devolve os avisos já disponíveis nesta requisição. */
+// Long-poll dos apps white-label (Roku sem WSS): mesmos avisos, mesma fila em memória, sem presença nem comandos.
+const wlReminders = new Map();
+async function whiteLabelPoll(req, res) {
+  let auth;
+  try {
+    const header = req.get('authorization') || '';
+    if (!header.startsWith('Bearer ')) throw new Error('Auth required');
+    const appKey = typeof req.query.appKey === 'string' ? req.query.appKey.slice(0, 64) : null;
+    auth = await (await whiteLabelChannel()).authorizeWhiteLabelPeerCached(header.slice(7), appKey);
+  } catch { res.status(401).set('Cache-Control', 'no-store').json({ ok: false, code: 'SESSION_REVOKED' }); return; }
+  const requested = Number(req.query.since);
+  const since = Number.isSafeInteger(requested) && requested >= 0 ? requested : 0;
+  res.set('Cache-Control', 'no-store, no-transform').set('X-Accel-Buffering', 'no');
+  const pick = () => readHints(since, auth.activationId, auth.partnerId, auth.codeId).filter(h => WL_HINT_TOPICS.has(h.topic));
+  let hints = pick();
+  if (hints.some(h => h.topic === 'dns-failover')) return res.json({ ok: true, sequence, hints });
+  const down = await downProvidersForLegacy(auth.partnerId);
+  hints = pick();
+  const key = String(auth.wlActivationId);
+  const link = wlReminders.get(key) || {};
+  if (down.length && !hints.some(h => h.topic === 'dns-failover') && Date.now() >= (link.next || 0)) {
+    // Mesmo lembrete do legado: recupera aviso perdido (reinício, outro worker PM2). O app compara o providerId.
+    const index = (link.index || 0) % down.length;
+    hints.push(hintPacket({ topic: 'dns-failover', providerId: down[index] }));
+    if (wlReminders.size >= MAX_LINKS && !wlReminders.has(key)) wlReminders.delete(wlReminders.keys().next().value);
+    wlReminders.set(key, { index: index + 1, next: Date.now() + (down.length === 1 ? 20000 : 5000) });
+  }
+  return res.json({ ok: true, sequence, hints });
+}
+
 export async function legacyPoll(req, res) {
+  if (req.get('x-client-kind') === 'wl' || req.query?.kind === 'wl') return whiteLabelPoll(req, res);
   let auth;
   try {
     const header = req.get('authorization') || '';

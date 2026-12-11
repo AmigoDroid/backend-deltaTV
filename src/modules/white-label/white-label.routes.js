@@ -183,6 +183,11 @@ for (const action of ["revoke", "restore"]) {
 }
 partnerRouter.get("/:id/payments", validate({ params: id }), async (req, res) =>
   res.json({ data: await service.listPayments(req.valid.params.id, owned(req)) }));
+// Código do app: o parceiro liga o app a UM código DELE (pool de DNS + failover do código). Nunca de outro parceiro.
+partnerRouter.get("/:id/code-options", validate({ params: id }), async (req, res) =>
+  res.set("Cache-Control", "no-store").json(await service.listAppCodeOptions(req.valid.params.id, owned(req))));
+partnerRouter.patch("/:id/code", validate({ params: id, body: z.object({ partnerCodeId: z.string().uuid().nullable() }).strict() }),
+  async (req, res) => res.json(await service.setAppCode(req.valid.params.id, owned(req), req.valid.body.partnerCodeId, actorOf(req))));
 
 const infoLimiter = rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: "draft-7", legacyHeaders: false });
 // Published palettes are public, tiny and frequently polled by fleets of TVs sharing a NAT IP.
@@ -225,6 +230,17 @@ publicRouter.post("/:appKey/hello", registerLimiter, validate({ params: publicKe
 publicRouter.post("/:appKey/activate", publicLimiter, activationDeviceLimiter, validate({ params: publicKey, body: activationBody }), async (req, res) =>
   res.set("Cache-Control", "no-store").json(await service.activateByXtream(req.valid.params.appKey, req.valid.body,
     { ip: req.ip, registrationKey: registrationKeyOf(req) })));
+
+// Rota de DNS da instalação logada. Usuário/senha vêm do registro do Roku e ficam SÓ em memória (verificação da conta).
+// Limite por token de sessão (não por IP): redes com muitas TVs atrás do mesmo NAT não se bloqueiam.
+const routeLimiter = rateLimit({ windowMs: 60_000, limit: 6, standardHeaders: "draft-7", legacyHeaders: false, validate: false,
+  keyGenerator: req => "wl-route:" + createHash("sha256").update(String(req.body?.sessionToken || req.ip)).digest("hex"),
+  message: { code: "RATE_LIMIT", message: "Muitas trocas de servidor nesta sessão. Aguarde." } });
+publicRouter.post("/:appKey/route", publicLimiter, routeLimiter, validate({ params: publicKey, body: z.object({
+  sessionToken: z.string().min(40).max(4096), username: z.string().min(1).max(128), password: z.string().min(1).max(256),
+  reportFailed: z.boolean().optional(),
+}).strict() }), async (req, res) => res.set("Cache-Control", "no-store")
+  .json(await service.routeForSession(req.valid.params.appKey, req.valid.body)));
 
 publicRouter.post("/:appKey/session", sessionLimiter,
   validate({ params: publicKey, body: z.object({ sessionToken: z.string().min(40).max(4096) }).strict() }),

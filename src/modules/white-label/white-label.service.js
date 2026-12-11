@@ -3,7 +3,7 @@ import { signJwt, verifyJwt } from "../../shared/crypto.js";
 import { Op } from "sequelize";
 import {
   sequelize, Partner, WhiteLabelApp, WhiteLabelAppServer,
-  WhiteLabelAppActivation, WhiteLabelAppPayment,
+  WhiteLabelAppActivation, WhiteLabelAppPayment, PartnerCode,
 } from "../../db/models/index.js";
 import { AppError, notFound } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
@@ -14,6 +14,9 @@ import { probeAccount, xtreamOrigin } from "../xtream/xtream.service.js";
 import { utcDay, extendMonthlyAccess, effectiveAppState, SLOT_STATUSES } from "./white-label.rules.js";
 import { assertPlanAllowsApp, assertPlanStillIncludesApps, isSuperadmin } from "./app-plan.js";
 import { broadcastChange } from "../../realtime/socket.js";
+import { dnsSourceFor, pickCodeRoute, currentCodeRoute, linkedCodeSummary, codeOptionsFor, wlCodeDnsEnabled } from "./white-label-dns.service.js";
+import { invalidateServerPools, serversForCode } from "../provider-monitor/code-pool.service.js";
+import { rememberWhiteLabelRoute } from "../provider-monitor/resolve.service.js";
 const WHITE_LABEL_SESSION_TTL = 20 * 60; // autorização curta; o player precisa renovar durante o uso
 const WHITE_LABEL_RECHECK_SECONDS = 5 * 60;
 const WHITE_LABEL_REAUTH_SECONDS = 24 * 60 * 60; // rever a conta Xtream ao menos uma vez por dia
@@ -26,6 +29,7 @@ const appSummary = (app, count = 0, partnerStatus = "active") => ({
   logoUrl: app.logoUrl, downloadUrl: app.downloadUrl,
   status: app.status, appearanceEnabled: !!app.appearanceEnabled, effectiveStatus: effectiveAppState(app, partnerStatus),
   planOverride: !!app.planOverride, billingExempt: !!app.billingExempt, platform: app.platform ?? null,
+  partnerCodeId: app.partnerCodeId ?? null,
   firstSeenAt: app.firstSeenAt ?? null, lastSeenAt: app.lastSeenAt ?? null, firstSeenIp: app.firstSeenIp ?? null, authorizedAt: app.authorizedAt ?? null,
   planType: app.planType, activationLimit: app.activationLimit,
   activeActivations: count, availableActivations: app.planType === "unlimited" ? null : Math.max(0, app.activationLimit - count),
@@ -86,7 +90,8 @@ export async function listApps({ page, pageSize, partnerId, q, status } = {}) {
 export async function getApp(id, partnerId) {
   const { app, partner } = await checkedApp(id, partnerId);
   return { ...appSummary(app, await countActive(id), partner?.status),
-    partnerName: partner?.name ?? null, notes: partnerId ? undefined : app.notes };
+    partnerName: partner?.name ?? null, notes: partnerId ? undefined : app.notes,
+    partnerCode: await linkedCodeSummary(app) };
 }
 export async function updateApp(id, input, actor) {
   return sequelize.transaction(async (transaction) => {
@@ -212,20 +217,14 @@ export async function listPayments(appId, partnerId) {
     attributes: ["id", "reference", "months", "amountCents", "paidThrough", "notes", "paidAt"] });
 }
 
-/**
- * Login de dispositivo. Recebe credenciais somente em memória para verificar o Xtream.
- * NUNCA grava username/password/M3U. O app preserva as credenciais localmente e consulta o servidor IPTV direto.
- * A instalação deve gerar e persistir um UUID aleatório no primeiro uso.
- */
-export async function activateByXtream(appKey, { installationId, username, password, platform }, meta = {}) {
-  // App desconhecido: registra como PENDENTE (o superadmin vê no painel) e recusa o login até ser autorizado.
-  const app = await WhiteLabelApp.findOne({ where: { appKey } }) ?? (await registerPendingApp(appKey, { platform, ...meta })).app;
-  const partner = app.partnerId ? await Partner.findByPk(app.partnerId) : null;
-  assertUsableState(app, partner);
-  await assertPlanStillIncludesApps(app);
+/** Comportamento antigo: lista própria do app (white_label_app_servers), em ordem de prioridade. */
+async function pickOwnServer(app, { username, password }, codeUnavailable = false) {
   const servers = await WhiteLabelAppServer.findAll({ where: { appId: app.id, status: "active" },
     order: [["priority", "ASC"], ["createdAt", "ASC"]] });
-  if (!servers.length) throw new AppError(503, "NO_SERVERS", "O responsável ainda não configurou servidores para o aplicativo.");
+  if (!servers.length) {
+    if (codeUnavailable) throw new AppError(503, "APP_CODE_UNAVAILABLE", "O código de servidores do aplicativo está inativo. Contate o responsável.");
+    throw new AppError(503, "NO_SERVERS", "O responsável ainda não configurou servidores para o aplicativo.");
+  }
   let selected = null;
   let account = null;
   let invalid = 0;
@@ -240,7 +239,35 @@ export async function activateByXtream(appKey, { installationId, username, passw
     if (invalid === validAttempts) throw new AppError(403, "XTREAM_INVALID", "Usuário ou senha inválidos no servidor cadastrado.");
     throw new AppError(503, "XTREAM_UNAVAILABLE", "Nenhum servidor confirmou a conta neste momento.");
   }
+  return { mode: "servers", account, baseUrl: selected.baseUrl, providerId: null,
+    servers: [selected, ...servers.filter(s => s.id !== selected.id)].map(s => ({ name: s.name, baseUrl: s.baseUrl })) };
+}
+async function rememberRoute(wlActivationId, providerId) {
+  await rememberWhiteLabelRoute(wlActivationId, providerId).catch(e => console.warn("[wl-dns] rota", e.message));
+}
+
+/**
+ * Login de dispositivo. Recebe credenciais somente em memória para verificar o Xtream.
+ * NUNCA grava username/password/M3U. O app preserva as credenciais localmente e consulta o servidor IPTV direto.
+ * A instalação deve gerar e persistir um UUID aleatório no primeiro uso.
+ */
+export async function activateByXtream(appKey, { installationId, username, password, platform }, meta = {}) {
+  // App desconhecido: registra como PENDENTE (o superadmin vê no painel) e recusa o login até ser autorizado.
+  const app = await WhiteLabelApp.findOne({ where: { appKey } }) ?? (await registerPendingApp(appKey, { platform, ...meta })).app;
+  const partner = app.partnerId ? await Partner.findByPk(app.partnerId) : null;
+  assertUsableState(app, partner);
+  await assertPlanStillIncludesApps(app);
   const installationHash = createHash("sha256").update(`${app.id}\0${installationId}`).digest("hex");
+  const source = await dnsSourceFor(app);
+  let route;
+  if (source.mode === "code") {
+    // Pool do código do parceiro: mesma seleção do legado (saúde/latência/emergência + conta confirmada).
+    const known = await WhiteLabelAppActivation.findOne({ where: { appId: app.id, installationHash }, attributes: ["id", "status"] });
+    if (known?.status === "revoked") throw new AppError(403, "DEVICE_REVOKED", "Este aparelho foi removido pelo administrador.");
+    route = { mode: "code", ...(await pickCodeRoute({ code: source.code, wlActivationId: known?.id ?? null, credentials: { username, password }, login: true })) };
+  } else {
+    route = await pickOwnServer(app, { username, password }, source.codeUnavailable);
+  }
   const activation = await sequelize.transaction(async (transaction) => {
     // Trava a LINHA DO APP antes de contar as vagas: duas TVs simultâneas não ultrapassam o limite.
     const locked = await WhiteLabelApp.findByPk(app.id, { transaction, lock: transaction.LOCK.UPDATE });
@@ -263,11 +290,12 @@ export async function activateByXtream(appKey, { installationId, username, passw
     }
     return existing;
   });
-  // Retorna os servidores cadastrados (sem credenciais) para fallback no PLAYER.
+  if (route.mode === "code") await rememberRoute(activation.id, route.providerId);
+  // Retorna os servidores (sem credenciais) para fallback no PLAYER. providerId só existe no modo "code".
   return { app: { name: app.name, appKey: app.appKey, logoUrl: app.logoUrl },
     activation: { id: activation.id, status: activation.status, planType: app.planType },
-    account, selectedBaseUrl: selected.baseUrl,
-    servers: [selected, ...servers.filter(s => s.id !== selected.id)].map(s => ({ name: s.name, baseUrl: s.baseUrl })),
+    account: route.account, selectedBaseUrl: route.baseUrl, selectedProviderId: route.providerId ?? null, routeMode: route.mode,
+    servers: route.servers,
     expiresAt: app.paidThrough, sessionToken: sessionTokenFor(app, activation),
     refreshAfterSeconds: WHITE_LABEL_RECHECK_SECONDS };
 }
@@ -289,8 +317,49 @@ export async function validateAppSession(appKey, sessionToken) {
   if (!activation) throw new AppError(403, "DEVICE_REVOKED", "Ativação deste aparelho não está autorizada.");
   if (!activation.lastSeenAt || Date.now() - new Date(activation.lastSeenAt).getTime() > 300_000)
     await activation.update({ lastSeenAt: new Date() });
+  // Rede de segurança caso o aviso em tempo real se perca: o app compara com o DNS que está usando
+  // e, se diferente, pede a rota nova em /route. Sem credenciais aqui.
+  const source = await dnsSourceFor(app);
+  const route = source.mode === "code"
+    ? { mode: "code", ...(await currentCodeRoute(source.code, activation.id)) }
+    : { mode: "servers", providerId: null, baseUrl: null };
   return { authorized: true, sessionToken: sessionTokenFor(app, activation, payload.authAt),
-    refreshAfterSeconds: WHITE_LABEL_RECHECK_SECONDS, expiresAt: app.paidThrough };
+    refreshAfterSeconds: WHITE_LABEL_RECHECK_SECONDS, expiresAt: app.paidThrough, route };
+}
+
+/** Sessão válida (token + app usável + instalação ativa). Usado por /route e pelo canal em tempo real. */
+export async function sessionContext(appKey, sessionToken) {
+  const payload = verifyJwt(sessionToken, "white_label_app");
+  const app = await WhiteLabelApp.findOne({ where: { appKey } });
+  if (!app || payload.appId !== app.id) throw new AppError(401, "INVALID_TOKEN", "Sessão do aplicativo inválida.");
+  if (!Number.isInteger(payload.authAt) || Math.floor(Date.now() / 1000) - payload.authAt >= WHITE_LABEL_REAUTH_SECONDS)
+    throw new AppError(401, "REAUTH_REQUIRED", "Valide novamente seu usuário e senha IPTV.");
+  const partner = app.partnerId ? await Partner.findByPk(app.partnerId) : null;
+  assertUsableState(app, partner);
+  await assertPlanStillIncludesApps(app);
+  const activation = await WhiteLabelAppActivation.findOne({ where: { id: payload.activationId, appId: app.id, status: "active" } });
+  if (!activation) throw new AppError(403, "DEVICE_REVOKED", "Ativação deste aparelho não está autorizada.");
+  return { app, partner, activation, payload };
+}
+
+/**
+ * Rota de DNS para uma instalação já logada. O app envia usuário/senha a partir do próprio registro do Roku:
+ * usados SÓ em memória para confirmar a conta no DNS candidato (nunca gravados, nunca registrados em log).
+ * reportFailed=true: o app diz que o DNS atual falhou; ele é evitado nesta escolha (não grava nada).
+ */
+export async function routeForSession(appKey, { sessionToken, username, password, reportFailed = false }) {
+  const { app, activation } = await sessionContext(appKey, sessionToken);
+  const source = await dnsSourceFor(app);
+  const credentials = { username, password };
+  if (source.mode === "code") {
+    const current = reportFailed ? await currentCodeRoute(source.code, activation.id) : { providerId: null };
+    const route = await pickCodeRoute({ code: source.code, wlActivationId: activation.id, credentials,
+      avoidProviderId: current.providerId || null });
+    return { mode: "code", providerId: route.providerId, baseUrl: route.baseUrl, changed: route.changed,
+      servers: route.servers };
+  }
+  const route = await pickOwnServer(app, credentials, source.codeUnavailable);
+  return { mode: "servers", providerId: null, baseUrl: route.baseUrl, changed: null, servers: route.servers };
 }
 export async function publicAppInfo(appKey) {
   const app = await WhiteLabelApp.findOne({ where: { appKey }, attributes: ["name", "appKey", "logoUrl", "status"] });
@@ -354,7 +423,12 @@ export async function appHello(appKey, meta = {}) {
   const partner = app.partnerId ? await Partner.findByPk(app.partnerId) : null;
   const state = effectiveAppState(app, partner?.status);
   let hasServers = false;
-  if (state === "active" || state === "payment_required") hasServers = (await WhiteLabelAppServer.count({ where: { appId: app.id, status: "active" } })) > 0;
+  if (state === "active" || state === "payment_required") {
+    const source = await dnsSourceFor(app);
+    hasServers = source.mode === "code"
+      ? (await serversForCode(source.code, { emergency: true })).length > 0
+      : (await WhiteLabelAppServer.count({ where: { appId: app.id, status: "active" } })) > 0;
+  }
   const messages = {
     pending: "Aplicativo aguardando autorização.", rejected: "Aplicativo não autorizado.",
     active: hasServers ? "" : "Aguardando o responsável configurar os servidores.",
@@ -399,4 +473,43 @@ export async function rejectApp(id, actor) {
     await audit({ actor, action: "white-label.reject", entityType: "white_label_app", entityId: app.id, metadata: { appKey: app.appKey }, transaction });
     return appSummary(app, 0, null);
   });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Código do app: o PARCEIRO dono do app escolhe um código DELE; o app passa a usar o pool de DNS e o failover do código.
+// O superadmin só vê (não escolhe). O cliente final nunca vê nem digita código.
+// ---------------------------------------------------------------------------------------------------------------
+export async function listAppCodeOptions(id, partnerId) {
+  const { app } = await checkedApp(id, partnerId);
+  if (!app.partnerId) throw new AppError(409, "APP_NOT_AUTHORIZED", "Aplicativo ainda não autorizado.");
+  return { enabled: wlCodeDnsEnabled(), current: app.partnerCodeId ?? null, codes: await codeOptionsFor(app.partnerId) };
+}
+
+export async function setAppCode(id, partnerId, partnerCodeId, actor) {
+  if (!partnerId) throw new AppError(403, "PARTNER_ONLY", "Somente o parceiro dono do aplicativo escolhe o código.");
+  const result = await sequelize.transaction(async (transaction) => {
+    const app = await getOwned(id, partnerId, { transaction, lock: true });
+    if (["pending", "rejected"].includes(app.status)) throw new AppError(409, "APP_NOT_AUTHORIZED", "Aplicativo ainda não autorizado.");
+    if (app.status === "archived") throw new AppError(409, "APP_ARCHIVED", "Aplicativo arquivado.");
+    const previous = app.partnerCodeId ?? null;
+    if (partnerCodeId) {
+      // Mesma resposta para código inexistente e código de outro parceiro: não revela códigos alheios.
+      const code = await PartnerCode.findOne({ where: { id: partnerCodeId, partnerId: app.partnerId, deletedAt: null },
+        transaction, lock: transaction.LOCK.SHARE });
+      if (!code) throw new AppError(422, "INVALID_APP_CODE", "Escolha um código da sua conta.");
+      if (code.status !== "active" || (code.expiresAt && new Date(code.expiresAt) <= new Date()))
+        throw new AppError(422, "CODE_INACTIVE", "Este código está inativo ou vencido.");
+    }
+    if (previous === (partnerCodeId ?? null)) return { app, previous, changed: false };
+    await app.update({ partnerCodeId: partnerCodeId ?? null }, { transaction });
+    await audit({ actor, action: "white-label.code.set", entityType: "white_label_app", entityId: app.id,
+      metadata: { previousCodeId: previous, partnerCodeId: partnerCodeId ?? null }, transaction });
+    return { app, previous, changed: true };
+  });
+  if (result.changed) {
+    if (result.previous) invalidateServerPools(result.previous);
+    if (partnerCodeId) invalidateServerPools(partnerCodeId);
+    broadcastChange({ topic: "white-label" });
+  }
+  return getApp(id, partnerId);
 }

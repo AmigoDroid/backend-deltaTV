@@ -84,6 +84,18 @@ sub init()
     focusSidebar()
     if DeltaWhiteLabelMode() then
         m.wlTick = 0
+        m.wlRt = invalid
+        m.wlDnsTask = invalid
+        m.wlDnsQueued = false
+        m.wlDnsQueuedFailed = false
+        m.wlResumeAfterDns = false
+        m.wlRouteHistory = []
+        m.wlDnsClock = CreateObject("roTimespan")
+        m.wlDnsClock.Mark()
+        m.wlLastDnsMs = -600000
+        m.wlNoticeTimer = CreateObject("roSGNode", "Timer")
+        m.wlNoticeTimer.repeat = false
+        m.wlNoticeTimer.observeField("fire", "onWlNoticeTimer")
         m.licenseTimer.control = "start"
         if RegRead("wl_session") = "" then
             m.zone = "connect"
@@ -252,6 +264,9 @@ sub onWhiteLabelStatus(event as Object)
     result = event.getData()
     if result <> invalid and result.ok = true then
         if m.goodCatalog = invalid then loadCatalog()
+        wlStartRealtime()
+        ' Aviso em tempo real perdido (ou codigo trocado pelo parceiro): a renovacao de sessao corrige a rota.
+        if result.routeStale = true then wlStartDnsRefresh(true, false)
         if m.dialogBeacon <> true then m.top.signalBeacon("AppLaunchComplete")
         fireAuthenticatedPixel()
         return
@@ -261,6 +276,7 @@ sub onWhiteLabelStatus(event as Object)
     lastCheck = Val(RegRead("wl_last_authorized"))
     if lastCheck > 0 and CreateObject("roDateTime").AsSeconds() - lastCheck > 1200 then clear = true
     if not clear then return
+    wlStopRealtime()
     RegDelete("wl_session")
     RegDelete("wl_cfg")
     XtClearCatalogCache()
@@ -578,6 +594,7 @@ end sub
 ' ---------- conectar dispositivo ----------
 sub onOpenConnect()
     if DeltaWhiteLabelMode() then
+        wlStopRealtime()
         RegDelete("wl_session")
         RegDelete("wl_cfg")
         RegDelete("wl_last_authorized")
@@ -610,6 +627,7 @@ sub onConnectClose()
         end if
         loadCatalog()
         fireAuthenticatedPixel()
+        wlStartRealtime()
         focusContent()
         return
     end if
@@ -713,6 +731,7 @@ sub onPlayItem(event as Object)
 end sub
 
 sub startPlayback(d as Object)
+    if DeltaWhiteLabelMode() then d = WlRouteItem(d)
     m.prevZone = m.zone
     m.zone = "player"
     m.player.item = d
@@ -724,6 +743,7 @@ end sub
 sub onMiniItem(event as Object)
     d = event.getData()
     if d = invalid then return
+    if DeltaWhiteLabelMode() then d = WlRouteItem(d)
     m.player.item = d
     m.player.visible = true
     m.player.callFunc("startMini") ' o foco continua na lista de canais
@@ -978,3 +998,187 @@ sub onMemoryEvent(event as Object)
     end if
     dropStore()
 end sub
+
+
+' ============================================================
+' App white-label: troca automatica de DNS (pool do codigo do parceiro)
+' O servidor monitora os DNS a cada ~10 s e avisa (WSS ou long-poll). O app so reage ao aviso do DNS
+' que esta usando, pede a rota nova em /route (a API confirma a conta) e retoma o video no DNS novo.
+' ============================================================
+function WlCfg() as Object
+    raw = RegRead("wl_cfg")
+    if raw = "" then return invalid
+    cfg = ParseJson(raw)
+    if type(cfg) <> "roAssociativeArray" then return invalid
+    return cfg
+end function
+
+sub wlStartRealtime()
+    if not DeltaWhiteLabelMode() then return
+    cfg = WlCfg()
+    if cfg = invalid then return
+    ' So apps ligados a um codigo recebem avisos; app com lista propria nao abre canal.
+    if ToText(cfg.routeMode) <> "code" then
+        wlStopRealtime()
+        return
+    end if
+    if m.wlRt <> invalid then
+        if m.wlRt.status <> "stopped" and m.wlRt.status <> "unavailable" then return
+        m.wlRt.unobserveField("notice")
+    end if
+    m.wlRt = CreateObject("roSGNode", "WhiteLabelRealtimeTask")
+    m.wlRt.observeField("notice", "onWlRealtimeNotice")
+    m.wlRt.control = "RUN"
+end sub
+
+sub wlStopRealtime()
+    if m.wlRt = invalid then return
+    m.wlRt.unobserveField("notice")
+    m.wlRt.stopNow = true
+    m.wlRt = invalid
+end sub
+
+sub onWlRealtimeNotice(event as Object)
+    n = event.getData()
+    if type(n) <> "roAssociativeArray" then return
+    if RegRead("wl_session") = "" then return
+    topic = ToText(n.topic)
+    if topic = "dns-failover" then
+        cfg = WlCfg()
+        if cfg = invalid then return
+        ' Ignorar aviso de outro DNS do mesmo parceiro.
+        currentId = ToText(cfg.selectedProviderId)
+        if currentId = "" or currentId <> ToText(n.providerId) then return
+        wlMarkResume()
+        wlStartDnsRefresh(true, false)
+    else if topic = "dns-route" then
+        ' O parceiro trocou o codigo do app: aviso direcionado a esta TV.
+        wlStartDnsRefresh(true, false)
+    else if topic = "dns-emergency" or topic = "dns-emergency-end" then
+        ' Aviso por codigo (muitas TVs ao mesmo tempo): espalha as consultas em 1-6 s.
+        if topic = "dns-emergency" then wlMarkResume()
+        m.wlPendingForce = true
+        wlScheduleNotice(1 + Rnd(5))
+    else if topic = "reconnect" then
+        ' Reconexao: reavalia sem pressa e so se a ultima verificacao tem mais de 5 minutos (evita tempestade).
+        if m.wlDnsClock.TotalMilliseconds() - m.wlLastDnsMs > 300000 then
+            m.wlPendingForce = false
+            wlScheduleNotice(3 + Rnd(27))
+        end if
+    end if
+end sub
+
+sub wlScheduleNotice(seconds as Float)
+    m.wlNoticeTimer.control = "stop"
+    m.wlNoticeTimer.duration = seconds
+    m.wlNoticeTimer.control = "start"
+end sub
+
+sub onWlNoticeTimer()
+    wlStartDnsRefresh(m.wlPendingForce = true, false)
+end sub
+
+sub wlMarkResume()
+    if m.player.visible <> true then return
+    video = m.player.findNode("video")
+    if video = invalid then return
+    if ToText(video.state) <> "paused" then m.wlResumeAfterDns = true
+end sub
+
+sub wlStartDnsRefresh(force as Boolean, reportFailed as Boolean)
+    if RegRead("wl_session") = "" then return
+    if m.wlDnsTask <> invalid then
+        m.wlDnsQueued = true
+        if reportFailed then m.wlDnsQueuedFailed = true
+        return
+    end if
+    now = m.wlDnsClock.TotalMilliseconds()
+    if not force and now - m.wlLastDnsMs < 10000 then return
+    m.wlLastDnsMs = now
+    m.wlDnsTask = CreateObject("roSGNode", "WhiteLabelDnsTask")
+    m.wlDnsTask.params = { reportFailed: reportFailed }
+    m.wlDnsTask.observeField("result", "onWlDnsResult")
+    m.wlDnsTask.control = "RUN"
+end sub
+
+sub onWlDnsResult(event as Object)
+    if m.wlDnsTask = invalid then return
+    if not event.getRoSGNode().isSameNode(m.wlDnsTask) then return
+    result = event.getData()
+    m.wlDnsTask = invalid
+    ok = type(result) = "roAssociativeArray"
+    if ok then ok = result.ok = true
+    changed = false
+    if ok then changed = result.changed = true
+    if changed then
+        previous = ToText(result.previousBaseUrl)
+        if previous <> "" then
+            m.wlRouteHistory.Push(previous)
+            if m.wlRouteHistory.Count() > 4 then m.wlRouteHistory.Shift()
+        end if
+        ' Nao deixar o pre-carregamento regravar URLs do DNS antigo; recomeca no DNS novo.
+        dropStore()
+        if m.goodCatalog <> invalid then
+            if m.goodCatalog.lazy = true then startPreload()
+        end if
+        wlResumePlayback()
+    end if
+    m.wlResumeAfterDns = false
+    ' O app pode ter passado de lista propria para codigo (ou o contrario): liga/desliga o canal.
+    if ok then wlStartRealtime()
+    if m.wlDnsQueued then
+        failed = m.wlDnsQueuedFailed
+        m.wlDnsQueued = false
+        m.wlDnsQueuedFailed = false
+        wlStartDnsRefresh(true, failed)
+    end if
+end sub
+
+sub wlResumePlayback()
+    if m.player.visible <> true then return
+    video = m.player.findNode("video")
+    stalled = m.wlResumeAfterDns
+    if video <> invalid then
+        st = ToText(video.state)
+        if st = "error" or st = "stopped" or st = "buffering" then stalled = true
+    end if
+    if not stalled then return
+    item = WlRouteItem(m.player.item)
+    if type(item) <> "roAssociativeArray" then return
+    ' VOD: continua do ponto salvo, sem perguntar de novo.
+    item.skipResumePrompt = true
+    m.player.item = item
+    if m.player.mini = true then
+        m.player.callFunc("startMini")
+    else
+        m.player.callFunc("startPlayback")
+    end if
+end sub
+
+' Reescreve SOMENTE URLs que comecam com um DNS anterior deste app para o DNS atual (usuario/senha sao os mesmos).
+function WlRouteItem(item as Dynamic) as Dynamic
+    if type(item) <> "roAssociativeArray" then return item
+    if m.wlRouteHistory = invalid then return item
+    if m.wlRouteHistory.Count() = 0 then return item
+    cfg = WlCfg()
+    if cfg = invalid then return item
+    current = ToText(cfg.baseUrl)
+    if current = "" then return item
+    updated = {}
+    for each k in item
+        updated[k] = item[k]
+    end for
+    for each fieldName in ["playPath", "srcVideo", "url"]
+        value = ToText(updated[fieldName])
+        if value <> "" then
+            for each old in m.wlRouteHistory
+                if old <> "" and old <> current and Left(value, Len(old) + 1) = old + "/" then
+                    value = current + Mid(value, Len(old) + 1)
+                    exit for
+                end if
+            end for
+            updated[fieldName] = value
+        end if
+    end for
+    return updated
+end function

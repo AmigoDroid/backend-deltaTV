@@ -4,7 +4,7 @@ end sub
 
 sub runWhiteLabelAuth()
     p = m.top.params
-    result = { ok: false, clearAuth: false, message: "Não foi possível verificar sua assinatura." }
+    result = { ok: false, clearAuth: false, routeStale: false, routeMode: "", message: "Não foi possível verificar sua assinatura." }
     if not DeltaWhiteLabelMode() then
         m.top.result = result
         return
@@ -18,6 +18,24 @@ sub runWhiteLabelAuth()
             RegWrite("wl_last_authorized", CreateObject("roDateTime").AsSeconds().toStr())
             result.ok = true
             result.message = ""
+            ' Rede de seguranca do failover: se o servidor ja escolheu outro DNS (aviso em tempo real perdido),
+            ' a cena pede a rota nova. Nao troca nada aqui: so sinaliza.
+            route = response.data.route
+            result.routeMode = "servers"
+            result.routeStale = false
+            if type(route) = "roAssociativeArray" then
+                result.routeMode = ToText(route.mode)
+                saved = ParseJson(RegRead("wl_cfg"))
+                mine = ""
+                if type(saved) = "roAssociativeArray" then mine = ToText(saved.selectedProviderId)
+                serverId = ToText(route.providerId)
+                if result.routeMode = "code" then
+                    result.routeStale = (serverId <> "" and serverId <> mine) or (serverId = "" and mine = "")
+                else if mine <> "" then
+                    ' O parceiro removeu o codigo do app: volta para a lista propria do app.
+                    result.routeStale = true
+                end if
+            end if
             m.top.result = result
             return
         end if
@@ -71,11 +89,14 @@ sub runWhiteLabelAuth()
         if ToText(old.baseUrl) <> url or ToText(old.username) <> user then XtClearCatalogCache()
     end if
     ' Credentials remain on the Roku only; no playlist/secret goes into the Delta database.
-    RegWrite("wl_cfg", FormatJson({baseUrl:url,username:user,password:password,userAgent:"Mozilla/5.0",at:CreateObject("roDateTime").AsSeconds()}))
+    ' selectedProviderId: DNS do pool do codigo do parceiro (vazio quando o app usa a lista propria).
+    ' Os avisos de queda trazem o providerId; o app so reage ao aviso do DNS que esta usando.
+    RegWrite("wl_cfg", FormatJson({baseUrl:url,username:user,password:password,userAgent:"Mozilla/5.0",selectedProviderId:ToText(response.data.selectedProviderId),routeMode:ToText(response.data.routeMode),at:CreateObject("roDateTime").AsSeconds()}))
     RegWrite("wl_session", token)
     RegWrite("wl_last_authorized", CreateObject("roDateTime").AsSeconds().toStr())
     user = "" : password = ""
     result.ok = true
     result.message = ""
+    result.routeMode = ToText(response.data.routeMode)
     m.top.result = result
 end sub

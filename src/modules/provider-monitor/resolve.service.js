@@ -70,35 +70,30 @@ async function verifyAlternative(server, username, password, fresh = false) {
   return pending;
 }
 
-/** Escolhe um servidor seguro para as credenciais de UMA ativação, sem mudar seu vínculo no banco. */
-export async function resolveForActivation(activation, original, credentials) {
-  activation = await webActivationDefaults(activation);
-  original = webProvider(original, activation);
-  if (!enabled() || !activation.partnerCodeId || !activation.partnerId || activation.playlistUrlEnc) return {provider:original, verified:false};
-  try {
-    const code=await PartnerCode.findByPk(activation.partnerCodeId,{attributes:["id","partnerId","providerId","status","expiresAt"]});
-    if(!code || code.partnerId!==activation.partnerId || code.status!=="active" || (code.expiresAt && code.expiresAt<=new Date()))return {provider:original,verified:false};
+/**
+ * Núcleo da escolha de DNS, compartilhado pela ativação legada e pela instalação white-label.
+ * O "sujeito" fornece SOMENTE o que muda entre os dois: de onde vêm as preferências (rota atual, override,
+ * emergência, falha relatada), onde gravar a rota escolhida e como adaptar o servidor (proxy HTTPS do web).
+ * A precedência é a mesma para os dois: override > emergência do código > automático por saúde/latência.
+ */
+async function selectProvider({code, original, credentials, loadPreferences, remember, adapt}) {
     const plan=await getServicePlan(code.partnerId);
     if(!plan.features.autoFailover){
       // Prioridades manuais funcionam para planos sem failover, sem habilitar
       // a seleção automática de servidores como benefício permanente.
-      const [preferences]=await sequelize.query(`SELECT
-        (SELECT provider_id FROM device_dns_overrides WHERE activation_id=:aid AND expires_at>now()) AS "deviceProviderId",
-        (SELECT provider_id FROM code_dns_emergencies WHERE code_id=:codeId AND expires_at>now()) AS "codeProviderId",
-        (SELECT avoid_provider_id FROM device_failover_requests WHERE activation_id=:aid AND expires_at>now()) AS "avoidProviderId"`,
-        {replacements:{aid:activation.id,codeId:code.id},type:QueryTypes.SELECT});
+      const preferences=await loadPreferences(false);
       if(!preferences?.deviceProviderId && !preferences?.codeProviderId){
         // Sem prioridade vigente, preservar a pool original do código.
-        const current=(await serversForCode(code,{bypassCache:true,emergency:true})).map(server=>webProvider(server,activation));
+        const current=(await serversForCode(code,{bypassCache:true,emergency:true})).map(adapt);
         if(current.some(s=>s.id===original?.id))return {provider:original,verified:false};
         const next=current.find(s=>s.status==='active');
         if(next && await verifyAlternative(next,credentials.username,credentials.password)){
-          await rememberSelectedProvider(activation.id,next.id).catch(()=>{});
+          await remember(next.id).catch(()=>{});
           return {provider:next,verified:true};
         }
         return {provider:original,verified:false};
       }
-      const permitted=(await serversForCode(code,{bypassCache:true,emergency:true,extraProviderId:preferences.codeProviderId})).map(server=>webProvider(server,activation));
+      const permitted=(await serversForCode(code,{bypassCache:true,emergency:true,extraProviderId:preferences.codeProviderId})).map(adapt);
       const health=await statesOf(permitted);
       for(const providerId of [preferences.deviceProviderId,preferences.codeProviderId]){
         const forced=permitted.find(s=>s.id===providerId && s.status==='active');
@@ -106,22 +101,17 @@ export async function resolveForActivation(activation, original, credentials) {
         // Amostra de outros códigos não comprova autenticação DESTA TV.
         if(forced.id!==original?.id &&
            !(await verifyAlternative(forced,credentials.username,credentials.password)))continue;
-        await rememberSelectedProvider(activation.id,forced.id).catch(()=>{});
+        await remember(forced.id).catch(()=>{});
         return {provider:forced,verified:forced.id!==original?.id};
       }
       return {provider:original,verified:false};
     }
     // Consulta as prioridades uma única vez, incluindo falha relatada pela TV.
-    const [preferences] = await sequelize.query(`SELECT
-      (SELECT provider_id FROM device_provider_routes WHERE activation_id=:aid) AS "lastProviderId",
-      (SELECT provider_id FROM device_dns_overrides WHERE activation_id=:aid AND expires_at>now()) AS "deviceProviderId",
-      (SELECT provider_id FROM code_dns_emergencies WHERE code_id=:codeId AND expires_at>now()) AS "codeProviderId",
-      (SELECT avoid_provider_id FROM device_failover_requests WHERE activation_id=:aid AND expires_at>now()) AS "avoidProviderId"`,
-      {replacements:{aid:activation.id,codeId:code.id},type:QueryTypes.SELECT});
+    const preferences = await loadPreferences(true);
     const avoidId=preferences?.avoidProviderId || null;
     // A emergência pode utilizar uma DNS fora da pool quando o limite já está cheio,
     // SEM excluir permanentemente as associações anteriores do código.
-    const servers=(await serversForCode(code,{extraProviderId:preferences?.codeProviderId})).map(server => webProvider(server, activation));
+    const servers=(await serversForCode(code,{extraProviderId:preferences?.codeProviderId})).map(adapt);
     if(!servers.length)return {provider:null,verified:false};
     const states=await statesOf(servers);
     const originalHealth=states.get(original?.id);
@@ -134,13 +124,13 @@ export async function resolveForActivation(activation, original, credentials) {
     const deviceForced=servers.find(s=>s.id===preferences?.deviceProviderId && s.status==='active');
     if(deviceForced && deviceForced.id!==avoidId && states.get(deviceForced.id)?.state!=='down' &&
       (canReuseOriginal && deviceForced.id===original?.id || await verifyAlternative(deviceForced,credentials.username,credentials.password,deviceForced.id!==previousId))) {
-      await rememberSelectedProvider(activation.id,deviceForced.id).catch(()=>{});
+      await remember(deviceForced.id).catch(()=>{});
       return {provider:deviceForced,verified:!canReuseOriginal || deviceForced.id!==original?.id};
     }
     const forced=servers.find(s=>s.id===preferences?.codeProviderId && s.status==='active');
     if(forced && forced.id!==avoidId && states.get(forced.id)?.state!=='down' &&
       (canReuseOriginal && forced.id===original?.id || await verifyAlternative(forced,credentials.username,credentials.password,forced.id!==previousId))) {
-      await rememberSelectedProvider(activation.id,forced.id).catch(()=>{});
+      await remember(forced.id).catch(()=>{});
       return {provider:forced,verified:!canReuseOriginal || forced.id!==original?.id};
     }
     const now=Date.now();
@@ -162,7 +152,7 @@ export async function resolveForActivation(activation, original, credentials) {
     // não pode sobrepor uma rota comprovadamente mais rápida na reconexão.
     const selected = ranked[0];
     if(canReuseOriginal && selected.id===original?.id){
-      await rememberSelectedProvider(activation.id, selected.id).catch(e=>console.warn("[smart-resolver] estado atual",e.message));
+      await remember(selected.id).catch(e=>console.warn("[smart-resolver] estado atual",e.message));
       return {provider:selected,verified:false};}
     // Tenta progressivamente alternativas saudáveis dentro do orçamento de latência.
     // Cada validação possui timeout individual; não bloquear o catálogo indefinidamente.
@@ -170,13 +160,85 @@ export async function resolveForActivation(activation, original, credentials) {
     for (const candidate of ranked) {
       if (Date.now() >= deadline) break;
       if (await verifyAlternative(candidate, credentials.username, credentials.password, candidate.id !== previousId)) {
-        await rememberSelectedProvider(activation.id,candidate.id).catch(e=>console.warn("[smart-resolver] estado atual",e.message));
+        await remember(candidate.id).catch(e=>console.warn("[smart-resolver] estado atual",e.message));
         return { provider: candidate, verified: true };
       }
     }
     return fallback;
+}
+
+/** Escolhe um servidor seguro para as credenciais de UMA ativação, sem mudar seu vínculo no banco. */
+export async function resolveForActivation(activation, original, credentials) {
+  activation = await webActivationDefaults(activation);
+  original = webProvider(original, activation);
+  if (!enabled() || !activation.partnerCodeId || !activation.partnerId || activation.playlistUrlEnc) return {provider:original, verified:false};
+  try {
+    const code=await PartnerCode.findByPk(activation.partnerCodeId,{attributes:["id","partnerId","providerId","status","expiresAt"]});
+    if(!code || code.partnerId!==activation.partnerId || code.status!=="active" || (code.expiresAt && code.expiresAt<=new Date()))return {provider:original,verified:false};
+    const loadPreferences = async (withRoute) => {
+      if (!withRoute) {
+      const [row]=await sequelize.query(`SELECT
+        (SELECT provider_id FROM device_dns_overrides WHERE activation_id=:aid AND expires_at>now()) AS "deviceProviderId",
+        (SELECT provider_id FROM code_dns_emergencies WHERE code_id=:codeId AND expires_at>now()) AS "codeProviderId",
+        (SELECT avoid_provider_id FROM device_failover_requests WHERE activation_id=:aid AND expires_at>now()) AS "avoidProviderId"`,
+        {replacements:{aid:activation.id,codeId:code.id},type:QueryTypes.SELECT});
+      return row;
+      }
+      const [row] = await sequelize.query(`SELECT
+      (SELECT provider_id FROM device_provider_routes WHERE activation_id=:aid) AS "lastProviderId",
+      (SELECT provider_id FROM device_dns_overrides WHERE activation_id=:aid AND expires_at>now()) AS "deviceProviderId",
+      (SELECT provider_id FROM code_dns_emergencies WHERE code_id=:codeId AND expires_at>now()) AS "codeProviderId",
+      (SELECT avoid_provider_id FROM device_failover_requests WHERE activation_id=:aid AND expires_at>now()) AS "avoidProviderId"`,
+      {replacements:{aid:activation.id,codeId:code.id},type:QueryTypes.SELECT});
+      return row;
+    };
+    const remember = providerId => rememberSelectedProvider(activation.id, providerId);
+    const adapt = server => webProvider(server, activation);
+    return await selectProvider({code, original, credentials, loadPreferences, remember, adapt});
   } catch(e) {
     console.warn("[smart-resolver] erro de resolução",e.message);
     throw e;
   }
+}
+
+/** Rota atual de uma instalação white-label (uma linha, sem URL nem credencial). */
+export async function whiteLabelRouteOf(wlActivationId) {
+  if (!wlActivationId) return null;
+  const [row] = await sequelize.query(`SELECT provider_id AS "providerId" FROM white_label_provider_routes
+    WHERE wl_activation_id=:wid LIMIT 1`, {replacements:{wid:wlActivationId},type:QueryTypes.SELECT});
+  return row?.providerId ?? null;
+}
+export async function rememberWhiteLabelRoute(wlActivationId, providerId) {
+  if (!wlActivationId || !providerId) return;
+  await sequelize.query(`INSERT INTO white_label_provider_routes (wl_activation_id,provider_id,updated_at)
+    VALUES (:wid,:providerId,now())
+    ON CONFLICT (wl_activation_id) DO UPDATE SET provider_id=EXCLUDED.provider_id,updated_at=EXCLUDED.updated_at
+    WHERE white_label_provider_routes.provider_id IS DISTINCT FROM EXCLUDED.provider_id`,
+  {replacements:{wid:wlActivationId,providerId}});
+}
+
+/**
+ * Mesma seleção do legado para um app white-label vinculado a um código do parceiro.
+ * subject = { code (já validado: ativo, não expirado, mesmo parceiro do app), wlActivationId (pode ser null no 1º login),
+ *             originalProviderId (rota atual), avoidProviderId (DNS que o próprio app relatou com falha, só nesta chamada) }.
+ * Override por TV individual NÃO se aplica ao white-label (v1). Emergência por código e regras do plano se aplicam.
+ * Credenciais ficam só em memória (verifyAlternative); nunca são gravadas nem registradas.
+ * Retorna {provider, verified, smart}: smart=false quando o resolvedor inteligente está desligado (o chamador valida em ordem).
+ */
+export async function resolveForWhiteLabel({code, wlActivationId = null, originalProviderId = null, avoidProviderId = null}, credentials) {
+  const servers = await serversForCode(code, {bypassCache:true, emergency:true});
+  const original = servers.find(s => s.id === originalProviderId) || null;
+  if (!enabled()) return {provider:null, verified:false, smart:false};
+  const loadPreferences = async (withRoute) => {
+    const [row] = await sequelize.query(`SELECT
+      (SELECT provider_id FROM white_label_provider_routes WHERE wl_activation_id=:wid) AS "lastProviderId",
+      (SELECT provider_id FROM code_dns_emergencies WHERE code_id=:codeId AND expires_at>now()) AS "codeProviderId"`,
+      {replacements:{wid:wlActivationId,codeId:code.id},type:QueryTypes.SELECT});
+    return {lastProviderId: withRoute ? row?.lastProviderId ?? null : undefined, deviceProviderId:null,
+      codeProviderId: row?.codeProviderId ?? null, avoidProviderId: avoidProviderId || null};
+  };
+  // Sempre devolve Promise: o núcleo encadeia .catch(). Sem instalação ainda (1º login), o chamador grava depois.
+  const remember = providerId => wlActivationId ? rememberWhiteLabelRoute(wlActivationId, providerId) : Promise.resolve();
+  const result = await selectProvider({code, original, credentials, loadPreferences, remember, adapt: server => server});
+  return {...result, smart:true};
 }
