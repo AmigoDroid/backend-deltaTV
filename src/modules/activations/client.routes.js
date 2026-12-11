@@ -27,6 +27,7 @@ import { xtreamConfigFor, hasXtreamSource } from "../xtream/xtream.service.js";
 import * as deviceAccess from "../devices/device-access.service.js";
 import * as svc from "./activation.service.js";
 import * as deviceConfig from "../devices/registration.service.js";
+import { removeListFromTv } from "../devices/device-lists-manage.service.js";
 import { addListByUrl } from "../devices/playlist-by-url.service.js";
 import * as pix from "../pix/pix.service.js";
 import { clientRouter as webClientRoutes } from "../web/web.routes.js";
@@ -262,6 +263,19 @@ router.post(
       expiresAt: r.expiresAt,
       tokens: { accessToken: r.session.accessToken, refreshToken: r.session.refreshToken, expiresIn: r.session.expiresIn },
     });
+  },
+);
+
+// A TV excluiu uma lista: reflete no servidor. Qualquer sessão do MESMO aparelho serve (o app guarda uma por lista).
+router.post(
+  "/lists/:activationId/remove",
+  refreshLimiter,
+  requireDevice("device", { enforce: false }),
+  validate({ params: z.object({ activationId: z.string().uuid() }) }),
+  async (req, res) => {
+    res.set("Cache-Control", "no-store").json(await removeListFromTv({
+      currentActivation: req.device.activation, targetActivationId: req.valid.params.activationId, meta: meta(req),
+    }));
   },
 );
 

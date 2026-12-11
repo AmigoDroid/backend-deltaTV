@@ -441,6 +441,7 @@ end sub
 
 sub deleteList(id as String)
     wasActive = ListsRemoveAndIgnore(id) ' lembra que foi excluida: a sincronizacao com o servidor nao a traz de volta
+    flushPendingRemovals() ' avisa o servidor: a lista tambem sai do painel (se falhar, fica pendente e tenta de novo)
     if wasActive then
         remaining = ListsLoad()
         if remaining.count() > 0 then ListsActivate(ToText(remaining[0].id))
@@ -602,4 +603,20 @@ sub finishRefreshUi(note as String)
     m.top.findNode("listStatus").text = msg
     ' atualizacao manual: baixa de novo o catalogo da lista em uso (ignora o que estava salvo)
     m.top.listsChanged = true
+end sub
+
+' ---------- exclusao na TV -> servidor ----------
+sub flushPendingRemovals()
+    if m.removeTask <> invalid then return
+    pending = ListsPendingRemoveLoad()
+    if pending.count() = 0 then return
+    m.removeTask = CreateObject("roSGNode", "ListsRemoveTask")
+    m.removeTask.params = { items: pending }
+    m.removeTask.observeField("result", "onRemoveTaskResult")
+    m.removeTask.control = "RUN"
+end sub
+
+sub onRemoveTaskResult(event as Object)
+    ListsPendingRemoveApply(event.getData())
+    m.removeTask = invalid
 end sub

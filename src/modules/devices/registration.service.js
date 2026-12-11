@@ -396,6 +396,9 @@ async function configurePartnerList(device, input, actor, scope = {}) {
       String(prepared.pc.id) !== String(bound.link.partnerCodeId))) throw unavailable();
   if (scope.ownerAdminId !== undefined && String(prepared.partner.ownerAdminId) !== String(scope.ownerAdminId))
     throw notFound("Parceiro da rede");
+  // Parceiro de conteúdo só adiciona lista com código DA PRÓPRIA parceria (painel do parceiro).
+  if (scope.onlyPartnerId !== undefined && String(prepared.partner.id) !== String(scope.onlyPartnerId))
+    throw new AppError(403, "NOT_YOUR_CODE", "Este código não pertence à sua parceria.");
   const existing = await Activation.findOne({
     where: { deviceId: device.id, partnerId: prepared.partner.id, status: live },
   });

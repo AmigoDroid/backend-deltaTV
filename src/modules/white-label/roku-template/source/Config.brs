@@ -84,6 +84,11 @@ function DeltaListSessionUrl(activationId as String) as String
     return DeltaClientUrl("/lists/" + activationId + "/session")
 end function
 
+' A TV excluiu uma lista: avisa o servidor (POST) para a lista sair tambem do painel. Qualquer sessao do aparelho serve.
+function DeltaListRemoveUrl(activationId as String) as String
+    return DeltaClientUrl("/lists/" + activationId + "/remove")
+end function
+
 ' Versao exibida no app (menu lateral e Configuracoes > Sobre). O manifest guarda a versao numerica do Roku
 ' (major/minor/build); este e o texto mostrado ao usuario.
 function DeltaAppVersion() as String

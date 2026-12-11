@@ -34,6 +34,7 @@ import { activateLicense } from "../activations/activation.service.js";
 import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { audit } from "../../shared/audit.js";
 import * as reseller from "../devices/reseller-devices.service.js";
+import * as tvLists from "../devices/device-lists-manage.service.js";
 import * as resellerLicenses from "../licenses/reseller-licenses.service.js";
 import { isPendingSignup } from "../partners/reseller-signup.service.js";
 import clientsRoutes from "../clients/client.routes.js";
@@ -121,6 +122,17 @@ for (const action of ["delete", "revoke"]) router.post(`/devices/bulk-${action}`
       throw new AppError(422,"CONFIRMATION_REQUIRED","Digite EXCLUIR para confirmar o lote.");
     res.json(await bulkScopedActivation(action,req.valid.body.ids,req.valid.body,actorOf(req),scope(req)));
   });
+// Listas da TV a partir de um item de "Meus dispositivos" (parceiro e revenda). Só as listas do próprio parceiro/revenda.
+router.get("/devices/:id/lists", validate({ params: id }), async (req, res) =>
+  res.set("Cache-Control", "no-store").json(await tvLists.listsForActivation({ activationId: req.valid.params.id, partnerId: req.user.partnerId })));
+router.post("/devices/:id/remove-list", macWriteLimiter,
+  validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(500).optional(), activationId: z.string().uuid().optional() }).strict() }),
+  async (req, res) => res.json(await tvLists.removeListForActivation({ activationId: req.valid.params.id, partnerId: req.user.partnerId,
+    targetActivationId: req.valid.body.activationId, reason: req.valid.body.reason, actor: actorOf(req) })));
+router.post("/devices/:id/add-list", macWriteLimiter,
+  validate({ params: id, body: z.object({ configuration: configurationSchema }).strict() }),
+  async (req, res) => res.json(await tvLists.addListForActivation({ activationId: req.valid.params.id, partnerId: req.user.partnerId,
+    input: req.valid.body.configuration, actor: actorOf(req) })));
 router.get("/devices/:id", validate({ params: id }), async (req, res) => res.json(await devices.getActivation(req.valid.params.id, scope(req))));
 for (const action of ["block", "unblock", "revoke"]) {
   router.post(`/devices/:id/${action}`, validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(500).optional() }) }), async (req, res) => {

@@ -366,6 +366,7 @@ end function
 
 ' Consulta o servidor: traz listas novas (parceiro adicionado pelo painel) e tira as que foram removidas.
 sub startListsSync()
+    flushPendingRemovals() ' exclusoes feitas na TV que o servidor ainda nao confirmou
     if m.listsSyncBusy = true then return
     if RegRead("auth_token") = "" then return
     ListsSyncActive()
@@ -1182,3 +1183,19 @@ function WlRouteItem(item as Dynamic) as Dynamic
     end for
     return updated
 end function
+
+' ---------- exclusao na TV -> servidor (reenvio das pendentes) ----------
+sub flushPendingRemovals()
+    if m.removeTask <> invalid then return
+    pending = ListsPendingRemoveLoad()
+    if pending.count() = 0 then return
+    m.removeTask = CreateObject("roSGNode", "ListsRemoveTask")
+    m.removeTask.params = { items: pending }
+    m.removeTask.observeField("result", "onRemoveTaskResult")
+    m.removeTask.control = "RUN"
+end sub
+
+sub onRemoveTaskResult(event as Object)
+    ListsPendingRemoveApply(event.getData())
+    m.removeTask = invalid
+end sub

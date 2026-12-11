@@ -24,6 +24,8 @@ import * as partners from "../partners/partner.service.js";
 import { overview } from "./monitor.service.js";
 import * as commerce from "../content-commerce/commerce.service.js";
 import * as devices from "../devices/device.service.js";
+import * as tvLists from "../devices/device-lists-manage.service.js";
+import { configurationSchema } from "../devices/device-config.schema.js";
 import { getServicePlan } from "../service-plans/plan.service.js";
 import { setCodeServers, invalidateServerPools } from "./code-pool.service.js";
 const r=Router();
@@ -59,6 +61,17 @@ r.use((req,res,next)=>{
   next();
 });
 r.use("/", partnerOperations);
+// Listas da TV a partir de um item de "Minhas TVs": só as listas da própria parceria; adiciona só com código dela.
+r.get("/devices/:id/lists",validate({params:z.object({id:z.string().uuid()})}),async(req,res)=>
+  res.set("Cache-Control","no-store").json(await tvLists.listsForActivation({activationId:req.valid.params.id,partnerId:req.user.partnerId})));
+r.post("/devices/:id/remove-list",macWriteLimiter,validate({params:z.object({id:z.string().uuid()}),
+  body:z.object({reason:z.string().trim().min(3).max(500).optional(),activationId:z.string().uuid().optional()}).strict()}),
+  async(req,res)=>res.json(await tvLists.removeListForActivation({activationId:req.valid.params.id,partnerId:req.user.partnerId,
+   targetActivationId:req.valid.body.activationId,reason:req.valid.body.reason,actor:actorOf(req)})));
+r.post("/devices/:id/add-list",macWriteLimiter,validate({params:z.object({id:z.string().uuid()}),
+  body:z.object({configuration:configurationSchema}).strict()}),
+  async(req,res)=>res.json(await tvLists.addListForActivation({activationId:req.valid.params.id,partnerId:req.user.partnerId,
+   input:req.valid.body.configuration,actor:actorOf(req)})));
 r.get("/devices/:id/connection-audit", auditParams, auditRead(true));
 r.get('/devices/:id/remote',validate({params:z.object({id:z.string().uuid()})}),async(req,res)=>
   res.set('Cache-Control','no-store').json(await remoteControlOverview(req.valid.params.id,req.user.partnerId)));

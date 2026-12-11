@@ -214,10 +214,75 @@ function ListsRemoveAndIgnore(id as String) as Boolean
     idx = ListsFind(lists, id)
     actId = ""
     if idx >= 0 then actId = ToText(lists[idx].activationId)
+    ' guarda a sessao da lista ANTES de apagar: e ela que autoriza avisar o servidor da exclusao
+    if idx >= 0 then ListsPendingRemoveAdd(actId, ToText(lists[idx].accessToken), ToText(lists[idx].refreshToken))
     wasActive = ListsRemove(id)
     ListsIgnoreAdd(actId)
     return wasActive
 end function
+
+' ============================================================
+' Exclusoes pendentes: a TV excluiu a lista e o servidor ainda precisa saber (rede caiu, token vencido...).
+' Cada item: { activationId, accessToken, refreshToken, attempts }. Persistido em "lists_pending_remove".
+' ============================================================
+function ListsPendingRemoveLoad() as Object
+    raw = RegRead("lists_pending_remove")
+    if raw = "" then return []
+    a = ParseJson(raw)
+    if a = invalid then return []
+    if type(a) <> "roArray" then return []
+    return a
+end function
+
+sub ListsPendingRemoveSave(a as Object)
+    if a.count() = 0 then
+        RegDelete("lists_pending_remove")
+    else
+        RegWrite("lists_pending_remove", FormatJson(a))
+    end if
+end sub
+
+sub ListsPendingRemoveAdd(activationId as String, accessToken as String, refreshToken as String)
+    if activationId = "" then return
+    if accessToken = "" and refreshToken = "" then return
+    a = ListsPendingRemoveLoad()
+    for each x in a
+        if ToText(x.activationId) = activationId then return
+    end for
+    a.push({ activationId: activationId, accessToken: accessToken, refreshToken: refreshToken, attempts: 0 })
+    while a.count() > 12
+        a.delete(0)
+    end while
+    ListsPendingRemoveSave(a)
+end sub
+
+' Aplica o resultado do ListsRemoveTask: tira o que o servidor ja confirmou e guarda tokens renovados / tentativas.
+' r = { done: [activationId], remaining: [{ activationId, accessToken, refreshToken, attempts }] }
+sub ListsPendingRemoveApply(r as Dynamic)
+    if r = invalid then return
+    if type(r) <> "roAssociativeArray" then return
+    done = {}
+    if r.done <> invalid and type(r.done) = "roArray" then
+        for each id in r.done
+            done[ToText(id)] = true
+        end for
+    end if
+    upd = {}
+    if r.remaining <> invalid and type(r.remaining) = "roArray" then
+        for each it in r.remaining
+            upd[ToText(it.activationId)] = it
+        end for
+    end if
+    out = []
+    for each x in ListsPendingRemoveLoad()
+        aid = ToText(x.activationId)
+        if not done.doesExist(aid) then
+            if upd.doesExist(aid) then x = upd[aid]
+            if Val(ToText(x.attempts)) < 8 then out.push(x)
+        end if
+    end for
+    ListsPendingRemoveSave(out)
+end sub
 
 function ListsIsConfiguredState(st as String) as Boolean
     return st = "configured_partner" or st = "configured_playlist"
