@@ -249,7 +249,7 @@ button,input{font:inherit;color:inherit}
 .tile.tv{background:#08a9f5}.tile.tv strong{text-align:center}
 .tile.tv .art{position:absolute;left:75px;top:12px;width:64px;height:64px;border-radius:10px;background:#fff;color:#141830;display:flex;align-items:center;justify-content:center;font-weight:800;overflow:hidden}
 .tile.tv .art img{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:contain}
-.tile.br strong{bottom:48px;text-align:center;font-size:24px;line-height:28px}
+.tile.br{background-position:center;background-repeat:no-repeat;background-size:cover}.tile.br strong{display:none}
 .chips{position:absolute;left:8px;top:8px;font-size:11px;font-weight:800}
 .tile.br .chips{left:auto;right:8px;padding:3px 10px;border-radius:10px;background:rgba(0,0,0,.3)}
 .chips i{display:inline-block;margin-right:6px;padding:3px 9px;border-radius:10px;font-style:normal;background:rgba(0,0,0,.4)}
