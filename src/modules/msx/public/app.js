@@ -83,6 +83,22 @@
       return (S.mem[k] = o);
     });
   }
+  /* mesmo tratamento do app Roku: tira série, numeração (T1E1, S01E02, 1x02) e qualidade do nome do episódio */
+  function epName(raw, series, num) {
+    var t = String(raw).replace(/\[[^\]]*\]|\.(mp4|mkv|avi|ts)$/gi, " ");
+    if (t.indexOf(" ") < 0) t = t.replace(/[._]+/g, " ");
+    t = t.replace(/\b(2160p|1080p|720p|480p|4k|uhd|fhd|hd|web-?dl|webrip|bluray|x26[45]|h26[45]|dublado|legendado|dual audio)\b/gi, " ");
+    var name = String(series).replace(/\[[^\]]*\]|\((19|20)\d\d\)/g, "").trim().toLowerCase();
+    var parts = t.split(/\(?(?:\b(?:S|T|Temp(?:orada)?)\s*\d{1,2}[\s._\-:|]*(?:E|EP|Epis[oó]dio)\s*\d{1,4}\b|\b\d{1,2}x\d{2,3}\b)\)?/i);
+    var edges = /^[\s\-–:|._]+|[\s\-–:|._]+$/g;
+    for (var i = parts.length - 1; i >= 0; i--) {
+      var p = parts[i].replace(edges, "");
+      if (name && p.toLowerCase().indexOf(name) === 0) p = p.slice(name.length);
+      p = p.replace(/^\s*\((19|20)\d\d\)|\(\s*\)/g, " ").replace(/\s+/g, " ").replace(edges, "");
+      if (p) return /^((e|ep|epis[oó]dio|episode)\.?\s*)?\d{1,4}$/i.test(p) ? "Episódio " + num : p;
+    }
+    return "Episódio " + num;
+  }
   function getEpisodes(sid) {
     var k = "e" + sid; if (S.mem[k]) return Promise.resolve(S.mem[k]);
     return px("get_series_info", "&series_id=" + encodeURIComponent(sid)).then(function (d) {
@@ -102,6 +118,7 @@
       }
       if (Array.isArray(eps)) eps.forEach(function (g, i) { add(g, i + 1); });
       else if (eps && typeof eps === "object") Object.keys(eps).forEach(function (s) { add(eps[s], parseInt(s, 10) || 0); });
+      flat.forEach(function (x) { x.title = epName(x.title, (d && d.info && d.info.name) || "", x.num); });
       return (S.mem[k] = flat);
     });
   }
@@ -199,7 +216,7 @@
     if (wasMain && S.pane === "home" && p !== "home") from = S.homeFocus = document.activeElement;
     S.req++; S.pane = p; if (p === "settings") listInfo(); if (!wasMain) show("main"); $("confirm").classList.add("hidden");
     $("home").classList.toggle("hidden", p !== "home"); $("settings").classList.toggle("hidden", p !== "settings");
-    if (p === "home") { paintCont(); showSlide(slide); }
+    if (p === "home") { paintCont(); showSlide(slide); paintShelves(); }
     focusSoon(p === "home" ? (from && $("home").contains(from) ? from : $("h-btn")) : $("exit-msx"));
   }
 
@@ -245,6 +262,45 @@
     ["cat-title", "cat-count", "grid-title", "grid-count", "cat-empty"].forEach(function (id) { $(id).textContent = ""; });
     $("cats").innerHTML = ""; $("grid").innerHTML = ""; openSeries({ kind: "series", id: s.id, title: s.title, logo: s.logo });
   }
+  /* prateleiras da tela inicial do Roku: Eventos de hoje, TV ao vivo, Streamings e estúdios */
+  var BRANDS = [["Netflix", /netflix/i, "#e8434f"], ["Disney+", /disney/i, "#1673e6"], ["Prime Video", /prime|amazon/i, "#0aa5c2"], ["Max", /\bhbo\b|\bmax\b/i, "#5b35d5"], ["Globoplay", /globoplay/i, "#f0522d"], ["Apple TV+", /apple/i, "#3a3f55"], ["Paramount+", /paramount/i, "#1b5cff"]];
+  var TVS = [["SporTV", /sportv/i], ["ESPN", /espn/i], ["Premiere", /premiere(?![a-z])/i], ["TNT", /\btnt\b/i], ["CazéTV", /caz[eé] ?tv/i], ["Globo", /globo(?!play)/i], ["Band", /\bband\b/i], ["Record", /record/i], ["Combate", /combate/i]];
+  function channelName(t) { for (var i = 0; i < TVS.length; i++) if (TVS[i][1].test(t)) return TVS[i][0]; return ""; }
+  function shelf(id, title) {
+    var w = $(id); if (!w) { w = h("div", "shelf"); w.id = id; $("shelves").insertBefore(w, $("cards").previousElementSibling); }
+    w.innerHTML = ""; w.appendChild(h("h3", "", title)); var r = h("div", "row"); w.appendChild(r); return r;
+  }
+  function tile(cls, title, color, on) { var b = h("button", "tile f " + cls); b.type = "button"; if (color) b.style.background = color; b.appendChild(h("strong", "", title)); b.onclick = on; return b; }
+  function liveShelf(title, id, re, limit, make) {
+    return getCats("live").then(function (cats) {
+      var pick = cats.filter(function (c) { return re.test(c.name); }).slice(0, limit);
+      return Promise.all(pick.map(function (c) { return getItems("live", c.id).then(function (l) { return { cat: c, list: l }; }, function () { return { cat: c, list: [] }; }); }));
+    }).then(function (groups) { var els = []; groups.forEach(function (g) { g.list.forEach(function (it) { var e = make(it, g); if (e && els.length < 14) els.push(e); }); }); if (els.length) { var r = shelf(id, title); els.forEach(function (e) { r.appendChild(e); }); } });
+  }
+  function paintShelves() {
+    if (!S.cfg) return; var key = S.cfg.baseUrl + S.cfg.username; if (paintShelves.key === key && Date.now() - paintShelves.at < 1800000) return;
+    paintShelves.key = key; paintShelves.at = Date.now();
+    ["sh-ev", "sh-tv", "sh-br"].forEach(function (id) { if ($(id)) $(id).parentNode.removeChild($(id)); });
+    var none = function () {};
+    liveShelf("Eventos de hoje · jogos e lutas", "sh-ev", /jogos|eventos|ppv|futebol|ufc|lutas/i, 4, function (it, g) {
+      var m = it.title.match(/([A-Za-zÀ-ÿ0-9.' ]+?)\s+(?:x|vs\.?)\s+([A-Za-zÀ-ÿ0-9.' ]+)/i); if (!m) return null;
+      var time = it.title.match(/\b([01]?\d|2[0-3])[:h]([0-5]\d)/), now = new Date(), diff = time ? now.getHours() * 60 + now.getMinutes() - (+time[1] * 60 + +time[2]) : null;
+      if (diff !== null && diff > 150) return null;
+      var b = tile("ev", m[1].replace(/^\s*\d+[h:]\d*\s*/, "").trim() + " x " + m[2].replace(/\s*\d{1,2}[h:]\d*.*$/, "").trim(), "", function () { playLive(it); });
+      var ch = channelName(it.title) || channelName(g.cat.name), chips = h("span", "chips");
+      if (diff !== null) chips.appendChild(h("i", diff >= 0 ? "live" : "", diff >= 0 ? "AO VIVO" : time[1] + ":" + time[2]));
+      if (ch) chips.appendChild(h("i", "ch", ch));
+      b.appendChild(chips); b.appendChild(h("small", "", g.cat.name)); return b;
+    }).catch(none).then(function () {
+      return liveShelf("TV ao vivo", "sh-tv", /abertos|globo/i, 2, function (it) { var b = tile("tv", it.title, "", function () { playLive(it); }), a = h("span", "art", initials(it.title)); logo(a, it.logo, none); b.appendChild(a); return b; });
+    }).catch(none).then(function () { return Promise.all([getCats("series"), getCats("movie")]); }).then(function (r) {
+      var els = [];
+      BRANDS.forEach(function (br) {
+        ["series", "movie"].some(function (kind, i) { var c = r[i].filter(function (x) { return br[1].test(x.name); })[0]; if (!c) return false; var b = tile("br", br[0], br[2], function () { openKind(kind, c.id); }); b.appendChild(h("span", "chips", kind === "series" ? "SÉRIES" : "FILMES")); els.push(b); return true; });
+      });
+      if (els.length) { var row = shelf("sh-br", "Streamings e estúdios"); els.forEach(function (e) { row.appendChild(e); }); }
+    }).catch(none);
+  }
   function buildHome() {
     var d = $("dots"); d.innerHTML = ""; SLIDES.forEach(function () { d.appendChild(document.createElement("i")); });
     var c = $("cards"); c.innerHTML = "";
@@ -258,7 +314,7 @@
 
   /* filmes / séries / ao vivo */
   function catButton(c, on, fn) { var b = h("button", "cat f" + (on ? " on" : ""), c.name); b.type = "button"; b.onclick = function () { fn(c, b); }; return b; }
-  function openKind(kind) {
+  function openKind(kind, want) {
     if (!S.cfg) { notice("Conexão com o provedor indisponível."); return; }
     S.kind = kind; S.series = null; S.seasons = null; S.catId = null; var req = ++S.req; S.previewItem = null; $("pv-art").innerHTML = ""; $("pv-name").textContent = ""; $("pv-play").onclick = null;
     var live = kind === "live"; show(live ? "live" : "cat");
@@ -270,7 +326,9 @@
       S.cats = cats; empty.textContent = cats.length ? "" : "Nenhuma categoria encontrada.";
       (live ? $("live-count") : $("cat-count")).textContent = cats.length + (cats.length === 1 ? " categoria" : " categorias");
       cats.forEach(function (c, i) { box.appendChild(catButton(c, i === 0, function (cc, b) { Array.prototype.forEach.call(box.children, function (x) { x.classList.remove("on"); }); b.classList.add("on"); loadCat(cc.id, cc.name); })); });
-      if (cats.length) { loadCat(cats[0].id, cats[0].name); focusSoon(box.firstChild); }
+      var at = 0; cats.forEach(function (c, i) { if (c.id === want) at = i; });
+      if (at) { box.firstChild.classList.remove("on"); box.children[at].classList.add("on"); }
+      if (cats.length) { loadCat(cats[at].id, cats[at].name); focusSoon(box.children[at]); }
     }).catch(function (e) { if (req === S.req) empty.textContent = e.message; });
   }
   function loadCat(cid, name) {
@@ -310,7 +368,7 @@
   function cand(section, id, ext) { return { url: streamUrl(section, id, ext), kind: kindOf(ext) }; }
   function playLive(it) { play(it.title, [cand("live", it.id, "m3u8"), cand("live", it.id, "ts")], true, it, zapFor(it)); }
   function zapFor(it) {
-    var cur = S.zap && S.screen === "player" ? S.zap.list : S.kind === "fav" ? favs().filter(function (x) { return x.kind === "live"; }) : S.rows.slice();
+    var cur = S.zap && S.screen === "player" ? S.zap.list : S.kind === "fav" ? favs().filter(function (x) { return x.kind === "live"; }) : (S.rows || []).slice();
     var at = -1; cur.forEach(function (x, i) { if (x.id === it.id) at = i; });
     return at < 0 ? null : { list: cur, at: at, open: function (i) { playLive(cur[i]); } };
   }
