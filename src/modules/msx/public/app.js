@@ -213,7 +213,7 @@
     var box = $("menu"); box.innerHTML = "";
     MENU.forEach(function (n) {
       var b = h("button", "mi f" + (n[0] === "home" ? " on" : "")); b.type = "button"; b.innerHTML = svg(n[0]) + "<span>" + n[1] + "</span>";
-      b.onclick = function () { if (n[0] === "home") $("h-btn").focus(); else if (n[0] === "search") openSearch(); else if (n[0] === "fav") openFavs(); else if (n[0] === "gear") setPane("settings"); else openKind(n[0]); };
+      b.onclick = function () { if (n[0] === "home") focusSoon(homeFirst()); else if (n[0] === "search") openSearch(); else if (n[0] === "fav") openFavs(); else if (n[0] === "gear") setPane("settings"); else openKind(n[0]); };
       box.appendChild(b);
     });
     $("side-foot").textContent = "Delta TV v1.7.0 • Não vendemos conteúdo";
@@ -223,29 +223,12 @@
     if (wasMain && S.pane === "home" && p !== "home") from = S.homeFocus = document.activeElement;
     S.req++; S.pane = p; if (p === "settings") listInfo(); if (!wasMain) show("main"); $("confirm").classList.add("hidden");
     $("home").classList.toggle("hidden", p !== "home"); $("settings").classList.toggle("hidden", p !== "settings");
-    if (p === "home") { paintCont(); showSlide(slide); paintShelves(); }
-    focusSoon(p === "home" ? (from && $("home").contains(from) ? from : $("h-btn")) : $("exit-msx"));
+    if (p === "home") { paintCont(); paintShelves(); }
+    focusSoon(p === "home" ? (from && $("home").contains(from) ? from : homeFirst()) : $("exit-msx"));
   }
 
   /* início: banner rotativo (botão Assistir/Continuar) + prateleiras "Continuar assistindo" e "Explorar" (igual ao Roku) */
-  var SLIDES = [
-    ["hero0.jpg", "DELTA TV", "Bem-vindo ao Delta TV", "Seu entretenimento em um só lugar.", "cont"], ["hero1.jpg", "AO VIVO", "TV ao vivo", "Seus canais favoritos, a qualquer hora.", "live"],
-    ["hero2.jpg", "FILMES", "Cinema na sua sala", "Explore o catálogo completo.", "movie"], ["hero3.jpg", "SÉRIES", "Maratone suas séries", "Continue de onde parou.", "series"]
-  ];
-  var CARDS = [["live", "TV ao vivo", "Assista aos canais", "#b9a6ff", 36], ["movie", "Filmes", "Explore o catálogo", "#7fb3ff", 445], ["series", "Séries", "Maratone temporadas", "#f08cff", 854]];
-  var slide = 0;
-  function showSlide(i) {
-    slide = i % SLIDES.length; var s = SLIDES[slide];
-    $("hero").style.backgroundImage = "url(/img/" + s[0] + ")"; $("h-kicker").textContent = s[1]; $("h-title").textContent = s[2]; $("h-sub").textContent = s[3];
-    $("h-btn-t").textContent = s[4] === "cont" && contList().length ? "Continuar" : "Assistir";
-    Array.prototype.forEach.call($("dots").children, function (d, n) { d.className = n === slide ? "on" : ""; });
-  }
-  function heroGo() {
-    var a = SLIDES[slide][4];
-    if (a === "cont") { var c = contList(); if (c.length) { openFromHome(c[0]); return; } a = "live"; }
-    openKind(a);
-  }
-  /* séries em andamento (mais recentes primeiro), vindas do progresso salvo neste aparelho */
+  function homeFirst() { return document.querySelector("#shelves button") && visible(document.querySelector("#shelves button")) ? document.querySelector("#shelves button") : document.querySelector("#menu button"); }
   function contList() {
     var l = progAll().last || {}, out = [];
     Object.keys(l).forEach(function (id) { var r = l[id]; if (r && r.title) out.push(r.movie ? { kind: "movie", id: r.movie, ext: r.ext, title: r.title, logo: r.logo, ep: r.ep, t: r.t || 0 } : { kind: "series", id: id, title: r.title, logo: r.logo, ep: r.ep, season: r.season, num: r.num, t: r.t || 0 }); });
@@ -274,7 +257,7 @@
   var TVS = [["SporTV", /sportv/i], ["ESPN", /espn/i], ["Premiere", /premiere(?![a-z])/i], ["TNT", /\btnt\b/i], ["CazéTV", /caz[eé] ?tv/i], ["Globo", /globo(?!play)/i], ["Band", /\bband\b/i], ["Record", /record/i], ["Combate", /combate/i]];
   function channelName(t) { for (var i = 0; i < TVS.length; i++) if (TVS[i][1].test(t)) return TVS[i][0]; return ""; }
   function shelf(id, title) {
-    var w = $(id); if (!w) { w = h("div", "shelf"); w.id = id; $("shelves").appendChild(w); }
+    var w = $(id); if (!w) { w = h("div", "shelf"); w.id = id; $("shelves").insertBefore(w, $("sh-load")); }
     w.innerHTML = ""; w.appendChild(h("h3", "", title)); var r = h("div", "row"); w.appendChild(r); return r;
   }
   function tile(cls, title, color, on) { var b = h("button", "tile f " + cls); b.type = "button"; if (color) b.style.background = color; b.appendChild(h("strong", "", title)); b.onclick = on; return b; }
@@ -318,7 +301,7 @@
             list.slice(0, 14).forEach(function (it) { row.appendChild(poster(it)); });
           }).catch(function () {});
         });
-        all[i].slice(2, 14).forEach(function (c) { genres.push(tile("br", c.name, "#2a2f66", function () { openKind(k[0], c.id); })); });
+        all[i].slice(2, 14).forEach(function (c) { genres.push(tile("genre", c.name, "", function () { openKind(k[0], c.id); })); });
       });
       return chain.then(function () { if (!genres.length) return; var row = shelf("sh-gen", "Explore por categoria"); genres.forEach(function (g) { row.appendChild(g); }); });
     });
@@ -347,6 +330,7 @@
     var retry = function () { paintShelves.key = null; };
     Array.prototype.slice.call(document.querySelectorAll(".shelf")).forEach(function (e) { e.parentNode.removeChild(e); });
     var none = function () {};
+    loading(true);
     liveShelf("Eventos de hoje · jogos e lutas", "sh-ev", /jogos|eventos|ppv|futebol|ufc|lutas/i, 4, function (it, g) {
       var m = it.title.match(/([A-Za-zÀ-ÿ0-9.' ]+?)\s+(?:x|vs\.?)\s+([A-Za-zÀ-ÿ0-9.' ]+)/i); if (!m) return null;
       var time = it.title.match(/\b([01]?\d|2[0-3])[:h]([0-5]\d)/), now = new Date(), diff = time ? now.getHours() * 60 + now.getMinutes() - (+time[1] * 60 + +time[2]) : null;
@@ -364,12 +348,9 @@
         ["series", "movie"].some(function (kind, i) { var c = r[i].filter(function (x) { return br[1].test(x.name); })[0]; if (!c) return false; var b = tile("br", br[0], br[2], function () { openKind(kind, c.id); }); b.appendChild(h("span", "chips", kind === "series" ? "SÉRIES" : "FILMES")); els.push(b); return true; });
       });
       if (els.length) { var row = shelf("sh-br", "Streamings e estúdios"); els.forEach(function (e) { row.appendChild(e); }); }
-    }).catch(none).then(catShelves).catch(none).then(epgChannels).catch(none);
+    }).catch(none).then(catShelves).catch(none).then(function () { loading(false); }).then(epgChannels).catch(none);
   }
   function buildHome() {
-    var d = $("dots"); d.innerHTML = ""; SLIDES.forEach(function () { d.appendChild(document.createElement("i")); });
-    $("h-btn").onclick = heroGo;
-    showSlide(0); if (!buildHome.t) buildHome.t = setInterval(function () { if (S.screen === "main" && S.pane === "home") showSlide(slide + 1); }, 7000);
   }
 
   /* filmes / séries / ao vivo */
@@ -713,13 +694,19 @@
   }
 
   /* login / sessão */
-  function toLogin(msg) { stopPlayer(); S.cfg = null; show("login"); $("login-error").textContent = msg || ""; focusSoon($("partner-code")); }
+  /* animação "carregando": abertura do app e montagem das prateleiras */
+  function boot(on) { clearTimeout(boot.t); $("boot").classList.toggle("hidden", !on); if (on) boot.t = setTimeout(function () { boot(false); }, 30000); }
+  function loading(on) {
+    var e = $("sh-load"); if (e) e.parentNode.removeChild(e);
+    if (on) { e = h("div", "shload"); e.id = "sh-load"; e.appendChild(h("i", "ring")); e.appendChild(h("span", "", "Carregando conteúdo...")); $("shelves").appendChild(e); }
+  }
+  function toLogin(msg) { boot(false); stopPlayer(); S.cfg = null; show("login"); $("login-error").textContent = msg || ""; focusSoon($("partner-code")); }
   function connect() {
     return authed("/xtream").then(function (c) { S.cfg = c; S.mem = {}; }).then(function () { return authed("/me").then(function (me) { $("acc").textContent = me.playlistName || "Conta conectada"; }).catch(function () {}); });
   }
-  function openMain() { buildTiles(); buildHome(); return connect().then(function () { setPane("home"); }); }
+  function openMain() { boot(true); buildTiles(); buildHome(); return connect().then(function () { boot(false); setPane("home"); }, function (e) { boot(false); throw e; }); }
   /* só apaga a sessão se o servidor disser que o token não vale mais; falha do provedor/rede mantém salva */
-  function startError(e) {
+  function startError(e) { boot(false);
     if (e.refresh && e.status === 401) save(null);
     toLogin(e.message);
     var saved = !!(S.auth && S.auth.refreshToken); $("retry").classList.toggle("hidden", !saved);
@@ -855,6 +842,6 @@
   /* no toque, segurar o dedo favorita */
   document.addEventListener("contextmenu", function (e) { var el = e.target; while (el && !el.item) el = el.parentElement; if (el) { e.preventDefault(); toggleFav(el.item); } });
   $("retry").onclick = resume;
-  if (S.auth && S.auth.refreshToken) { toLogin(); resume(); }
+  if (S.auth && S.auth.refreshToken) { toLogin(); boot(true); resume(); }
   else toLogin();
 })();
