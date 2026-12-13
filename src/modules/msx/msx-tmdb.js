@@ -131,13 +131,21 @@ function ageRating(d, tv) {
 
 /** Títulos que o TMDB recomenda a partir deste (a tela casa com o que existe na lista do usuário). */
 function recs(d, tv) {
-  const list = Array.isArray(d.recommendations?.results) ? d.recommendations.results : [];
-  return list.slice(0, 20).map((r) => ({
-    title: str(tv ? r.name : r.title, 120),
-    original: str(tv ? r.original_name : r.original_title, 120),
-    year: yearOf(`(${String((tv ? r.first_air_date : r.release_date) || "").slice(0, 4)})`),
-    poster: img("w185", r.poster_path),
-  })).filter((r) => r.title);
+  const pick = (v) => (Array.isArray(v?.results) ? v.results : []);
+  const seen = new Set(), out = [];
+  for (const r of [...pick(d.recommendations), ...pick(d.similar)]) {   // recomendados primeiro, depois similares
+    const title = str(tv ? r.name : r.title, 120);
+    if (!title || seen.has(r.id ?? title)) continue;
+    seen.add(r.id ?? title);
+    out.push({
+      title,
+      original: str(tv ? r.original_name : r.original_title, 120),
+      year: yearOf(`(${String((tv ? r.first_air_date : r.release_date) || "").slice(0, 4)})`),
+      poster: img("w185", r.poster_path),
+    });
+    if (out.length >= 40) break;
+  }
+  return out;
 }
 
 function shape(d, tv, tmdbId) {
@@ -210,7 +218,7 @@ export async function tmdbDetails({ kind, title, year }, opts = {}) {
       if (s > best) { best = s; match = entry; }
     }
     if (!match || best < MIN_SCORE) return remember(key, null, MISS_TTL_MS);
-    const full = await tmdbGet(`${tv ? "tv" : "movie"}/${Number(match.id)}`, { language: "pt-BR", append_to_response: tv ? "credits,content_ratings,recommendations" : "credits,release_dates,recommendations" }, opts);
+    const full = await tmdbGet(`${tv ? "tv" : "movie"}/${Number(match.id)}`, { language: "pt-BR", append_to_response: tv ? "credits,content_ratings,recommendations,similar" : "credits,release_dates,recommendations,similar" }, opts);
     const out = shape({ ...match, ...(full || {}) }, tv, match.id);
     return remember(key, out, HIT_TTL_MS);
   });

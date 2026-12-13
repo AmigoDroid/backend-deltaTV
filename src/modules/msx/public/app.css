@@ -289,10 +289,14 @@ button,input{font:inherit;color:inherit}
 #ov.info .tmdb{display:none;position:absolute;left:64px;top:452px;width:240px;margin:0;font-size:11px;color:#8d90b3}
 #ov.info .recs{position:absolute;left:64px;right:40px;top:526px;z-index:1}
 #ov.info .recs h3{margin:0 0 6px;font-size:16px;color:#e4e6f2}#ov.info .recs .rn{margin-left:12px;font-size:14px;font-weight:600;color:#b9a6ff}
-#ov.info .rrow{display:flex;overflow-x:auto;padding:6px 6px 8px;margin-left:-6px}#ov.info .rrow::-webkit-scrollbar{display:none}
-#ov.info .rrow .poster{flex:none;width:96px;height:138px;margin-right:14px}
-#ov.info .rrow .poster .art{width:96px;height:138px;border-radius:10px}
-#ov.info .rrow .poster strong{display:none}
+#ov.info .rrow{display:flex;align-items:flex-end;overflow-x:auto;padding:6px 6px 8px;margin-left:-6px}#ov.info .rrow::-webkit-scrollbar{display:none}
+#ov.info .rc{position:relative;flex:none;display:flex;align-items:flex-end;margin-right:14px}
+/* número grande estilo Netflix: só contorno, fica ao lado da capa e só "encosta" na borda dela */
+#ov.info .no{display:block;font-style:normal;font-weight:900;font-size:112px;line-height:110px;letter-spacing:-8px;margin-right:-4px;padding-right:12px;color:#8a6cff;-webkit-user-select:none;user-select:none}
+@supports (-webkit-text-stroke:1px red){#ov.info .no{color:rgba(9,11,20,.7);-webkit-text-stroke:3px #a99cff}}
+#ov.info .rc .poster{position:relative;z-index:1;flex:none;width:96px;height:138px;margin:0}
+#ov.info .rc .poster .art{width:96px;height:138px;border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.6)}
+#ov.info .rc .poster strong{display:none}
 .acts .btn{margin-right:14px}
 #ov.search h1{margin:24px 40px 12px}#ov.search input{width:640px;margin-left:40px;padding:12px 14px;font-size:20px;background:#141830;border:2px solid #252c43;border-radius:12px}
 #ov.search>.btn{margin-left:12px}.results{padding:8px 40px 30px}

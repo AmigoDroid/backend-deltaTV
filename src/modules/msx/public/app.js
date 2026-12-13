@@ -383,7 +383,7 @@
     }).catch(function (e) { empty.textContent = e.message; });
   }
   function logo(box, src, ph) {
-    var u = http(src); if (!u) { ph(); return; }
+    var u = imgSrc(src); if (!u) { ph(); return; }
     var img = document.createElement("img"); img.alt = ""; img.setAttribute("referrerpolicy", "no-referrer"); img.onerror = function () { if (img.parentNode) img.parentNode.removeChild(img); ph(); }; img.src = u; box.appendChild(img);
   }
   function more() {
@@ -466,17 +466,15 @@
       dir.innerHTML = cast.innerHTML = ""; if (dn) { dir.appendChild(h("b", "", (t.director ? t.directorLabel : "Direção") + ": ")); dir.appendChild(document.createTextNode(dn)); }
       if (cs) { cast.appendChild(h("b", "", "Elenco: ")); cast.appendChild(document.createTextNode(cs)); }
     }
-    /* recomendações: títulos que o TMDB indica, casados com o que existe na lista do usuário; completa com a mesma categoria */
-    function renderRecs(fromTmdb) {
-      if (!alive()) return; var list = matchRecs(it, (tm && tm.recs) || [], poolOf(it.kind)).slice(0, 10), real = list.length;
-      if (list.length < 6 && S.kind === it.kind && S.rows && S.rows.length) {
-        var at = -1; S.rows.forEach(function (x, i) { if (x.id === it.id) at = i; });
-        var seen = {}; list.forEach(function (x) { seen[x.id] = 1; });
-        for (var n = 1; n < S.rows.length && list.length < 10; n++) { var x = S.rows[(Math.max(at, 0) + n) % S.rows.length]; if (x && x.id !== it.id && !seen[x.id]) { seen[x.id] = 1; list.push(x); } }
-      }
-      recRow.innerHTML = ""; rec.style.display = list.length ? "block" : "none"; recHd.firstChild.nodeValue = real ? "Recomendados para você" : "Mais desta categoria";
-      list.forEach(function (x) { var b = poster(x); b.title = x.title; b.addEventListener("focus", function () { recName.textContent = cleanTitle(x.title); }); recRow.appendChild(b); });
-      if (fromTmdb && real < 3 && !renderRecs.loaded) { renderRecs.loaded = true; allOf(it.kind).then(function () { renderRecs(false); }, function () {}); }
+    /* recomendações: só do TMDB (recomendados + similares), na ordem dele, e só os que existem na lista do usuário (para dar para assistir) */
+    function renderRecs() {
+      if (!alive()) return; var list = matchRecs(it, (tm && tm.recs) || [], poolOf(it.kind)).slice(0, 10);
+      recRow.innerHTML = ""; rec.style.display = list.length ? "block" : "none";
+      list.forEach(function (x, n) {
+        var wrap = h("span", "rc"), b = poster(x);
+        wrap.appendChild(h("i", "no", String(n + 1))); b.title = x.title; b.addEventListener("focus", function () { recName.textContent = cleanTitle(x.title); });
+        wrap.appendChild(b); recRow.appendChild(wrap);
+      });
     }
     var hasBanner = false;
     function banner(url, soft) {
@@ -494,9 +492,8 @@
       tm = d; paint(); credit.style.display = "block";
       if (d.backdrop) banner(d.backdrop); else if (prov && prov.backdrop) banner(prov.backdrop); else if (d.poster) banner(d.poster, true);
       if (d.poster) lateImg(cover, d.poster, true);
-      renderRecs(true);
+      renderRecs(); if (d.recs && d.recs.length) allOf(it.kind).then(renderRecs, function () {}); /* lista completa (a mesma da busca) para achar mais títulos */
     });
-    renderRecs(false);
   }
   /* todos os itens já carregados na memória de um tipo (categorias abertas e lista completa) */
   function poolOf(kind) {
@@ -507,7 +504,11 @@
   function key(t) { return plain(cleanTitle(t)).replace(/[^a-z0-9]/g, ""); }
   function matchRecs(it, recs, list) {
     var idx = {}, out = [], seen = {}; list.forEach(function (x) { if (x.id === it.id) return; var k = key(x.title); if (k && !idx[k]) idx[k] = x; });
-    recs.forEach(function (r) { [r.title, r.original].forEach(function (n) { var k = key(n || ""), x = k && idx[k]; if (x && !seen[x.id]) { seen[x.id] = 1; out.push(x); } }); });
+    recs.forEach(function (r) {
+      [r.title, r.original].some(function (n) {
+        var k = key(n || ""), x = k && idx[k]; if (!x) return false; if (!seen[x.id]) { seen[x.id] = 1; out.push({ kind: x.kind, id: x.id, title: x.title, ext: x.ext, logo: r.poster || x.logo }); } return true;
+      });
+    });
     return out;
   }
   function openSearch() {

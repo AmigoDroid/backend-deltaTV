@@ -36,7 +36,7 @@ test("tmdbDetails: escolhe o melhor, monta capa/banner/elenco e usa cache", asyn
   const f = fakeFetcher([
     [/search\/movie/, 200, { results: [{ id: 1, title: "Duna: Parte Dois", original_title: "Dune: Part Two", release_date: "2024-02-27" }, { id: 2, title: "Duna", original_title: "Dune", release_date: "2021-09-15" }] }],
     [/movie\/2$/, 200, { id: 2, title: "Duna", overview: "Paul Atreides...", poster_path: "/p.jpg", backdrop_path: "/b.jpg", release_date: "2021-09-15", runtime: 155, vote_count: 9000, vote_average: 7.8123,
-      recommendations: { results: [{ title: "Duna: Parte Dois", original_title: "Dune: Part Two", release_date: "2024-02-27", poster_path: "/r1.jpg" }, { title: "", original_title: "x" }] },
+      recommendations: { results: [{ id: 7, title: "Duna: Parte Dois", original_title: "Dune: Part Two", release_date: "2024-02-27", poster_path: "/r1.jpg" }, { title: "", original_title: "x" }] }, similar: { results: [{ id: 7, title: "Duna: Parte Dois" }, { id: 8, title: "Blade Runner 2049", release_date: "2017-10-04" }] },
       genres: [{ name: "Ficção científica" }, { name: "Aventura" }], credits: { cast: [{ name: "Timothée Chalamet" }, { name: "Zendaya" }], crew: [{ job: "Director", name: "Denis Villeneuve" }, { job: "Writer", name: "X" }] },
       release_dates: { results: [{ iso_3166_1: "US", release_dates: [{ certification: "PG-13" }] }, { iso_3166_1: "BR", release_dates: [{ certification: "" }, { certification: "14" }] }] } }],
   ], calls);
@@ -45,7 +45,7 @@ test("tmdbDetails: escolhe o melhor, monta capa/banner/elenco e usa cache", asyn
   assert.equal(d.poster, "https://image.tmdb.org/t/p/w500/p.jpg"); assert.equal(d.backdrop, "https://image.tmdb.org/t/p/w780/b.jpg");
   assert.equal(d.director, "Denis Villeneuve"); assert.equal(d.cast, "Timothée Chalamet, Zendaya"); assert.equal(d.age, "14");
   assert.deepEqual(d.genres, ["Ficção científica", "Aventura"]);
-  assert.equal(d.recs.length, 1); assert.equal(d.recs[0].original, "Dune: Part Two"); assert.equal(d.recs[0].year, "2024"); assert.equal(d.recs[0].poster, "https://image.tmdb.org/t/p/w185/r1.jpg");
+  assert.equal(d.recs.length, 2); assert.equal(d.recs[1].title, "Blade Runner 2049"); assert.equal(d.recs[0].original, "Dune: Part Two"); assert.equal(d.recs[0].year, "2024"); assert.equal(d.recs[0].poster, "https://image.tmdb.org/t/p/w185/r1.jpg");
   assert.equal(calls.length, 2);
   await tmdbDetails({ kind: "movie", title: "Duna 2021" }, { fetcher: f, cred });
   assert.equal(calls.length, 2, "segunda consulta vem do cache");
