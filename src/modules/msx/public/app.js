@@ -346,7 +346,7 @@
     }).catch(none).then(function () { return Promise.all([getCats("series"), getCats("movie")]); }).then(function (r) {
       var els = [];
       BRANDS.forEach(function (br) {
-        ["series", "movie"].some(function (kind, i) { var c = r[i].filter(function (x) { return br[1].test(x.name); })[0]; if (!c) return false; var b = tile("br", br[0], br[2], function () { openKind(kind, c.id); }); b.appendChild(h("span", "chips", kind === "series" ? "SÉRIES" : "FILMES")); b.setAttribute("aria-label", br[0]); b.style.backgroundImage = "url(/img/plat-" + br[3] + ".jpg)"; els.push(b); return true; });
+        ["series", "movie"].some(function (kind, i) { var c = r[i].filter(function (x) { return br[1].test(x.name); })[0]; if (!c) return false; var b = tile("br", br[0], br[2], function () { openKind(kind, c.id); }); b.appendChild(h("span", "chips", kind === "series" ? "SÉRIES" : "FILMES")); b.setAttribute("aria-label", br[0]); b.style.backgroundImage = "url(/img/plat-" + br[3] + ".jpg)"; b.style.backgroundSize = "cover"; b.style.backgroundPosition = "center"; b.style.backgroundRepeat = "no-repeat"; els.push(b); return true; });
       });
       if (els.length) { var row = shelf("sh-br", "Streamings e estúdios"); els.forEach(function (e) { row.appendChild(e); }); }
     }).catch(none).then(catShelves).catch(none).then(function () { loading(false); }).then(epgChannels).catch(none);
