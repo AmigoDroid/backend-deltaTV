@@ -13,3 +13,4 @@ Start parameter (MSX → Configurações → Start Parameter → Setup): host `x
 - Fotos, nomes e sinopses dos episódios que o provedor não trouxe também vêm do TMDB.
 - Testes do servidor: `node --test modules/msx/msx-tmdb.test.js`.
 - As imagens do TMDB (capa, banner, fotos de episódio) são entregues pelo próprio servidor do app (`/api/v1/msx/tmdb/img/<tamanho>/<arquivo>`), então a TV não precisa acessar `image.tmdb.org` por HTTPS.
+- Fileira "Recomendados para você" na tela de informações: títulos recomendados pelo TMDB que existem na lista do usuário (até 10); se houver poucos, completa com itens da mesma categoria. Se casar menos de 3, carrega a lista completa do tipo em segundo plano (a mesma usada na busca).

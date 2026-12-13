@@ -272,7 +272,7 @@ button,input{font:inherit;color:inherit}
 #ov.info .ibd:after{content:"";position:absolute;left:0;top:0;right:0;bottom:0;background:linear-gradient(90deg,rgba(9,11,20,.96) 0,rgba(9,11,20,.88) 32%,rgba(9,11,20,.55) 62%,rgba(9,11,20,.08) 100%),linear-gradient(0deg,#090b14 0,rgba(9,11,20,.85) 22%,rgba(9,11,20,0) 55%)}
 #ov.info .cover{position:absolute;left:64px;top:84px;width:240px;height:360px;border-radius:14px;overflow:hidden;background:#141830;display:flex;align-items:center;justify-content:center;font-size:54px;font-weight:800;color:#8d90b3;box-shadow:0 14px 40px rgba(0,0,0,.65),0 0 0 1px rgba(255,255,255,.08)}
 #ov.info .cover img{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover}
-#ov.info .body{position:absolute;left:340px;top:84px;width:860px;height:372px;overflow:hidden}
+#ov.info .body{position:absolute;left:340px;top:84px;width:860px;height:360px;overflow:hidden}
 #ov.info .body p{margin:0}
 #ov.info .kind{font-size:14px;font-weight:800;letter-spacing:2px;color:#b9a6ff}
 #ov.info h1{margin:4px 0 10px;font-size:42px;line-height:50px;max-height:100px;overflow:hidden;text-shadow:0 2px 12px rgba(0,0,0,.6)}
@@ -284,9 +284,15 @@ button,input{font:inherit;color:inherit}
 #ov.info .plot{margin-bottom:14px;font-size:18px;line-height:27px;max-height:135px;overflow:hidden;color:#e4e6f2;display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical}
 #ov.info .cred{margin-top:4px;font-size:15px;line-height:22px;max-height:44px;overflow:hidden;color:#c3c7d8}#ov.info .cred:empty{display:none}
 #ov.info .cred b{color:#8d90b3;font-weight:700}
-#ov.info .acts{position:absolute;left:340px;top:478px}
+#ov.info .acts{position:absolute;left:340px;top:452px}
 #ov.info .acts .btn{padding:14px 26px;font-size:19px}
-#ov.info .tmdb{display:none;position:absolute;left:340px;top:548px;margin:0;font-size:12px;color:#8d90b3}
+#ov.info .tmdb{display:none;position:absolute;left:64px;top:452px;width:240px;margin:0;font-size:11px;color:#8d90b3}
+#ov.info .recs{position:absolute;left:64px;right:40px;top:526px;z-index:1}
+#ov.info .recs h3{margin:0 0 6px;font-size:16px;color:#e4e6f2}#ov.info .recs .rn{margin-left:12px;font-size:14px;font-weight:600;color:#b9a6ff}
+#ov.info .rrow{display:flex;overflow-x:auto;padding:6px 6px 8px;margin-left:-6px}#ov.info .rrow::-webkit-scrollbar{display:none}
+#ov.info .rrow .poster{flex:none;width:96px;height:138px;margin-right:14px}
+#ov.info .rrow .poster .art{width:96px;height:138px;border-radius:10px}
+#ov.info .rrow .poster strong{display:none}
 .acts .btn{margin-right:14px}
 #ov.search h1{margin:24px 40px 12px}#ov.search input{width:640px;margin-left:40px;padding:12px 14px;font-size:20px;background:#141830;border:2px solid #252c43;border-radius:12px}
 #ov.search>.btn{margin-left:12px}.results{padding:8px 40px 30px}
@@ -329,3 +335,4 @@ button,input{font:inherit;color:inherit}
 .compact #ov.info .plot{font-size:16px;line-height:24px;max-height:none;-webkit-line-clamp:8}
 .compact #ov.info .acts{position:relative;left:auto;top:auto;z-index:1;padding:16px 20px 0}.compact #ov.info .acts .btn{margin-bottom:10px}
 .compact #ov.info .tmdb{position:relative;left:auto;top:auto;z-index:1;padding:4px 20px 24px}
+.compact #ov.info .recs{position:relative;left:auto;top:auto;right:auto;padding:0 20px 24px}

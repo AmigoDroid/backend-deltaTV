@@ -437,7 +437,7 @@
     var series = it.kind === "series", o = openOv("info"), name = cleanTitle(it.title), prov = null, tm = null, tmCtl = { done: false };
     o.style.backgroundImage = "";
     var bd = h("div", "ibd"), cover = h("span", "cover", initials(it.title)), box = h("div", "body"), kind = h("p", "kind", series ? "SÉRIE" : "FILME"), title = h("h1", "", name),
-      meta = h("p", "meta"), tag = h("p", "tag"), plot = h("p", "plot"), dir = h("p", "cred"), cast = h("p", "cred"), acts = h("div", "acts"), credit = h("p", "tmdb", "Informações e imagens: TMDB");
+      meta = h("p", "meta"), tag = h("p", "tag"), plot = h("p", "plot"), dir = h("p", "cred"), cast = h("p", "cred"), acts = h("div", "acts"), credit = h("p", "tmdb", "Informações e imagens: TMDB"), rec = h("div", "recs"), recHd = h("h3", "", "Recomendados para você"), recName = h("span", "rn"), recRow = h("div", "rrow");
     function alive() { return bd.parentNode === $("ov") && !$("ov").classList.contains("hidden"); }
     var prog = progAll(), last = series ? (prog.last || {})[it.id] : null, mv = !series ? (prog.ep || {})["m" + it.id] : null, resume = series ? !!last : !!(mv && mv.pct > 1 && mv.pct < 100);
     var fav = button("", isFav(it) ? "★ Favorito" : "☆ Favoritar", function () { toggleFav(it); fav.textContent = isFav(it) ? "★ Favorito" : "☆ Favoritar"; });
@@ -449,7 +449,8 @@
     logo(cover, it.logo, function () {});
     acts.appendChild(go); acts.appendChild(fav); acts.appendChild(button("", "← Voltar", closeOv));
     [kind, title, meta, tag, plot, dir, cast].forEach(function (e) { box.appendChild(e); });
-    o.appendChild(bd); o.appendChild(cover); o.appendChild(box); o.appendChild(acts); o.appendChild(credit); focusSoon(go);
+    recHd.appendChild(recName); rec.appendChild(recHd); rec.appendChild(recRow); rec.style.display = "none";
+    o.appendChild(bd); o.appendChild(cover); o.appendChild(box); o.appendChild(acts); o.appendChild(credit); o.appendChild(rec); focusSoon(go);
 
     /* o TMDB, quando responde, tem prioridade; o painel do provedor só completa o que faltar (igual ao Roku) */
     function paint() {
@@ -464,6 +465,18 @@
       var dn = t.director || p.director, cs = t.cast || p.cast;
       dir.innerHTML = cast.innerHTML = ""; if (dn) { dir.appendChild(h("b", "", (t.director ? t.directorLabel : "Direção") + ": ")); dir.appendChild(document.createTextNode(dn)); }
       if (cs) { cast.appendChild(h("b", "", "Elenco: ")); cast.appendChild(document.createTextNode(cs)); }
+    }
+    /* recomendações: títulos que o TMDB indica, casados com o que existe na lista do usuário; completa com a mesma categoria */
+    function renderRecs(fromTmdb) {
+      if (!alive()) return; var list = matchRecs(it, (tm && tm.recs) || [], poolOf(it.kind)).slice(0, 10), real = list.length;
+      if (list.length < 6 && S.kind === it.kind && S.rows && S.rows.length) {
+        var at = -1; S.rows.forEach(function (x, i) { if (x.id === it.id) at = i; });
+        var seen = {}; list.forEach(function (x) { seen[x.id] = 1; });
+        for (var n = 1; n < S.rows.length && list.length < 10; n++) { var x = S.rows[(Math.max(at, 0) + n) % S.rows.length]; if (x && x.id !== it.id && !seen[x.id]) { seen[x.id] = 1; list.push(x); } }
+      }
+      recRow.innerHTML = ""; rec.style.display = list.length ? "block" : "none"; recHd.firstChild.nodeValue = real ? "Recomendados para você" : "Mais desta categoria";
+      list.forEach(function (x) { var b = poster(x); b.title = x.title; b.addEventListener("focus", function () { recName.textContent = cleanTitle(x.title); }); recRow.appendChild(b); });
+      if (fromTmdb && real < 3 && !renderRecs.loaded) { renderRecs.loaded = true; allOf(it.kind).then(function () { renderRecs(false); }, function () {}); }
     }
     var hasBanner = false;
     function banner(url, soft) {
@@ -481,7 +494,21 @@
       tm = d; paint(); credit.style.display = "block";
       if (d.backdrop) banner(d.backdrop); else if (prov && prov.backdrop) banner(prov.backdrop); else if (d.poster) banner(d.poster, true);
       if (d.poster) lateImg(cover, d.poster, true);
+      renderRecs(true);
     });
+    renderRecs(false);
+  }
+  /* todos os itens já carregados na memória de um tipo (categorias abertas e lista completa) */
+  function poolOf(kind) {
+    var seen = {}, out = []; Object.keys(S.mem).forEach(function (k) {
+      if (k.indexOf("i" + kind + "_") === 0 || k === "all" + kind) S.mem[k].forEach(function (x) { if (x && !seen[x.id]) { seen[x.id] = 1; out.push(x); } });
+    }); return out;
+  }
+  function key(t) { return plain(cleanTitle(t)).replace(/[^a-z0-9]/g, ""); }
+  function matchRecs(it, recs, list) {
+    var idx = {}, out = [], seen = {}; list.forEach(function (x) { if (x.id === it.id) return; var k = key(x.title); if (k && !idx[k]) idx[k] = x; });
+    recs.forEach(function (r) { [r.title, r.original].forEach(function (n) { var k = key(n || ""), x = k && idx[k]; if (x && !seen[x.id]) { seen[x.id] = 1; out.push(x); } }); });
+    return out;
   }
   function openSearch() {
     if (!S.cfg) { notice("Conexão com o provedor indisponível."); return; }
