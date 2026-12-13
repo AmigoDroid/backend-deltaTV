@@ -1,0 +1,239 @@
+/* DeltaTV MSX — mesmo visual do app Roku (palco 1280x720 escalado para a tela). Sem fontes nem recursos https. */
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;overflow:hidden;color:#fff;font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+button,input{font:inherit;color:inherit}
+#stage{position:absolute;left:0;top:0;width:1280px;height:720px;transform-origin:0 0;background:#090b14;overflow:hidden}
+.screen{position:absolute;top:0;right:0;bottom:0;left:0}
+.hidden{display:none!important}
+.dim{color:#c3c7d8}
+.error{color:#ff8a8a;min-height:22px;margin:8px 0 0;font-size:16px}
+.empty{position:absolute;left:356px;top:300px;right:32px;text-align:center;font-size:20px;color:#c3c7d8;margin:0}
+
+/* foco: anel roxo igual ao Roku */
+.f{outline:none}
+.f:focus{box-shadow:0 0 0 3px #6b47e6}
+.btn{border:0;border-radius:12px;background:#141830;padding:10px 20px;font-size:17px;font-weight:600;cursor:pointer}
+.btn.primary{background:#6b47e6}
+.btn:focus{background:#3b2f7a}.btn.primary:focus{background:#7a58f0}
+
+.brand{display:flex;align-items:center;gap:10px;font-size:32px;font-weight:800;letter-spacing:.5px}
+.brand img{width:44px;height:44px}.brand i{font-style:normal;color:#8a6cff}
+
+/* login */
+#login{background:linear-gradient(rgba(5,7,18,.45),rgba(5,7,18,.6)),#090b14 url(/img/bg.jpg) center/cover no-repeat}
+.logo{display:block;border-radius:16px;box-shadow:0 8px 30px rgba(0,0,0,.55)}
+#exit-login{position:absolute;left:36px;top:24px}
+.login-copy{position:absolute;left:80px;top:90px;width:520px}
+.login-copy .logo{width:300px;height:225px}
+.login-copy h1{font-size:44px;margin:24px 0 12px;line-height:1.1}
+.login-copy p{font-size:20px;color:#c3c7d8;margin:0}
+.login-card{position:absolute;left:720px;top:110px;width:480px;padding:30px;background:rgba(10,12,28,.9);border:1px solid #2a2f5a;border-radius:18px}
+.login-card h2{margin:0 0 14px;font-size:26px}
+.login-card label{display:block;font-size:15px;color:#c3c7d8;margin:10px 0}
+.login-card input{display:block;width:100%;margin-top:6px;padding:12px 14px;font-size:19px;background:#141830;border:2px solid #252c43;border-radius:12px;outline:none}
+.login-card input:focus{border-color:#6b47e6}
+.login-card .btn{width:100%;margin-top:14px;padding:14px;font-size:20px}
+
+.pane{position:absolute;top:0;right:0;bottom:0;left:0;overflow:auto}
+
+/* início — mesmo desenho da tela inicial do Roku (menu lateral, banner, prateleiras), sobre o fundo das grades */
+#home{background:linear-gradient(rgba(9,11,20,.18),rgba(9,11,20,.18)),#090b14 url(/img/grid-bg.jpg) center/cover no-repeat;overflow:hidden}
+#side{position:absolute;left:0;top:0;bottom:0;width:240px;background:rgba(16,19,33,.94);border-right:1px solid #1e2038}
+#brand{position:absolute;left:36px;top:26px;font-size:32px;font-weight:800;letter-spacing:.5px;line-height:44px;white-space:nowrap}
+#brand b{margin-left:10px;color:#8a6cff}
+#menu{position:absolute;left:0;top:116px;width:240px}
+.mi{display:block;position:relative;width:216px;height:49px;margin:0 0 8px 12px;padding:0 0 0 56px;border:0;border-radius:12px;background:transparent;text-align:left;font-size:18px;font-weight:600;color:#c3c7d8;cursor:pointer}
+.mi svg{position:absolute;left:14px;top:11px;width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.mi.on{background:#3b2f7a;color:#fff}
+.mi:focus{background:#6b47e6;color:#fff;box-shadow:0 0 0 3px #b9a6ff}
+#side-foot{position:absolute;left:36px;right:16px;bottom:18px;margin:0;font-size:11px;line-height:15px;color:#7f879f}
+#hero{position:absolute;left:240px;top:0;width:1020px;height:272px;background:#101321 center/cover no-repeat;overflow:hidden}
+.shade-l{position:absolute;top:0;right:0;bottom:0;left:0;background:linear-gradient(90deg,rgba(9,11,20,.92),rgba(9,11,20,.35) 60%,transparent)}
+.shade-b{position:absolute;left:0;right:0;bottom:0;height:130px;background:linear-gradient(transparent,#090b14)}
+#hero>span{position:absolute;left:38px;top:50px;font-size:18px;font-weight:800;color:#b9a6ff;letter-spacing:1px}
+#hero h1{position:absolute;left:38px;top:72px;margin:0;width:700px;font-size:40px;line-height:52px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#hero p{position:absolute;left:38px;top:132px;margin:0;width:640px;max-height:56px;overflow:hidden;font-size:20px;line-height:28px;color:#d5d8e8}
+#h-btn{position:absolute;left:38px;top:204px;width:156px;height:40px;padding:0 0 0 44px;border:0;border-radius:20px;background:#6b47e6;text-align:left;font-size:18px;font-weight:700;cursor:pointer}
+#h-btn svg{position:absolute;left:16px;top:12px;width:16px;height:16px;fill:#fff}
+#h-btn em{font-style:normal;line-height:40px}
+#h-btn:focus{box-shadow:0 0 0 3px #fff;background:#7a58f0}
+#dots{position:absolute;left:38px;top:258px;display:flex}
+#dots i{display:block;width:8px;height:8px;margin-right:8px;border-radius:4px;background:#44476a}#dots i.on{width:26px;background:#6b47e6}
+#shelves{position:absolute;left:240px;top:272px;right:20px;bottom:0;padding:10px 0 0 36px;overflow:hidden}
+#shelves h3{margin:0 0 8px;font-size:20px;line-height:28px;font-weight:800;color:#fff}
+#cont-box{margin-bottom:14px}
+.row{display:flex;overflow-x:auto;overflow-y:hidden;padding:4px 4px 6px 0;margin-left:-4px;padding-left:4px}
+.row::-webkit-scrollbar{display:none}
+.wide{position:relative;flex:none;width:300px;height:124px;margin-right:16px;padding:0;border:0;border-radius:14px;background:#141830;text-align:left;overflow:hidden;cursor:pointer}
+.wide .art{position:absolute;left:0;top:0;width:84px;height:124px;background:#0b0d1a;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;color:#44476a}
+.wide .art img{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover}
+.wide strong{position:absolute;left:98px;top:14px;width:190px;max-height:44px;overflow:hidden;font-size:17px;line-height:22px}
+.wide small{position:absolute;left:98px;top:72px;width:190px;font-size:13px;font-weight:700;color:#b9a6ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wide .epbar{position:absolute;display:block;left:98px;right:14px;bottom:14px;height:5px;border-radius:3px;background:rgba(255,255,255,.18)}
+.wide .epbar i{display:block;height:5px;width:0;border-radius:3px;background:#8a6cff}.wide .epbar i.done{background:#46d27a}
+.wide:focus{background:#3b2f7a;box-shadow:0 0 0 4px #fff}
+#cards .card{position:relative;flex:none;width:312px;height:150px;margin-right:16px;border:0;border-radius:14px;padding:0;text-align:left;background:#141830 center/cover no-repeat;cursor:pointer;overflow:hidden}
+.card svg{position:absolute;left:22px;top:14px;width:32px;height:32px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.card b{position:absolute;left:22px;top:70px;font-size:24px}
+.card small{position:absolute;left:22px;top:104px;font-size:16px;color:#d5d8e8}
+.card em{position:absolute;right:20px;top:100px;font-style:normal;font-size:22px}
+#cards .card:focus{box-shadow:0 0 0 4px #fff}
+
+/* configurações */
+#settings{padding:90px 50px}
+#set-home{position:absolute;left:50px;top:24px}
+#settings h1{margin:0 0 28px;font-size:34px}
+#settings .acc{font-size:24px;font-weight:700;margin:4px 0 28px}
+#settings .btn:not(#set-home){display:block;margin:0 0 14px;width:300px;text-align:left}
+#settings .foot{position:absolute;left:50px;bottom:20px;font-size:13px;color:#7f879f}
+
+/* colunas laterais (categorias) */
+.side2{position:absolute;left:0;top:0;bottom:0;background:#101321;border-right:1px solid #1e2038}
+.w332{width:332px}.w284{width:284px}
+.side2 h2{position:absolute;left:32px;top:26px;margin:0;font-size:26px}
+.side2 small{position:absolute;left:32px;top:68px;font-size:14px;color:#c3c7d8}
+.list{overflow-y:auto;overflow-x:hidden;scrollbar-width:none}.list::-webkit-scrollbar{display:none}
+#cats{position:absolute;left:20px;top:106px;width:296px;bottom:14px}
+#lcats{position:absolute;left:16px;top:106px;width:252px;bottom:14px}
+.cat{display:block;width:100%;height:46px;margin-bottom:6px;padding:0 16px;border:0;border-radius:12px;background:transparent;text-align:left;font-size:17px;color:#c3c7d8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.cat.on{background:#3b2f7a;color:#fff}.cat:focus{background:#6b47e6;color:#fff}
+
+/* filmes e séries */
+#cat-home{position:absolute;left:356px;top:18px;height:44px;padding:0 18px}
+#grid-title{position:absolute;left:356px;top:76px;margin:0;font-size:24px}
+#grid-count{position:absolute;right:32px;top:80px;width:448px;text-align:right;font-size:15px;color:#c3c7d8}
+#grid{position:absolute;left:356px;top:116px;right:32px;bottom:14px;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,164px);grid-auto-rows:278px;gap:14px 18px;align-content:start;padding:4px;margin:-4px;scrollbar-width:none}
+#grid::-webkit-scrollbar{display:none}
+.poster{position:relative;display:block;width:164px;height:278px;padding:0;border:0;border-radius:14px;background:transparent;text-align:left;cursor:pointer}
+.poster .art{display:block;width:164px;height:226px;border-radius:14px;background:#141830;position:relative;overflow:hidden}
+.poster .art img{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover}
+.poster .art b{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;font-size:34px;color:#44476a}
+.poster strong{display:block;margin-top:8px;font-size:14px;line-height:17px;max-height:34px;overflow:hidden;color:#e9eaf5}
+.poster.f:focus{box-shadow:none}
+.poster:focus .art{box-shadow:0 0 0 3px #6b47e6}
+.poster.ep .art{height:226px;display:flex;align-items:center;justify-content:center;font-size:38px;font-weight:800;color:#8a6cff;background:#141830}
+.more{grid-column:1/-1;height:48px!important}
+
+/* ao vivo */
+#chans{position:absolute;left:304px;top:106px;width:390px;bottom:14px}
+.chan{display:flex;align-items:center;gap:12px;width:100%;height:58px;margin-bottom:6px;padding:0 12px;border:0;border-radius:12px;background:#141830;text-align:left;cursor:pointer}
+.chan:focus{background:#3b2f7a;box-shadow:0 0 0 3px #6b47e6}
+.chan .lg{flex:none;width:42px;height:42px;border-radius:8px;background:#0b0d1a;position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;font-weight:800;color:#6a84f5}
+.chan .lg img{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:contain}
+.chan span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:17px}
+#pv{position:absolute;left:724px;right:32px;top:106px}
+#pv-art{position:relative;width:100%;max-width:640px;height:295px;border-radius:16px;background:#141830 center/cover;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:56px;font-weight:800;color:#44476a}
+#pv-art img{position:absolute;left:50%;top:50%;max-width:60%;max-height:60%;transform:translate(-50%,-50%)}
+#pv-name{margin:18px 0 18px;font-size:24px;font-weight:700}
+#pv .btn{width:240px;height:48px;margin-right:12px}
+.hint{position:absolute;right:32px;top:30px;margin:0;font-size:14px;color:#c3c7d8}
+.isfav::after{content:"★";position:absolute;right:8px;top:6px;color:#ffd45c;font-size:22px;text-shadow:0 1px 4px #000}
+.chan{position:relative}.chan.isfav{padding-right:36px}.chan.isfav::after{top:15px}
+#confirm{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.75);z-index:8}
+#confirm>div{padding:32px;border-radius:18px;background:#101321;text-align:center}
+#confirm h2{margin:0 0 24px}#confirm .btn{margin:0 8px}
+
+/* player */
+#player{background:#000}
+#video{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;background:#000}
+#osd{position:absolute;top:0;right:0;bottom:0;left:0;transition:opacity .25s}
+#osd.off{opacity:0;visibility:hidden;transition:opacity .25s,visibility 0s .25s}
+.osd-top{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;gap:18px;padding:28px 40px 60px;background:linear-gradient(rgba(5,6,14,.92),transparent)}
+.osd-top>div{flex:1;min-width:0}
+.osd-top h2{margin:0;font-size:30px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#osd-sub{margin:4px 0 0;font-size:17px;color:#c3c7d8}
+#osd-logo{position:relative;width:72px;height:72px;border-radius:12px;background:#141830;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;color:#8a6cff}
+#osd-logo img{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:contain;background:#141830}
+#osd-clock{font-size:24px;font-weight:700}
+.osd-bottom{position:absolute;left:0;right:0;bottom:0;padding:70px 40px 30px;background:linear-gradient(transparent,rgba(5,6,14,.95) 55%)}
+#epg-now{margin:0;font-size:20px;font-weight:700}#epg-next{margin:4px 0 0;font-size:15px;color:#c3c7d8}
+#timeline{display:flex;align-items:center;gap:14px;margin-top:14px;font-size:16px}
+#timeline .bar{flex:1;height:6px;border-radius:3px;background:rgba(255,255,255,.25);overflow:hidden}
+#t-fill{display:block;width:0;height:100%;background:#8a6cff}
+.controls{display:flex;justify-content:center;gap:12px;margin-top:18px}
+.controls .btn{min-width:120px;height:52px}
+.controls .btn:focus{background:#fff;color:#141830;box-shadow:0 0 0 3px #6b47e6}
+#player-error{position:absolute;left:60px;right:60px;top:30%;text-align:center;font-size:18px;line-height:24px;margin:0;pointer-events:none}
+#p-retry{position:absolute;left:calc(50% - 120px);top:calc(50% + 60px);width:240px}
+#player-status{position:absolute;left:0;right:0;top:calc(50% + 48px);text-align:center;font-size:18px;margin:0;pointer-events:none}
+#spin{position:absolute;left:calc(50% - 28px);top:calc(50% - 28px);width:56px;height:56px;border-radius:50%;border:5px solid rgba(255,255,255,.2);border-top-color:#8a6cff;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+#notice{position:absolute;left:50%;bottom:40px;transform:translateX(-50%);display:none;padding:12px 22px;border-radius:12px;background:#252c43;font-size:17px;z-index:9}
+
+/* telas largas: login centralizado na altura */
+#stage:not(.compact) .login-card{left:auto;right:80px}
+
+/* celular em pé / telas estreitas */
+.compact #login{overflow:auto}
+.compact #exit-login{left:16px;top:12px}
+.compact .login-copy{left:24px;right:24px;top:64px;width:auto}
+.compact .login-copy .logo{width:160px;height:120px}
+.compact .login-copy h1{font-size:30px;margin:16px 0 8px}.compact .login-copy p{font-size:16px}
+.compact .login-card{left:16px;right:16px;top:370px;width:auto;margin-bottom:20px;padding:22px}
+.compact #home{overflow:auto}
+.compact #side{position:static;width:auto;height:auto;padding:12px 0 8px;border:0;border-bottom:1px solid #1e2038}
+.compact #brand{position:static;padding:0 16px 8px}
+.compact #menu{position:static;width:auto;display:flex;overflow-x:auto;padding:0 8px}
+.compact .mi{flex:none;width:auto;margin:0 6px 0 0;padding:0 16px 0 48px}
+.compact #side-foot{display:none}
+.compact #hero{position:relative;left:0;width:100%;height:250px}
+.compact #hero h1{left:20px;width:auto;right:20px;font-size:28px}
+.compact #hero p{left:20px;width:auto;right:20px;font-size:16px;line-height:22px}
+.compact #h-btn{left:20px}.compact #dots{left:20px}
+.compact #shelves{position:static;padding:10px 16px 20px}
+.compact #cards{display:block;overflow:visible}
+.compact #cards .card{width:100%;margin:0 0 12px}
+.compact .side2{width:100%;height:150px;bottom:auto;border:0}
+.compact .side2 h2{left:16px;top:16px}.compact .side2 small{left:16px;top:52px}
+.compact #cats,.compact #lcats{left:12px;right:12px;width:auto;top:82px;bottom:auto;height:58px;display:flex;gap:8px;overflow-x:auto;padding:4px}
+.compact .cat{flex:none;width:auto;background:#141830}.compact .cat.on{background:#3b2f7a}
+.compact #cat-home{left:auto;right:12px;top:12px}
+.compact .hint{display:none}
+.compact #grid-title{left:16px;right:100px;top:162px;font-size:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.compact #grid-count{right:16px;top:166px;width:auto}
+.compact #grid{left:16px;right:16px;top:200px;justify-content:center}
+.compact #chans{left:12px;right:12px;width:auto;top:158px;padding:4px}
+.compact #pv{display:none}
+.compact .empty{left:20px;right:20px;top:50%;width:auto}
+.compact .osd-top{padding:16px 16px 40px;gap:12px}.compact .osd-top h2{font-size:20px}
+.compact #osd-logo{width:48px;height:48px;font-size:16px}.compact #osd-clock{font-size:16px}
+.compact .osd-bottom{padding:50px 12px 20px}
+.compact .controls{flex-wrap:wrap;gap:8px}.compact .controls .btn{min-width:0;padding:8px 14px}
+.compact #confirm .btn{display:block;width:240px;margin:8px auto}
+#live-home{display:none}
+.compact #live-home{display:block;position:absolute;right:12px;top:12px}
+
+/* lista atual */
+#settings .acc{margin-bottom:12px}
+#list-info{display:grid;grid-template-columns:auto 1fr;gap:6px 20px;margin:0 0 24px;font-size:17px}
+#list-info dt{color:#c3c7d8}#list-info dd{margin:0;word-break:break-all}
+.btn.danger{color:#ff8a8a}
+#confirm>div{max-width:92%}#confirm p{margin:0 auto 22px;max-width:480px}#confirm p:empty{display:none}
+.compact #settings{padding:80px 20px 20px}.compact #set-home{left:20px}
+.compact #settings .foot{position:static;margin-top:20px}
+
+/* fundo das grades (Filmes, Séries e TV ao vivo): a coluna lateral .side2 é opaca e fica por cima, então o fundo só aparece na área de conteúdo */
+#cat,#live{background:linear-gradient(rgba(9,11,20,.18),rgba(9,11,20,.18)),#090b14 url(/img/grid-bg.jpg) center/cover no-repeat}
+
+/* TVs Samsung/LG mais antigas (Chromium < 84): sem "gap" em flexbox */
+@supports not (top:max(1px,2px)){
+.brand>*+*{margin-left:10px}.chan>*+*{margin-left:12px}.osd-top>*+*{margin-left:18px}#timeline>*+*{margin-left:14px}.controls>*+*{margin-left:12px}
+.compact #cats>*+*,.compact #lcats>*+*{margin-left:8px}
+}
+/* sem CSS Grid (Chromium < 57) */
+@supports not (display:grid){
+#grid{display:flex;flex-wrap:wrap;align-content:flex-start}#grid>*{margin:0 18px 14px 0}
+#list-info{display:block}#list-info dt{float:left;clear:left;margin-right:20px}#list-info dd{overflow:hidden}
+}
+
+/* séries: miniatura, selo de progresso e barra (build 122) */
+.poster.ep .art{background:#141830}
+.poster .epbadge{display:none;position:absolute;left:6px;top:6px;padding:3px 7px;border-radius:6px;background:rgba(9,11,20,.82);color:#b9a6ff;font-size:11px;font-weight:800;letter-spacing:.3px}
+.poster .epbadge.on{display:block}
+.poster .epbadge.done{color:#46d27a}
+.poster .epbar{display:none;position:absolute;left:0;right:0;bottom:0;height:5px;background:rgba(255,255,255,.18)}
+.poster .epbar i{display:block;height:5px;width:0;background:#8a6cff}
+.poster .epbar i.done{background:#46d27a}
+.poster .epinfo{display:block;margin-top:2px;font-size:12px;line-height:15px;max-height:15px;overflow:hidden;color:#8d90b3}
+.poster.ep{height:300px}
