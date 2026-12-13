@@ -287,3 +287,14 @@ button,input{font:inherit;color:inherit}
 #boot{position:absolute;left:0;top:0;width:1280px;height:720px;z-index:20;background:#090b14;display:flex;flex-direction:column;align-items:center;justify-content:center}
 #boot img{width:240px;border-radius:16px;margin-bottom:30px}#boot p{font-size:20px;color:#c3c7d8}
 .shload{display:flex;align-items:center;padding:18px 0 30px;font-size:17px;color:#c3c7d8}.shload .ring{width:30px;height:30px;margin-right:14px;border-width:4px}
+
+/* episódios em linhas, como no Roku: miniatura, nome, duração e sinopse */
+#grid .poster.ep{position:relative;width:100%;height:128px;flex:none;margin:0 0 12px;padding:0 16px 0 236px;border-radius:12px;background:#141830;overflow:hidden}
+#grid .poster.ep .art{position:absolute;left:8px;top:8px;width:200px;height:112px;border-radius:8px;font-size:26px}
+#grid .poster.ep strong{display:block;margin:12px 0 2px;font-size:18px;line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.poster.ep .epinfo{display:block;font-size:13px;color:#b9a6ff}
+.poster.ep .epplot{display:block;margin-top:4px;max-height:40px;overflow:hidden;font-size:14px;line-height:20px;color:#c3c7d8}
+.compact #grid .poster.ep{padding-left:148px}.compact #grid .poster.ep .art{width:128px}
+
+/* logo de Natal, o mesmo do app Roku */
+#brand:before{display:none}#brand img{width:44px;height:44px;margin-right:10px;vertical-align:middle;object-fit:contain}#brand span,#brand b{vertical-align:middle}

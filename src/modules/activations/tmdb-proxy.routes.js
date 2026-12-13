@@ -4,10 +4,11 @@ import { z } from 'zod';
 import { validate } from '../../shared/validate.js';
 import { AppError } from '../../shared/errors.js';
 import { requireDevice } from '../access/access.middleware.js';
+import { getTmdbToken, tmdbRequest } from '../settings/tmdb-settings.service.js';
 
 export const tmdbProxy = Router();
 const query = validate({ query: z.object({
-  path: z.string().trim().regex(/^(configuration|search\/(movie|tv)|(movie|tv)\/[1-9]\d{0,12})$/),
+  path: z.string().trim().regex(/^(configuration|search\/(movie|tv)|(movie|tv)\/[1-9]\d{0,12}|tv\/[1-9]\d{0,12}\/season\/\d{1,3}|watch\/providers\/(movie|tv))$/),
   query: z.string().max(500).optional(),
 }).strict() });
 const cache = new Map();
@@ -18,12 +19,12 @@ let upstreamActive = 0;
 let lastTrim = 0;
 
 tmdbProxy.get('/', requireDevice('device'), query, async (req, res) => {
-  const token = process.env.TMDB_READ_TOKEN || '';
+  const token = await getTmdbToken();
   if (!token) throw new AppError(503, 'TMDB_NOT_CONFIGURED', 'Metadados TMDB indisponíveis.');
   const params = new URLSearchParams(String(req.valid.query.query || '').replace(/^&/, ''));
   const destination = new URL(`https://api.themoviedb.org/3/${req.valid.query.path}`);
   for (const [key, value] of params) {
-    if (!['language', 'query', 'include_adult', 'page'].includes(key) || value.length > 160) throw new AppError(422,'INVALID_TMDB_QUERY','Consulta TMDB inválida.');
+    if (!['language', 'query', 'include_adult', 'page', 'watch_region'].includes(key) || value.length > 160) throw new AppError(422,'INVALID_TMDB_QUERY','Consulta TMDB inválida.');
     destination.searchParams.set(key, value);
   }
   const key = destination.pathname + destination.search;
@@ -44,15 +45,16 @@ tmdbProxy.get('/', requireDevice('device'), query, async (req, res) => {
   if (upstreamActive >= MAX_UPSTREAM_CONCURRENT) throw new AppError(429, 'TMDB_BUSY', 'Serviço de metadados ocupado.');
   upstreamActive++;
   try {
-    const reply = await fetch(destination, {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-      redirect: 'error', signal: AbortSignal.timeout(7000),
-    });
-    if (!reply.ok) return res.status(reply.status).set('Cache-Control','no-store').json({ status: reply.status, message: 'TMDB indisponível' });
+    const reply = await tmdbRequest(destination, token);
+    if (!reply.ok) {
+      // 401/403 do TMDB é chave ruim no servidor; repassar faria a TV achar que a sessão dela expirou.
+      const status = reply.status === 401 || reply.status === 403 ? 502 : reply.status;
+      return res.status(status).set('Cache-Control','no-store').json({ status, message: 'TMDB indisponível' });
+    }
     const contentLength = Number(reply.headers.get('content-length') || 0);
-    if (contentLength > 150_000) throw new Error('Oversized TMDB response');
+    if (contentLength > 600_000) throw new Error('Oversized TMDB response');
     const raw = await reply.text();
-    if (raw.length > 150_000) throw new Error('Oversized TMDB response');
+    if (raw.length > 600_000) throw new Error('Oversized TMDB response');
     const body = JSON.parse(raw);
     if (cache.size >= CAP && !cache.has(key)) cache.delete(cache.keys().next().value);
     cache.set(key, { body, expires: now + 3600000 });

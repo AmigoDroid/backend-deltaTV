@@ -492,7 +492,8 @@
       if (e.img) logo(art, e.img, function () {});
       art.appendChild(bd); art.appendChild(bar); b.appendChild(art);
       b.appendChild(h("strong", "", (e.num ? e.num + ". " : "") + (e.title || "Episódio " + e.num)));
-      b.appendChild(h("span", "epinfo", e.dur || e.plot || ""));
+      b.appendChild(h("span", "epinfo", e.dur || ""));
+      b.appendChild(h("span", "epplot", e.plot || ""));
       b.onclick = function () { playEpisode(s, list, list.indexOf(e)); }; g.appendChild(b);
     });
     paintEps();
