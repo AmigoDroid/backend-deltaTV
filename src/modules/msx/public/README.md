@@ -6,3 +6,9 @@ Start parameter (MSX → Configurações → Start Parameter → Setup): host `x
 - **Login e catálogo**: API do DeltaTV (`/api/v1/msx`: `/login`, `/session/refresh`, `/me`, `/xtream`, `/api`). `/api` é um relay somente-leitura do `player_api.php` (sem CORS no aparelho).
 - **Reprodução**: direta no provedor, em ordem: player nativo → hls.js → mpegts.js (`vendor/`, Apache-2.0). hls.js/mpegts.js exigem CORS do provedor.
 - Código em ES5 de propósito (navegadores de TV antigos).
+
+## TMDB (capa, banner, sinopse, nota, elenco)
+- Tela de informações de filmes **e** séries no desenho do app Roku. O servidor busca no TMDB (`/api/v1/msx/tmdb/details`, `/tmdb/season`; código em `msx-tmdb.js`) e o token fica só na VPS.
+- Variável de ambiente: `TMDB_ACCESS_TOKEN` (token v4) **ou** `TMDB_API_KEY` (chave v3). Sem ela a tela usa só os dados do painel Xtream.
+- Fotos, nomes e sinopses dos episódios que o provedor não trouxe também vêm do TMDB.
+- Testes do servidor: `node --test modules/msx/msx-tmdb.test.js`.

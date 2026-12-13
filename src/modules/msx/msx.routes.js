@@ -10,6 +10,7 @@ import { Device } from "../../db/models/index.js";
 import * as activationService from "../activations/activation.service.js";
 import { xtreamCredentialsOf, probeAccount } from "../xtream/xtream.service.js";
 import { relayXtream } from "./msx-relay.js";
+import { tmdbDetails, tmdbSeason, allow as tmdbAllow } from "./msx-tmdb.js";
 
 const router = Router();
 const noStore = (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); };
@@ -103,6 +104,29 @@ router.get("/api", async (req, res) => {
   const cred = await xtreamCredentialsOf(req.device.activation);
   const body = await relayXtream(cred, req.query);
   res.type("application/json").send(body);
+});
+
+// TMDB (capa, banner, sinopse, nota, elenco e fotos dos episódios). Só metadados; o token fica na VPS (msx-tmdb.js).
+const tmdbQuery = (schema, req) => {
+  const r = schema.safeParse(req.query);
+  if (!r.success) throw new AppError(400, "MSX_PARAM_INVALID", "Parâmetros inválidos.");
+  tmdbAllow(req.device.activation.id);
+  return r.data;
+};
+const detailsQuery = z.object({
+  kind: z.enum(["movie", "series"]),
+  title: z.string().trim().min(1).max(200),
+  year: z.string().regex(/^(19|20)\d\d$/).optional(),
+});
+const seasonQuery = z.object({ id: z.string().regex(/^\d{1,9}$/), season: z.string().regex(/^\d{1,3}$/) });
+
+// { details: {...} } ou { details: null } quando não há correspondência confiável
+router.get("/tmdb/details", async (req, res) => {
+  res.json({ details: await tmdbDetails(tmdbQuery(detailsQuery, req)) });
+});
+// { episodes: { "1": { still, name, overview, runtime }, ... } }
+router.get("/tmdb/season", async (req, res) => {
+  res.json({ episodes: await tmdbSeason(tmdbQuery(seasonQuery, req)) });
 });
 
 export default router;

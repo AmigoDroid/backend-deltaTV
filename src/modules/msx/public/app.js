@@ -169,7 +169,7 @@
   function favorable(b, it) { b.item = it; if (isFav(it)) b.classList.add("isfav"); }
   var FAV_TABS = [["live", "Canais"], ["movie", "Filmes"], ["series", "Séries"]];
   function showFavs(tab) {
-    S.favTab = tab; var g = $("grid"), list = favs().filter(function (x) { return x.kind === tab; });
+    S.favTab = tab; var g = $("grid"); g.className = ""; var list = favs().filter(function (x) { return x.kind === tab; });
     g.innerHTML = ""; g.scrollTop = 0; list.forEach(function (it) { g.appendChild(poster(it)); });
     $("grid-title").textContent = FAV_TABS.filter(function (t) { return t[0] === tab; })[0][1];
     $("grid-count").textContent = list.length + (list.length === 1 ? " item" : " itens");
@@ -374,7 +374,7 @@
   }
   function loadCat(cid, name) {
     S.catId = cid; var req = S.req, live = S.kind === "live", empty = live ? $("live-empty") : $("cat-empty");
-    (live ? $("chans") : $("grid")).innerHTML = ""; empty.textContent = "Carregando...";
+    (live ? $("chans") : $("grid")).innerHTML = ""; $("grid").className = ""; empty.textContent = "Carregando...";
     if (!live) { $("grid-title").textContent = name; $("grid-count").textContent = ""; }
     getItems(S.kind, cid).then(function (rows) {
       if (req !== S.req || S.catId !== cid) return; S.rows = rows; S.shown = 0; empty.textContent = rows.length ? "" : "Nenhum conteúdo nesta categoria.";
@@ -395,22 +395,84 @@
   function openOv(cls) { var o = $("ov"); if (o.classList.contains("hidden")) openOv.from = document.activeElement; o.innerHTML = ""; o.className = cls; return o; }
   function closeOv() { $("ov").classList.add("hidden"); focusSoon(openOv.from); }
   function button(cls, txt, on) { var b = h("button", "btn f " + cls, txt); b.type = "button"; b.onclick = on; return b; }
+
+  /* ---------- TMDB: capa, banner, sinopse, nota, elenco (o servidor faz a busca; o token do TMDB nunca vem para a TV) ---------- */
+  var TM = { off: false, mem: {}, season: {} };
+  /* imagens do TMDB: http:// no app só-HTTP do MSX (igual ao resto das imagens); https:// se a própria página foi aberta por HTTPS */
+  function imgSrc(u) { return location.protocol === "https:" ? String(u || "") : http(u); }
+  function cleanTitle(t) {
+    return String(t || "").replace(/\[[^\]]*\]/g, " ").replace(/\.(mp4|mkv|avi|ts)$/i, " ")
+      .replace(/\b(2160p|1080p|720p|480p|4k|uhd|fhd|hd|sd|web-?dl|webrip|blu-?ray|dublado|legendado|dual audio)\b/gi, " ")
+      .replace(/\(\s*(19|20)\d\d\s*\)/g, " ").replace(/\s+/g, " ").replace(/^[\s:\-–|]+|[\s:\-–|]+$/g, "") || String(t || "");
+  }
+  function tmdbFind(kind, title) {
+    if (TM.off) return Promise.resolve(null);
+    var k = kind + "|" + plain(title); if (TM.mem.hasOwnProperty(k)) return Promise.resolve(TM.mem[k]);
+    return authed("/tmdb/details?kind=" + kind + "&title=" + encodeURIComponent(String(title).slice(0, 200))).then(function (r) { return (TM.mem[k] = (r && r.details) || null); }, function (e) {
+      if (e.status === 503) TM.off = true; /* TMDB não configurado no servidor: para de perguntar */
+      return null;
+    });
+  }
+  function fmtDur(min) { min = Math.round(min) || 0; if (!min) return ""; return min >= 60 ? Math.floor(min / 60) + "h" + (min % 60 ? " " + ("0" + min % 60).slice(-2) + "min" : "") : min + " min"; }
+  /* campos úteis do painel Xtream (filme: get_vod_info, série: get_series_info) */
+  function provInfo(d) {
+    var i = (d && d.info) || {}, secs = parseInt(i.duration_secs, 10) || 0, run = parseInt(i.episode_run_time, 10) || 0;
+    return { year: String(i.releasedate || i.releaseDate || i.release_date || "").slice(0, 4), genre: String(i.genre || ""), dur: secs ? Math.round(secs / 60) : run,
+      rating: parseFloat(i.rating) > 0 ? String(parseFloat(i.rating)) : "", plot: String(i.plot || i.description || ""), director: String(i.director || ""), cast: String(i.cast || i.actors || ""),
+      backdrop: [].concat(i.backdrop_path || [])[0] || "", cover: i.movie_image || i.cover || "" };
+  }
+  function lateImg(box, url, front) {
+    var u = imgSrc(url); if (!u) return; var im = document.createElement("img"); im.alt = ""; im.setAttribute("referrerpolicy", "no-referrer");
+    im.onload = function () { if (!box.parentNode) return; if (front) { Array.prototype.slice.call(box.querySelectorAll("img")).forEach(function (x) { box.removeChild(x); }); box.appendChild(im); } else box.insertBefore(im, box.firstChild); };
+    im.src = u;
+  }
+
+  /* tela de informações (filme e série) no desenho do app Roku: banner à direita, capa, título, linha de dados, sinopse, créditos e botões */
   function openInfo(it) {
-    var o = openOv("info"), art = h("span", "cover", initials(it.title)), box = h("div", "body"), meta = h("p", "meta", "Carregando detalhes..."), plot = h("p", "plot"), cred = h("p", "dim"), acts = h("div", "acts");
+    var series = it.kind === "series", o = openOv("info"), name = cleanTitle(it.title), prov = null, tm = null, tmCtl = { done: false };
+    o.style.backgroundImage = "";
+    var bd = h("div", "ibd"), cover = h("span", "cover", initials(it.title)), box = h("div", "body"), kind = h("p", "kind", series ? "SÉRIE" : "FILME"), title = h("h1", "", name),
+      meta = h("p", "meta"), tag = h("p", "tag"), plot = h("p", "plot"), dir = h("p", "cred"), cast = h("p", "cred"), acts = h("div", "acts"), credit = h("p", "tmdb", "Informações e imagens: TMDB");
+    function alive() { return bd.parentNode === $("ov") && !$("ov").classList.contains("hidden"); }
+    var prog = progAll(), last = series ? (prog.last || {})[it.id] : null, mv = !series ? (prog.ep || {})["m" + it.id] : null, resume = series ? !!last : !!(mv && mv.pct > 1 && mv.pct < 100);
     var fav = button("", isFav(it) ? "★ Favorito" : "☆ Favoritar", function () { toggleFav(it); fav.textContent = isFav(it) ? "★ Favorito" : "☆ Favoritar"; });
-    var go = button("primary", "▶ Assistir", function () { $("ov").classList.add("hidden"); if (openOv.from) openOv.from.focus(); play(it.title, [cand("movie", it.id, it.ext || "mp4")], false, it); });
-    logo(art, it.logo, function () {});
+    var go = button("primary", series ? (last ? "▶ Continuar T" + last.season + " • E" + last.num : "▶ Temporadas e episódios") : (resume ? "▶ Continuar (" + mv.pct + "%)" : "▶ Assistir"), function () {
+      $("ov").classList.add("hidden"); if (openOv.from) openOv.from.focus();
+      if (!series) play(it.title, [cand("movie", it.id, it.ext || "mp4")], false, it);
+      else if (S.screen === "cat" && !S.series) openSeries(it); else openFromHome(it);
+    });
+    logo(cover, it.logo, function () {});
     acts.appendChild(go); acts.appendChild(fav); acts.appendChild(button("", "← Voltar", closeOv));
-    [h("h1", "", it.title), meta, plot, cred, acts].forEach(function (e) { box.appendChild(e); });
-    o.appendChild(art); o.appendChild(box); focusSoon(go);
-    /* rota desativada ou vazia: a tela continua funcionando sem os detalhes */
-    px("get_vod_info", "&vod_id=" + encodeURIComponent(it.id)).then(function (d) {
-      var i = (d && d.info) || {}, mins = Math.round((parseInt(i.duration_secs, 10) || 0) / 60);
-      meta.textContent = [String(i.releasedate || i.releaseDate || i.release_date || "").slice(0, 4), i.genre, mins ? mins + " min" : "", i.rating ? "★ " + i.rating : ""].filter(Boolean).join("  •  ");
-      plot.textContent = i.plot || i.description || "";
-      cred.textContent = [i.director ? "Direção: " + i.director : "", i.cast || i.actors ? "Elenco: " + (i.cast || i.actors) : ""].filter(Boolean).join("  |  ");
-      var bg = http([].concat(i.backdrop_path || [])[0]); if (bg) o.style.backgroundImage = "linear-gradient(90deg,rgba(9,11,20,.96) 45%,rgba(9,11,20,.55)),url(\"" + bg.replace(/"/g, "%22") + "\")";
-    }).catch(function () { meta.textContent = ""; });
+    [kind, title, meta, tag, plot, dir, cast].forEach(function (e) { box.appendChild(e); });
+    o.appendChild(bd); o.appendChild(cover); o.appendChild(box); o.appendChild(acts); o.appendChild(credit); focusSoon(go);
+
+    /* o TMDB, quando responde, tem prioridade; o painel do provedor só completa o que faltar (igual ao Roku) */
+    function paint() {
+      var p = prov || {}, t = tm || {}, parts = [], year = t.year || p.year, genre = (t.genres && t.genres.length ? t.genres.slice(0, 3).join(", ") : p.genre), dur = t.runtime || p.dur, rate = t.rating || p.rating;
+      meta.innerHTML = "";
+      function add(txt, cls) { if (!txt) return; var s = h("span", cls || "", txt); meta.appendChild(s); }
+      if (t.age) add(t.age === "L" ? "Livre" : t.age, "age");
+      if (year) parts.push(year); if (genre) parts.push(genre); if (series && t.seasons) parts.push(t.seasons + (t.seasons === 1 ? " temporada" : " temporadas")); if (dur) parts.push(fmtDur(dur) + (series ? " por ep." : ""));
+      parts.forEach(function (x, n) { if (n || meta.firstChild) meta.appendChild(h("i", "sep", "•")); add(x); });
+      if (rate) { if (meta.firstChild) meta.appendChild(h("i", "sep", "•")); add("★ " + rate, "rate"); }
+      tag.textContent = t.tagline || ""; plot.textContent = t.overview || p.plot || (prov || tm ? "" : "Carregando detalhes...");
+      var dn = t.director || p.director, cs = t.cast || p.cast;
+      dir.innerHTML = cast.innerHTML = ""; if (dn) { dir.appendChild(h("b", "", (t.director ? t.directorLabel : "Direção") + ": ")); dir.appendChild(document.createTextNode(dn)); }
+      if (cs) { cast.appendChild(h("b", "", "Elenco: ")); cast.appendChild(document.createTextNode(cs)); }
+    }
+    function banner(url) {
+      var u = imgSrc(url); if (!u) return; var im = new Image();
+      im.onload = function () { if (!alive()) return; bd.style.backgroundImage = 'url("' + u.replace(/"/g, "%22") + '")'; bd.className = "ibd on"; o.classList.add("hasbd"); };
+      im.src = u;
+    }
+    paint();
+    /* rota do painel desativada ou vazia: a tela continua funcionando só com o TMDB (e vice-versa) */
+    var pv = series ? px("get_series_info", "&series_id=" + encodeURIComponent(it.id)) : px("get_vod_info", "&vod_id=" + encodeURIComponent(it.id));
+    pv.then(function (d) { if (!alive()) return; prov = provInfo(d); if (!tmCtl.done) { if (prov.backdrop) banner(prov.backdrop); } if (prov.cover && !it.logo) lateImg(cover, prov.cover, true); paint(); }).catch(function () { paint(); });
+    tmdbFind(it.kind, it.title).then(function (d) {
+      tmCtl.done = true; if (!alive() || !d) { if (alive() && !bd.className.match(/on/) && prov && prov.backdrop) banner(prov.backdrop); return; }
+      tm = d; paint(); credit.style.display = "block"; if (d.backdrop) banner(d.backdrop); else if (prov && prov.backdrop) banner(prov.backdrop); if (d.poster) lateImg(cover, d.poster, true);
+    });
   }
   function openSearch() {
     if (!S.cfg) { notice("Conexão com o provedor indisponível."); return; }
@@ -427,7 +489,7 @@
           var row = h("div", "row"); out.appendChild(h("h3", "", ["TV ao vivo", "Filmes", "Séries"][k])); out.appendChild(row);
           found.forEach(function (it) {
             var b = h("button", "tile res f"), a = h("span", "art", initials(it.title)); b.type = "button"; logo(a, it.logo, function () {}); b.appendChild(a); b.appendChild(h("strong", "", it.title));
-            b.onclick = function () { if (it.kind === "movie") openInfo(it); else if (it.kind === "series") { $("ov").classList.add("hidden"); openFromHome(it); } else { $("ov").classList.add("hidden"); if (openOv.from) openOv.from.focus(); playLive(it); } };
+            b.onclick = function () { if (it.kind === "movie" || it.kind === "series") openInfo(it); else { $("ov").classList.add("hidden"); if (openOv.from) openOv.from.focus(); playLive(it); } };
             row.appendChild(b);
           });
         });
@@ -447,7 +509,7 @@
   function poster(it) {
     var b = h("button", "poster f"), art = h("span", "art"), ph = h("b", "", initials(it.title)); b.type = "button"; art.appendChild(ph); logo(art, it.logo, function () {});
     b.appendChild(art); b.appendChild(h("strong", "", it.title));
-    b.onclick = function () { if (it.kind === "series") openSeries(it); else if (it.kind === "live") playLive(it); else openInfo(it); };
+    b.onclick = function () { if (it.kind === "live") playLive(it); else openInfo(it); };
     favorable(b, it); return b;
   }
   function chanRow(it) {
@@ -483,7 +545,7 @@
     }).catch(function (e) { notice(e.message); });
   }
   function showEpisodes(s, eps, season) {
-    var g = $("grid"); g.innerHTML = ""; $("grid-title").textContent = s.title + " · Temporada " + season;
+    var g = $("grid"); g.innerHTML = ""; g.className = "eps"; $("grid-title").textContent = s.title + " · Temporada " + season;
     var list = eps.filter(function (e) { return e.season === season; }).sort(function (a, b) { return a.num - b.num; });
     $("grid-count").textContent = list.length + (list.length === 1 ? " episódio" : " episódios");
     list.forEach(function (e) {
@@ -496,11 +558,30 @@
       b.appendChild(h("span", "epplot", e.plot || ""));
       b.onclick = function () { playEpisode(s, list, list.indexOf(e)); }; g.appendChild(b);
     });
-    paintEps();
+    paintEps(); showEpisodes.cur = season; tmdbEps(s, season);
     /* foco no episódio onde parou (ou no primeiro) */
     var last = (progAll().last || {})[s.id], f = g.firstChild;
     Array.prototype.forEach.call(g.children, function (b) { if (last && b.ep && b.ep.id === last.ep) f = b; });
     if (f) { f.focus(); if (f.scrollIntoView) f.scrollIntoView({ block: "nearest", inline: "nearest" }); }
+  }
+  /* completa cada episódio com o que o provedor não mandou: foto de cena, nome e sinopse do TMDB */
+  function tmdbEps(s, season) {
+    if (TM.off) return;
+    tmdbFind("series", s.title).then(function (d) {
+      if (!d || !d.tmdbId) return null; var k = d.tmdbId + "_" + season;
+      if (TM.season[k]) return TM.season[k];
+      return authed("/tmdb/season?id=" + encodeURIComponent(d.tmdbId) + "&season=" + season).then(function (r) { return (TM.season[k] = (r && r.episodes) || {}); });
+    }).then(function (map) {
+      if (!map || S.series !== s || showEpisodes.cur !== season) return;
+      Array.prototype.forEach.call($("grid").children, function (b) {
+        var e = b.ep, t = e && map[e.num]; if (!t) return;
+        if (!e.img && t.still) { e.img = t.still; lateImg(b.querySelector(".art"), t.still, false); }
+        if (/^Epis[oó]dio \d+$/.test(e.title) && t.name) { e.title = t.name; b.querySelector("strong").textContent = e.num + ". " + t.name; }
+        var info = b.querySelector(".epinfo"), pl = b.querySelector(".epplot");
+        if (info && !info.textContent && t.runtime) info.textContent = t.runtime + " min";
+        if (pl && !pl.textContent && t.overview) pl.textContent = t.overview;
+      });
+    }).catch(function () {});
   }
   /* selos ASSISTIDO / PAROU AQUI / EM ANDAMENTO e barra de progresso em cada cartão da grade */
   function paintEps() {
@@ -520,7 +601,7 @@
   }
   function leaveSeries() {
     if (S.kind === "cont") { S.req++; S.series = null; S.seasons = null; setPane("home"); return; }
-    var b = S.back; S.req++; S.series = null; S.seasons = null;
+    var b = S.back; S.req++; S.series = null; S.seasons = null; $("grid").className = "";
     ["cats", "grid"].forEach(function (id) { var el = $(id); el.innerHTML = ""; b[id].forEach(function (n) { el.appendChild(n); }); });
     b.text.forEach(function (t) { $(t[0]).textContent = t[1]; });
     if (S.kind === "fav") { showFavs(S.favTab); focusSoon($("grid").firstChild || $("cats").querySelector(".on")); return; }
