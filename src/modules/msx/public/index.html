@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#090b14">
   <title>DeltaTV MSX</title>
   <link rel="icon" href="/img/delta-icon.png">
-  <link rel="stylesheet" href="/app.css?v=1.6.1">
+  <link rel="stylesheet" href="/app.css?v=1.7.0">
 </head>
 <body>
 <div id="stage">
@@ -34,12 +34,20 @@
   <!-- Início / Configurações -->
   <section id="main" class="screen hidden">
     <div id="home" class="pane">
-      <div id="hero"><div class="shade-l"></div><div class="shade-b"></div>
-        <img class="logo" src="/img/delta-logo.jpg" alt="Delta TV">
-        <span id="h-kicker"></span><h1 id="h-title"></h1><p id="h-sub"></p><div id="dots"></div>
+      <div id="side">
+        <div id="brand"><span>DELTA</span><b>TV</b></div>
+        <div id="menu"></div>
+        <p id="side-foot"></p>
       </div>
-      <div id="cards"></div>
-      <div id="tiles"></div>
+      <div id="hero"><div class="shade-l"></div><div class="shade-b"></div>
+        <span id="h-kicker"></span><h1 id="h-title"></h1><p id="h-sub"></p>
+        <button id="h-btn" class="f" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg><em id="h-btn-t">Assistir</em></button>
+        <div id="dots"></div>
+      </div>
+      <div id="shelves">
+        <div id="cont-box"><h3>Continuar assistindo</h3><div id="cont" class="row"></div></div>
+        <h3>Explorar</h3><div id="cards" class="row"></div>
+      </div>
     </div>
     <div id="settings" class="pane hidden">
       <button id="set-home" class="btn f" type="button">← Início</button>
@@ -49,7 +57,7 @@
       <button id="exit-msx" class="btn f" type="button">Voltar ao MSX</button>
       <button id="del-list" class="btn danger f" type="button">Apagar lista deste aparelho</button>
       <button id="logout" class="btn f" type="button">Sair da conta</button>
-      <p class="foot">Delta TV v1.6.1 • Não vendemos conteúdo</p>
+      <p class="foot">Delta TV v1.7.0 • Não vendemos conteúdo</p>
     </div>
   </section>
 
@@ -107,6 +115,6 @@
 </div>
 <script src="/vendor/hls.min.js"></script>
 <script src="/vendor/mpegts.min.js"></script>
-<script src="/app.js?v=1.6.1"></script>
+<script src="/app.js?v=1.7.0"></script>
 </body>
 </html>

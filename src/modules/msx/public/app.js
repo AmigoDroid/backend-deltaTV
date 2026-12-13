@@ -86,13 +86,38 @@
   function getEpisodes(sid) {
     var k = "e" + sid; if (S.mem[k]) return Promise.resolve(S.mem[k]);
     return px("get_series_info", "&series_id=" + encodeURIComponent(sid)).then(function (d) {
-      var flat = [], eps = d && d.episodes;
-      function add(list, fb) { if (!Array.isArray(list)) return; list.forEach(function (e) { if (e && e.id != null) flat.push({ id: String(e.id), season: e.season != null ? parseInt(e.season, 10) || 0 : fb, num: parseInt(e.episode_num, 10) || 0, title: String(e.title || ""), ext: String(e.container_extension || "mp4").toLowerCase() }); }); }
+      var flat = [], byId = {}, byNum = {}, eps = d && d.episodes;
+      function add(list, fb) {
+        if (!Array.isArray(list)) return;
+        list.forEach(function (e) {
+          if (!e || e.id == null) return;
+          var inf = e.info || {}, season = e.season != null ? parseInt(e.season, 10) || 0 : fb, num = parseInt(e.episode_num, 10) || 0;
+          var ep = { id: String(e.id), season: season, num: num, title: String(e.title || ""), ext: String(e.container_extension || "mp4").toLowerCase(),
+            img: String(inf.movie_image || inf.cover_big || ""), dur: String(inf.duration || ""), plot: String(inf.plot || "") };
+          /* mesmo episódio repetido pelo provedor: junta numa linha só, aproveitando a miniatura/dados de qualquer uma */
+          var nk = season + "x" + num, at = byId.hasOwnProperty(ep.id) ? byId[ep.id] : (num > 0 && byNum.hasOwnProperty(nk) ? byNum[nk] : -1);
+          if (at >= 0) { var kept = flat[at]; if (!kept.img) kept.img = ep.img; if (!kept.dur) kept.dur = ep.dur; if (!kept.plot) kept.plot = ep.plot; if (!kept.title) kept.title = ep.title; return; }
+          flat.push(ep); byId[ep.id] = flat.length - 1; if (num > 0) byNum[nk] = flat.length - 1;
+        });
+      }
       if (Array.isArray(eps)) eps.forEach(function (g, i) { add(g, i + 1); });
       else if (eps && typeof eps === "object") Object.keys(eps).forEach(function (s) { add(eps[s], parseInt(s, 10) || 0); });
       return (S.mem[k] = flat);
     });
   }
+  /* ---------- progresso dos episódios (por aparelho e conta): posição, duração e último episódio de cada série ---------- */
+  function progKey() { var c = S.cfg || {}; return "deltatv-msx-prog-v1:" + c.baseUrl + ":" + c.username; }
+  function progAll() { try { var o = JSON.parse(localStorage.getItem(progKey()) || "null"); return o && typeof o === "object" ? o : { ep: {}, last: {} }; } catch (_) { return { ep: {}, last: {} }; } }
+  function progSave(o) { try { localStorage.setItem(progKey(), JSON.stringify(o)); } catch (_) {} }
+  function progPut(ep, series, pos, dur) {
+    var o = progAll(); o.ep = o.ep || {}; o.last = o.last || {};
+    var pct = dur > 0 ? Math.min(100, Math.round(pos / dur * 100)) : 0;
+    o.ep[ep.id] = { pos: Math.floor(pos), dur: Math.floor(dur || 0), pct: pct >= 95 ? 100 : pct, t: new Date().getTime() };
+    o.last[series.id] = { ep: ep.id, season: ep.season, num: ep.num, title: series.title, logo: series.logo, t: new Date().getTime() };
+    progSave(o);
+  }
+  function progPct(o, ep) { var r = o.ep && o.ep[ep.id]; if (!r) return 0; return r.pct >= 100 ? 100 : (r.pct > 0 ? r.pct : (r.pos > 10 ? 1 : 0)); }
+
   /* a página aberta por https só consegue tocar provedor https (conteúdo misto); por http usa-se http */
   function streamBase() { var c = S.cfg; return (location.protocol === "https:" && /^https:/i.test(c.originalBaseUrl || "")) ? c.originalBaseUrl : c.baseUrl; }
   function kindOf(ext) { ext = String(ext || "").toLowerCase(); return ext === "m3u8" ? "hls" : ext === "ts" ? "ts" : "file"; }
@@ -158,34 +183,67 @@
   };
   function svg(name) { return '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICON[name] + "</svg>"; }
   ICON.fav = '<path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8z"/>';
-  var TILES = [["fav", "Favoritos", 240], ["gear", "Configurações", 650]];
+  /* menu lateral igual ao do Roku: Início, TV ao vivo, Filmes, Séries, Favoritos, Configurações */
+  var MENU = [["home", "Início"], ["live", "TV ao vivo"], ["movie", "Filmes"], ["series", "Séries"], ["fav", "Favoritos"], ["gear", "Configurações"]];
   function buildTiles() {
-    var box = $("tiles"); box.innerHTML = "";
-    TILES.forEach(function (n) {
-      var b = h("button", "f"); b.type = "button"; b.innerHTML = svg(n[0]) + "<span>" + n[1] + "</span>";
-      b.onclick = function () { if (n[0] === "fav") openFavs(); else setPane("settings"); };
+    var box = $("menu"); box.innerHTML = "";
+    MENU.forEach(function (n) {
+      var b = h("button", "mi f" + (n[0] === "home" ? " on" : "")); b.type = "button"; b.innerHTML = svg(n[0]) + "<span>" + n[1] + "</span>";
+      b.onclick = function () { if (n[0] === "home") $("h-btn").focus(); else if (n[0] === "fav") openFavs(); else if (n[0] === "gear") setPane("settings"); else openKind(n[0]); };
       box.appendChild(b);
     });
+    $("side-foot").textContent = "Delta TV v1.7.0 • Não vendemos conteúdo";
   }
   function setPane(p) {
     var wasMain = S.screen === "main", from = S.homeFocus;
     if (wasMain && S.pane === "home" && p !== "home") from = S.homeFocus = document.activeElement;
     S.req++; S.pane = p; if (p === "settings") listInfo(); if (!wasMain) show("main"); $("confirm").classList.add("hidden");
     $("home").classList.toggle("hidden", p !== "home"); $("settings").classList.toggle("hidden", p !== "settings");
-    focusSoon(p === "home" ? (from && $("home").contains(from) ? from : $("cards").firstChild) : $("exit-msx"));
+    if (p === "home") { paintCont(); showSlide(slide); }
+    focusSoon(p === "home" ? (from && $("home").contains(from) ? from : $("h-btn")) : $("exit-msx"));
   }
 
-  /* início: banner rotativo + 3 cartões (igual ao Roku) */
+  /* início: banner rotativo (botão Assistir/Continuar) + prateleiras "Continuar assistindo" e "Explorar" (igual ao Roku) */
   var SLIDES = [
-    ["hero0.jpg", "DELTA TV", "Bem-vindo ao Delta TV", "Seu entretenimento em um só lugar."], ["hero1.jpg", "AO VIVO", "TV ao vivo", "Seus canais favoritos, a qualquer hora."],
-    ["hero2.jpg", "FILMES", "Cinema na sua sala", "Explore o catálogo completo."], ["hero3.jpg", "SÉRIES", "Maratone suas séries", "Continue de onde parou."]
+    ["hero0.jpg", "DELTA TV", "Bem-vindo ao Delta TV", "Seu entretenimento em um só lugar.", "cont"], ["hero1.jpg", "AO VIVO", "TV ao vivo", "Seus canais favoritos, a qualquer hora.", "live"],
+    ["hero2.jpg", "FILMES", "Cinema na sua sala", "Explore o catálogo completo.", "movie"], ["hero3.jpg", "SÉRIES", "Maratone suas séries", "Continue de onde parou.", "series"]
   ];
   var CARDS = [["live", "TV ao vivo", "Assista aos canais", "#b9a6ff", 36], ["movie", "Filmes", "Explore o catálogo", "#7fb3ff", 445], ["series", "Séries", "Maratone temporadas", "#f08cff", 854]];
   var slide = 0;
   function showSlide(i) {
     slide = i % SLIDES.length; var s = SLIDES[slide];
     $("hero").style.backgroundImage = "url(/img/" + s[0] + ")"; $("h-kicker").textContent = s[1]; $("h-title").textContent = s[2]; $("h-sub").textContent = s[3];
+    $("h-btn-t").textContent = s[4] === "cont" && contList().length ? "Continuar" : "Assistir";
     Array.prototype.forEach.call($("dots").children, function (d, n) { d.className = n === slide ? "on" : ""; });
+  }
+  function heroGo() {
+    var a = SLIDES[slide][4];
+    if (a === "cont") { var c = contList(); if (c.length) { openFromHome(c[0]); return; } a = "live"; }
+    openKind(a);
+  }
+  /* séries em andamento (mais recentes primeiro), vindas do progresso salvo neste aparelho */
+  function contList() {
+    var l = progAll().last || {}, out = [];
+    Object.keys(l).forEach(function (id) { var r = l[id]; if (r && r.title) out.push({ kind: "series", id: id, title: r.title, logo: r.logo, ep: r.ep, season: r.season, num: r.num, t: r.t || 0 }); });
+    out.sort(function (a, b) { return b.t - a.t; }); return out.slice(0, 10);
+  }
+  function paintCont() {
+    if (!S.cfg) return;
+    var list = contList(), box = $("cont"), o = progAll(); box.innerHTML = ""; $("cont-box").style.display = list.length ? "block" : "none";
+    list.forEach(function (it) {
+      var b = h("button", "wide f"), art = h("span", "art", initials(it.title)), bar = h("span", "epbar"), fill = h("i"), r = (o.ep || {})[it.ep], pct = r ? (r.pct >= 100 ? 100 : r.pct) : 0;
+      b.type = "button"; logo(art, it.logo, function () {}); b.appendChild(art); b.appendChild(h("strong", "", it.title));
+      b.appendChild(h("small", "", "T" + it.season + " • E" + it.num + (pct >= 100 ? "  •  ASSISTIDO" : pct > 1 ? "  •  " + pct + "%" : "")));
+      fill.style.width = pct + "%"; if (pct >= 100) fill.className = "done"; bar.appendChild(fill); bar.style.display = pct > 1 ? "block" : "none"; b.appendChild(bar);
+      b.onclick = function () { openFromHome(it); }; box.appendChild(b);
+    });
+  }
+  /* abre uma série direto da Início; Voltar devolve para a Início */
+  function openFromHome(s) {
+    if (!S.cfg) { notice("Conexão com o provedor indisponível."); return; }
+    S.req++; S.kind = "cont"; S.series = null; S.seasons = null; S.catId = null; show("cat");
+    ["cat-title", "cat-count", "grid-title", "grid-count", "cat-empty"].forEach(function (id) { $(id).textContent = ""; });
+    $("cats").innerHTML = ""; $("grid").innerHTML = ""; openSeries({ kind: "series", id: s.id, title: s.title, logo: s.logo });
   }
   function buildHome() {
     var d = $("dots"); d.innerHTML = ""; SLIDES.forEach(function () { d.appendChild(document.createElement("i")); });
@@ -194,6 +252,7 @@
       var b = h("button", "card f"); b.type = "button"; b.style.backgroundImage = "url(/img/card" + i + ".png)"; b.style.color = k[3];
       b.innerHTML = svg(k[0]) + "<b style='color:#fff'>" + k[1] + "</b><small>" + k[2] + "</small><em style='color:#fff'>›</em>"; b.onclick = function () { openKind(k[0]); }; c.appendChild(b);
     });
+    $("h-btn").onclick = heroGo;
     showSlide(0); if (!buildHome.t) buildHome.t = setInterval(function () { if (S.screen === "main" && S.pane === "home") showSlide(slide + 1); }, 7000);
   }
 
@@ -276,16 +335,38 @@
     var list = eps.filter(function (e) { return e.season === season; }).sort(function (a, b) { return a.num - b.num; });
     $("grid-count").textContent = list.length + (list.length === 1 ? " episódio" : " episódios");
     list.forEach(function (e) {
-      var b = h("button", "poster ep f"), art = h("span", "art", "E" + (e.num || "")); b.type = "button"; b.appendChild(art); b.appendChild(h("strong", "", e.title || "Episódio " + e.num));
+      var b = h("button", "poster ep f"), art = h("span", "art", "E" + (e.num || "")), bd = h("span", "epbadge"), bar = h("span", "epbar"), fill = h("i");
+      b.type = "button"; bar.appendChild(fill); b.ep = e; b.badge = bd; b.fill = fill; b.bar = bar;
+      if (e.img) logo(art, e.img, function () {});
+      art.appendChild(bd); art.appendChild(bar); b.appendChild(art);
+      b.appendChild(h("strong", "", (e.num ? e.num + ". " : "") + (e.title || "Episódio " + e.num)));
+      b.appendChild(h("span", "epinfo", e.dur || e.plot || ""));
       b.onclick = function () { playEpisode(s, list, list.indexOf(e)); }; g.appendChild(b);
     });
-    var f = g.firstChild; if (f) f.focus();
+    paintEps();
+    /* foco no episódio onde parou (ou no primeiro) */
+    var last = (progAll().last || {})[s.id], f = g.firstChild;
+    Array.prototype.forEach.call(g.children, function (b) { if (last && b.ep && b.ep.id === last.ep) f = b; });
+    if (f) { f.focus(); if (f.scrollIntoView) f.scrollIntoView({ block: "nearest", inline: "nearest" }); }
+  }
+  /* selos ASSISTIDO / PAROU AQUI / EM ANDAMENTO e barra de progresso em cada cartão da grade */
+  function paintEps() {
+    if (!S.series) return; var o = progAll(), last = (o.last || {})[S.series.id];
+    Array.prototype.forEach.call($("grid").children, function (b) {
+      if (!b.ep || !b.badge) return;
+      var pct = progPct(o, b.ep), isLast = !!last && last.ep === b.ep.id, cap = "";
+      if (pct >= 100) cap = "ASSISTIDO"; else { if (isLast) cap = "PAROU AQUI"; else if (pct > 0) cap = "EM ANDAMENTO"; if (pct > 1) cap += "  " + pct + "%"; }
+      b.badge.textContent = cap; b.badge.className = "epbadge" + (cap ? " on" : "") + (pct >= 100 ? " done" : "");
+      b.bar.style.display = pct > 1 ? "block" : "none"; b.fill.style.width = (pct > 100 ? 100 : pct) + "%"; b.fill.className = pct >= 100 ? "done" : "";
+    });
   }
   function playEpisode(s, list, i) {
-    var e = list[i];
+    var e = list[i], r = (progAll().ep || {})[e.id];
+    S.epNext = { ep: e, series: s, at: (r && r.pct < 100 && r.pos > 10) ? r.pos : 0, saved: 0 };
     play(s.title, [cand("series", e.id, e.ext)], false, s, { list: list, at: i, open: function (n) { playEpisode(s, list, n); } }, "Temporada " + e.season + "  •  Episódio " + e.num + (e.title ? "  •  " + e.title : ""));
   }
   function leaveSeries() {
+    if (S.kind === "cont") { S.req++; S.series = null; S.seasons = null; setPane("home"); return; }
     var b = S.back; S.req++; S.series = null; S.seasons = null;
     ["cats", "grid"].forEach(function (id) { var el = $(id); el.innerHTML = ""; b[id].forEach(function (n) { el.appendChild(n); }); });
     b.text.forEach(function (t) { $(t[0]).textContent = t[1]; });
@@ -364,6 +445,7 @@
   /* zap = { list, at, open(i) }: canais da lista atual ou episódios da temporada */
   function play(title, cands, live, item, zap, sub) {
     if (S.screen !== "player") { S.req++; S.from = S.screen; S.opener = document.activeElement; }
+    S.ep = S.epNext || null; S.epNext = null;
     S.item = item; S.cands = cands; S.zap = zap || null; PL.live = !!live; PL.log = []; PL.q = buildQueue(cands);
     $("player-title").textContent = title;
     $("osd-sub").textContent = (live ? "● AO VIVO" : sub || "Filme") + (live && zap ? "  •  Canal " + (zap.at + 1) + " de " + zap.list.length : "");
@@ -386,6 +468,7 @@
       Array.prototype.forEach.call($("chans").children, function (b) { if (b.item && it && b.item.id === it.id) o = b; });
       if (it) preview(it);
     }
+    S.ep = null; if (S.series) paintEps();
     focusSoon(o); if (o && o.scrollIntoView) o.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   /* painel de informações: some após 5s tocando; qualquer tecla, ponteiro ou toque traz de volta */
@@ -419,8 +502,12 @@
     v.addEventListener("timeupdate", function () {
       var d = v.duration; if (PL.live || !isFinite(d) || !d) return;
       $("t-fill").style.width = (v.currentTime / d * 100) + "%"; $("t-cur").textContent = mmss(v.currentTime); $("t-dur").textContent = mmss(d);
+      var c = S.ep; if (c && v.currentTime > 3 && Math.abs(v.currentTime - c.saved) >= 5) { c.saved = v.currentTime; progPut(c.ep, c.series, v.currentTime, d); }
     });
-    v.addEventListener("ended", showOsd);
+    v.addEventListener("loadedmetadata", function () {
+      var c = S.ep; if (c && c.at > 0 && isFinite(v.duration) && c.at < v.duration - 30) { try { v.currentTime = c.at; notice("Continuando de " + mmss(c.at)); } catch (_) {} } if (c) c.at = 0;
+    });
+    v.addEventListener("ended", function () { var c = S.ep; if (c && v.duration) progPut(c.ep, c.series, v.duration, v.duration); showOsd(); });
     ["mousemove", "touchstart"].forEach(function (n) { $("player").addEventListener(n, showOsd); });
     v.addEventListener("click", function () { if (osdOn()) hideOsd(); else showOsd(); });
     $("p-play").onclick = function () { toggle(); showOsd(); };

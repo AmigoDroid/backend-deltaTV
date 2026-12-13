@@ -36,27 +36,47 @@ button,input{font:inherit;color:inherit}
 
 .pane{position:absolute;top:0;right:0;bottom:0;left:0;overflow:auto}
 
-/* início */
-#hero{position:absolute;left:0;top:0;width:100%;height:350px;background:#101321 center/cover no-repeat}
-#hero .logo{position:absolute;right:36px;top:24px;width:160px;height:120px;border:1px solid rgba(255,255,255,.18)}
+/* início — mesmo desenho da tela inicial do Roku (menu lateral, banner, prateleiras), sobre o fundo das grades */
+#home{background:linear-gradient(rgba(9,11,20,.18),rgba(9,11,20,.18)),#090b14 url(/img/grid-bg.jpg) center/cover no-repeat;overflow:hidden}
+#side{position:absolute;left:0;top:0;bottom:0;width:240px;background:rgba(16,19,33,.94);border-right:1px solid #1e2038}
+#brand{position:absolute;left:36px;top:26px;font-size:32px;font-weight:800;letter-spacing:.5px;line-height:44px;white-space:nowrap}
+#brand b{margin-left:10px;color:#8a6cff}
+#menu{position:absolute;left:0;top:116px;width:240px}
+.mi{display:block;position:relative;width:216px;height:49px;margin:0 0 8px 12px;padding:0 0 0 56px;border:0;border-radius:12px;background:transparent;text-align:left;font-size:18px;font-weight:600;color:#c3c7d8;cursor:pointer}
+.mi svg{position:absolute;left:14px;top:11px;width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.mi.on{background:#3b2f7a;color:#fff}
+.mi:focus{background:#6b47e6;color:#fff;box-shadow:0 0 0 3px #b9a6ff}
+#side-foot{position:absolute;left:36px;right:16px;bottom:18px;margin:0;font-size:11px;line-height:15px;color:#7f879f}
+#hero{position:absolute;left:240px;top:0;width:1020px;height:272px;background:#101321 center/cover no-repeat;overflow:hidden}
 .shade-l{position:absolute;top:0;right:0;bottom:0;left:0;background:linear-gradient(90deg,rgba(9,11,20,.92),rgba(9,11,20,.35) 60%,transparent)}
 .shade-b{position:absolute;left:0;right:0;bottom:0;height:130px;background:linear-gradient(transparent,#090b14)}
-#hero span{position:absolute;left:38px;top:98px;font-size:20px;font-weight:700;color:#b9a6ff;letter-spacing:1px}
-#hero h1{position:absolute;left:38px;top:124px;margin:0;width:760px;font-size:46px;line-height:62px}
-#hero p{position:absolute;left:38px;top:194px;margin:0;width:700px;font-size:22px;color:#c3c7d8}
-#dots{position:absolute;left:38px;top:290px;display:flex;gap:8px}
-#dots i{width:10px;height:10px;border-radius:5px;background:#44476a}#dots i.on{width:28px;background:#6b47e6}
-#cards{position:absolute;left:36px;right:36px;top:362px;display:flex;justify-content:center;gap:19px}
-#cards .card{position:relative;flex:1;max-width:480px;height:179px;border:0;border-radius:14px;padding:0;text-align:left;background:#141830 center/cover no-repeat;cursor:pointer;overflow:hidden}
-.card svg{position:absolute;left:22px;top:18px;width:36px;height:36px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.card b{position:absolute;left:22px;top:90px;font-size:26px}
-.card small{position:absolute;left:22px;top:130px;font-size:17px;color:#d5d8e8}
-.card em{position:absolute;right:20px;top:128px;font-style:normal;font-size:22px}
-
-#tiles{position:absolute;left:36px;right:36px;top:568px;display:flex;justify-content:center;gap:20px}
-#tiles button{width:390px;height:112px;display:flex;align-items:center;justify-content:center;gap:16px;border:1px solid #252c43;border-radius:14px;background:#141830;font-size:24px;font-weight:700;cursor:pointer}
-#tiles button:focus{background:#6b47e6;border-color:#fff}
-#tiles svg{width:34px;height:34px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#hero>span{position:absolute;left:38px;top:50px;font-size:18px;font-weight:800;color:#b9a6ff;letter-spacing:1px}
+#hero h1{position:absolute;left:38px;top:72px;margin:0;width:700px;font-size:40px;line-height:52px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#hero p{position:absolute;left:38px;top:132px;margin:0;width:640px;max-height:56px;overflow:hidden;font-size:20px;line-height:28px;color:#d5d8e8}
+#h-btn{position:absolute;left:38px;top:204px;width:156px;height:40px;padding:0 0 0 44px;border:0;border-radius:20px;background:#6b47e6;text-align:left;font-size:18px;font-weight:700;cursor:pointer}
+#h-btn svg{position:absolute;left:16px;top:12px;width:16px;height:16px;fill:#fff}
+#h-btn em{font-style:normal;line-height:40px}
+#h-btn:focus{box-shadow:0 0 0 3px #fff;background:#7a58f0}
+#dots{position:absolute;left:38px;top:258px;display:flex}
+#dots i{display:block;width:8px;height:8px;margin-right:8px;border-radius:4px;background:#44476a}#dots i.on{width:26px;background:#6b47e6}
+#shelves{position:absolute;left:240px;top:272px;right:20px;bottom:0;padding:10px 0 0 36px;overflow:hidden}
+#shelves h3{margin:0 0 8px;font-size:20px;line-height:28px;font-weight:800;color:#fff}
+#cont-box{margin-bottom:14px}
+.row{display:flex;overflow-x:auto;overflow-y:hidden;padding:4px 4px 6px 0;margin-left:-4px;padding-left:4px}
+.row::-webkit-scrollbar{display:none}
+.wide{position:relative;flex:none;width:300px;height:124px;margin-right:16px;padding:0;border:0;border-radius:14px;background:#141830;text-align:left;overflow:hidden;cursor:pointer}
+.wide .art{position:absolute;left:0;top:0;width:84px;height:124px;background:#0b0d1a;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:800;color:#44476a}
+.wide .art img{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover}
+.wide strong{position:absolute;left:98px;top:14px;width:190px;max-height:44px;overflow:hidden;font-size:17px;line-height:22px}
+.wide small{position:absolute;left:98px;top:72px;width:190px;font-size:13px;font-weight:700;color:#b9a6ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wide .epbar{position:absolute;display:block;left:98px;right:14px;bottom:14px;height:5px;border-radius:3px;background:rgba(255,255,255,.18)}
+.wide .epbar i{display:block;height:5px;width:0;border-radius:3px;background:#8a6cff}.wide .epbar i.done{background:#46d27a}
+.wide:focus{background:#3b2f7a;box-shadow:0 0 0 4px #fff}
+#cards .card{position:relative;flex:none;width:312px;height:150px;margin-right:16px;border:0;border-radius:14px;padding:0;text-align:left;background:#141830 center/cover no-repeat;cursor:pointer;overflow:hidden}
+.card svg{position:absolute;left:22px;top:14px;width:32px;height:32px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.card b{position:absolute;left:22px;top:70px;font-size:24px}
+.card small{position:absolute;left:22px;top:104px;font-size:16px;color:#d5d8e8}
+.card em{position:absolute;right:20px;top:100px;font-style:normal;font-size:22px}
 #cards .card:focus{box-shadow:0 0 0 4px #fff}
 
 /* configurações */
@@ -151,15 +171,19 @@ button,input{font:inherit;color:inherit}
 .compact .login-copy .logo{width:160px;height:120px}
 .compact .login-copy h1{font-size:30px;margin:16px 0 8px}.compact .login-copy p{font-size:16px}
 .compact .login-card{left:16px;right:16px;top:370px;width:auto;margin-bottom:20px;padding:22px}
-.compact #hero{position:relative;height:280px}
-.compact #hero .logo{right:12px;top:12px;width:112px;height:84px}
-.compact #hero h1{left:20px;right:20px;width:auto;top:110px;font-size:30px;line-height:36px}
-.compact #hero span{left:20px;top:80px}.compact #hero p{left:20px;right:20px;width:auto;top:190px;font-size:17px}
-.compact #dots{left:20px;top:250px}
-.compact #cards{position:static;flex-direction:column;align-items:stretch;gap:12px;padding:0 16px}
-.compact #cards .card{flex:none;max-width:none;width:100%}
-.compact #tiles{position:static;padding:12px 16px 20px;gap:12px}
-.compact #tiles button{flex:1;min-width:0;height:90px;flex-direction:column;gap:6px;font-size:18px}
+.compact #home{overflow:auto}
+.compact #side{position:static;width:auto;height:auto;padding:12px 0 8px;border:0;border-bottom:1px solid #1e2038}
+.compact #brand{position:static;padding:0 16px 8px}
+.compact #menu{position:static;width:auto;display:flex;overflow-x:auto;padding:0 8px}
+.compact .mi{flex:none;width:auto;margin:0 6px 0 0;padding:0 16px 0 48px}
+.compact #side-foot{display:none}
+.compact #hero{position:relative;left:0;width:100%;height:250px}
+.compact #hero h1{left:20px;width:auto;right:20px;font-size:28px}
+.compact #hero p{left:20px;width:auto;right:20px;font-size:16px;line-height:22px}
+.compact #h-btn{left:20px}.compact #dots{left:20px}
+.compact #shelves{position:static;padding:10px 16px 20px}
+.compact #cards{display:block;overflow:visible}
+.compact #cards .card{width:100%;margin:0 0 12px}
 .compact .side2{width:100%;height:150px;bottom:auto;border:0}
 .compact .side2 h2{left:16px;top:16px}.compact .side2 small{left:16px;top:52px}
 .compact #cats,.compact #lcats{left:12px;right:12px;width:auto;top:82px;bottom:auto;height:58px;display:flex;gap:8px;overflow-x:auto;padding:4px}
@@ -194,12 +218,22 @@ button,input{font:inherit;color:inherit}
 
 /* TVs Samsung/LG mais antigas (Chromium < 84): sem "gap" em flexbox */
 @supports not (top:max(1px,2px)){
-.brand>*+*{margin-left:10px}#dots>*+*{margin-left:8px}#cards>*+*{margin-left:19px}#tiles>*+*{margin-left:20px}
-#tiles button>*+*{margin-left:16px}.chan>*+*{margin-left:12px}.osd-top>*+*{margin-left:18px}#timeline>*+*{margin-left:14px}.controls>*+*{margin-left:12px}
-.compact #cards>*+*{margin-left:0;margin-top:12px}.compact #tiles>*+*{margin-left:12px}.compact #tiles button>*+*{margin-left:0;margin-top:6px}.compact #cats>*+*,.compact #lcats>*+*{margin-left:8px}
+.brand>*+*{margin-left:10px}.chan>*+*{margin-left:12px}.osd-top>*+*{margin-left:18px}#timeline>*+*{margin-left:14px}.controls>*+*{margin-left:12px}
+.compact #cats>*+*,.compact #lcats>*+*{margin-left:8px}
 }
 /* sem CSS Grid (Chromium < 57) */
 @supports not (display:grid){
 #grid{display:flex;flex-wrap:wrap;align-content:flex-start}#grid>*{margin:0 18px 14px 0}
 #list-info{display:block}#list-info dt{float:left;clear:left;margin-right:20px}#list-info dd{overflow:hidden}
 }
+
+/* séries: miniatura, selo de progresso e barra (build 122) */
+.poster.ep .art{background:#141830}
+.poster .epbadge{display:none;position:absolute;left:6px;top:6px;padding:3px 7px;border-radius:6px;background:rgba(9,11,20,.82);color:#b9a6ff;font-size:11px;font-weight:800;letter-spacing:.3px}
+.poster .epbadge.on{display:block}
+.poster .epbadge.done{color:#46d27a}
+.poster .epbar{display:none;position:absolute;left:0;right:0;bottom:0;height:5px;background:rgba(255,255,255,.18)}
+.poster .epbar i{display:block;height:5px;width:0;background:#8a6cff}
+.poster .epbar i.done{background:#46d27a}
+.poster .epinfo{display:block;margin-top:2px;font-size:12px;line-height:15px;max-height:15px;overflow:hidden;color:#8d90b3}
+.poster.ep{height:300px}

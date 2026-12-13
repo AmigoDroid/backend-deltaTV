@@ -258,6 +258,7 @@ export function createDeviceWebSocketServer() {
           peer.pendingProbe = null;
         }
       } else if (validDeviceAction(msg)) {
+        const actor = peer; // cleanup() zera 'peer' se o socket fechar durante o await
         const now = Date.now();
         if (now - peer.rateWindowAt > 10000) { peer.rateWindowAt = now; peer.rateCount = 0; }
         peer.rateCount++;
@@ -271,17 +272,17 @@ export function createDeviceWebSocketServer() {
           safeSend(ws, {type: 'action-error', action: msg.type, code: 'RATE_LIMIT'}); return;
         }
         if (msg.type === 'lists-sync') peer.lastListsSync = Date.now();
-        peer.pendingActions++;
+        actor.pendingActions++;
         try {
           const result = msg.type === 'lists-sync'
-            ? { type: 'lists-sync-result', ...(await syncDeviceLists(peer, msg, clientIp(req))) }
-            : await executeDeviceAction(peer, msg);
+            ? { type: 'lists-sync-result', ...(await syncDeviceLists(actor, msg, clientIp(req))) }
+            : await executeDeviceAction(actor, msg);
           if (ws.readyState === WebSocket.OPEN) safeSend(ws, result);
         } catch (e) {
           const status = Number(e?.status || e?.statusCode || 500);
           if (ws.readyState === WebSocket.OPEN) safeSend(ws, {type:'action-error', action: msg.type === 'action' ? msg.action : msg.type,
             commandId: msg.commandId || null, code: status < 500 ? String(e.code || 'DENIED') : 'FAILED' });
-        } finally { peer.pendingActions--; }
+        } finally { actor.pendingActions--; }
       } else if (msg?.type !== 'ping') {
         ws.close(1008, 'Unsupported action');
       } else safeSend(ws, { type: 'pong' });
