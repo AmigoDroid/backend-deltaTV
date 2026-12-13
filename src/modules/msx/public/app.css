@@ -268,8 +268,8 @@ button,input{font:inherit;color:inherit}
 #ov.info.hasbd{background:#090b14}#ov.info.hasbd:before{display:none}
 #ov.info .ibd{position:absolute;left:0;top:0;width:1280px;height:720px;background:center top/cover no-repeat;opacity:0;transition:opacity .7s}
 #ov.info .ibd.on{opacity:1}
-#ov.info .ibd.soft{opacity:.55;-webkit-filter:blur(16px);filter:blur(16px);transform:scale(1.15)}
-#ov.info .ibd:after{content:"";position:absolute;left:0;top:0;right:0;bottom:0;background:linear-gradient(90deg,rgba(9,11,20,.96) 0,rgba(9,11,20,.88) 32%,rgba(9,11,20,.55) 62%,rgba(9,11,20,.08) 100%),linear-gradient(0deg,#090b14 0,rgba(9,11,20,.85) 22%,rgba(9,11,20,0) 55%)}
+#ov.info .ibd.soft{opacity:.55;-webkit-filter:blur(8px);filter:blur(8px);transform:scale(1.08)}
+#ov.info .ibd:after{content:"";position:absolute;left:0;top:0;right:0;bottom:0;background:linear-gradient(90deg,rgba(9,11,20,.96) 0,rgba(9,11,20,.88) 32%,rgba(9,11,20,.28) 62%,rgba(9,11,20,.04) 100%),linear-gradient(0deg,#090b14 0,rgba(9,11,20,.85) 22%,rgba(9,11,20,0) 55%)}
 #ov.info .cover{position:absolute;left:64px;top:84px;width:240px;height:360px;border-radius:14px;overflow:hidden;background:#141830;display:flex;align-items:center;justify-content:center;font-size:54px;font-weight:800;color:#8d90b3;box-shadow:0 14px 40px rgba(0,0,0,.65),0 0 0 1px rgba(255,255,255,.08)}
 #ov.info .cover img{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover}
 #ov.info .body{position:absolute;left:340px;top:84px;width:860px;height:360px;overflow:hidden}

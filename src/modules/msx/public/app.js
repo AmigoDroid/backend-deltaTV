@@ -490,7 +490,7 @@
     }
     var hasBanner = false;
     function banner(url, soft) {
-      var u = imgSrc(url); if (!u || (hasBanner && soft)) return; var im = new Image();
+      var u = imgSrc(String(url || "").replace("image.tmdb.org/t/p/w780/", "image.tmdb.org/t/p/w1280/")); if (!u || (hasBanner && soft)) return; var im = new Image();
       im.onload = function () { if (!alive() || (hasBanner && soft)) return; if (!soft) hasBanner = true; bd.style.backgroundImage = 'url("' + u.replace(/"/g, "%22") + '")'; bd.className = "ibd on" + (soft ? " soft" : ""); o.classList.add("hasbd"); };
       im.src = u;
     }
