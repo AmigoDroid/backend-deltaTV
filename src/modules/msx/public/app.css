@@ -340,3 +340,4 @@ button,input{font:inherit;color:inherit}
 .compact #ov.info .acts{position:relative;left:auto;top:auto;z-index:1;padding:16px 20px 0}.compact #ov.info .acts .btn{margin-bottom:10px}
 .compact #ov.info .tmdb{position:relative;left:auto;top:auto;z-index:1;padding:4px 20px 24px}
 .compact #ov.info .recs{position:relative;left:auto;top:auto;right:auto;padding:0 20px 24px}
+#ov.info .rc .poster.na{opacity:.4}#ov.info .rc .poster.na:focus{opacity:.85}

@@ -207,7 +207,7 @@ export async function tmdbDetails({ kind, title, year }, opts = {}) {
   const q = cleanTitle(title);
   if (!q) return null;
   const y = year && validYear(year) ? String(year) : yearOf(title);
-  const key = `d|${tv ? "tv" : "movie"}|${canonical(q)}|${y}`;
+  const key = `d2|${tv ? "tv" : "movie"}|${canonical(q)}|${y}`;
   const hit = recall(key);
   if (hit) return hit.value;
   return once(key, async () => {

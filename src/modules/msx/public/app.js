@@ -468,11 +468,12 @@
     }
     /* recomendações: só do TMDB (recomendados + similares), na ordem dele, e só os que existem na lista do usuário (para dar para assistir) */
     function renderRecs() {
-      if (!alive()) return; var list = matchRecs(it, (tm && tm.recs) || [], poolOf(it.kind)).slice(0, 10);
+      if (!alive()) return; var all = matchRecs(it, (tm && tm.recs) || [], poolOf(it.kind)), have = all.filter(function (x) { return !x.na; }), list = have.concat(all.filter(function (x) { return x.na; })).slice(0, 10);
       recRow.innerHTML = ""; rec.style.display = list.length ? "block" : "none";
       list.forEach(function (x, n) {
         var wrap = h("span", "rc"), b = poster(x);
-        wrap.appendChild(h("i", "no", String(n + 1))); b.title = x.title; b.addEventListener("focus", function () { recName.textContent = cleanTitle(x.title); });
+        wrap.appendChild(h("i", "no", String(n + 1))); b.title = x.title; b.addEventListener("focus", function () { recName.textContent = cleanTitle(x.title) + (x.na ? " (fora da sua lista)" : ""); });
+        if (x.na) { b.item = null; b.classList.remove("isfav"); b.classList.add("na"); b.onclick = function () { notice("Este título não está na sua lista."); }; }
         wrap.appendChild(b); recRow.appendChild(wrap);
       });
     }
@@ -501,13 +502,15 @@
       if (k.indexOf("i" + kind + "_") === 0 || k === "all" + kind) S.mem[k].forEach(function (x) { if (x && !seen[x.id]) { seen[x.id] = 1; out.push(x); } });
     }); return out;
   }
-  function key(t) { return plain(cleanTitle(t)).replace(/[^a-z0-9]/g, ""); }
+  /* chave de comparação: sem acento, símbolos, qualidade/ano e (opcional) prefixo de idioma/país do provedor ("PT - ", "BR | ") */
+  function key(t, strip) { var c = cleanTitle(t); if (strip) c = c.replace(/^[A-Za-z]{2,3}\s*[|:\-–]\s+/, ""); return plain(c).replace(/[^a-z0-9]/g, ""); }
   function matchRecs(it, recs, list) {
-    var idx = {}, out = [], seen = {}; list.forEach(function (x) { if (x.id === it.id) return; var k = key(x.title); if (k && !idx[k]) idx[k] = x; });
+    var idx = {}, out = [], seen = {};
+    list.forEach(function (x) { if (x.id === it.id) return; [key(x.title), key(x.title, true)].forEach(function (k) { if (k && !idx.hasOwnProperty(k)) idx[k] = x; }); });
     recs.forEach(function (r) {
-      [r.title, r.original].some(function (n) {
-        var k = key(n || ""), x = k && idx[k]; if (!x) return false; if (!seen[x.id]) { seen[x.id] = 1; out.push({ kind: x.kind, id: x.id, title: x.title, ext: x.ext, logo: r.poster || x.logo }); } return true;
-      });
+      var hit = null; [r.title, r.original].forEach(function (n) { var k = n ? key(n) : ""; if (!hit && k && idx.hasOwnProperty(k)) hit = idx[k]; });
+      if (hit) { if (!seen[hit.id]) { seen[hit.id] = 1; out.push({ kind: hit.kind, id: hit.id, title: hit.title, ext: hit.ext, logo: r.poster || hit.logo }); } }
+      else if (r.title) out.push({ kind: it.kind, id: "tmdb-" + r.title, title: r.title, logo: r.poster, na: true });
     });
     return out;
   }
