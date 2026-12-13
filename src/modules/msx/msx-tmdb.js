@@ -172,12 +172,12 @@ const once = (key, work) => {
   return p;
 };
 
-export function allow(who, now = Date.now()) {
+export function allow(who, now = Date.now(), limit = RATE_PER_MIN) {
   const slot = hits.get(who) || { at: now, n: 0 };
   if (now - slot.at > 60_000) { slot.at = now; slot.n = 0; }
   slot.n++; hits.set(who, slot);
   if (hits.size > 2000) hits.delete(hits.keys().next().value);
-  if (slot.n > RATE_PER_MIN) throw new AppError(429, "TMDB_RATE_LIMITED", "Muitas consultas. Tente de novo em instantes.");
+  if (slot.n > limit) throw new AppError(429, "TMDB_RATE_LIMITED", "Muitas consultas. Tente de novo em instantes.");
 }
 
 /* ---------- operações ---------- */
@@ -221,4 +221,30 @@ export async function tmdbSeason({ id, season }, opts = {}) {
   });
 }
 
-export const forgetTmdbCache = () => { cache.clear(); inflight.clear(); hits.clear(); };
+/* ---------- imagens: o servidor busca no TMDB e entrega pelo mesmo endereço do app (a TV não precisa falar HTTPS com image.tmdb.org) ---------- */
+const IMG_SIZES = new Set(["w92", "w154", "w185", "w300", "w342", "w500", "w780", "w1280"]);
+const IMG_FILE = /^[A-Za-z0-9_-]{6,60}\.(jpg|png)$/;
+const IMG_MAX_ENTRIES = 120, IMG_MAX_BYTES = 1024 * 1024;
+const imgCache = new Map();
+
+/** { type, body } de uma imagem do TMDB, ou null se não existir. Só tamanhos e nomes de arquivo conhecidos. */
+export async function tmdbImage({ size, file }, { fetcher = safeGet } = {}) {
+  if (!IMG_SIZES.has(size) || !IMG_FILE.test(file)) throw new AppError(400, "MSX_PARAM_INVALID", "Imagem inválida.");
+  const key = `${size}/${file}`, hit = imgCache.get(key);
+  if (hit) { imgCache.delete(key); imgCache.set(key, hit); return hit; }
+  let res;
+  try { res = await fetcher(`${IMG}/${size}/${file}`, { headers: { "user-agent": UA, accept: "image/*" }, timeoutMs: 12000 }); }
+  catch (err) { if (err instanceof AppError && err.status === 400) throw err; throw new AppError(502, "TMDB_UNREACHABLE", "Não foi possível buscar a imagem."); }
+  try {
+    if (res.statusCode === 404) { res.resume(); return null; }
+    if (res.statusCode !== 200) { res.resume(); throw new AppError(502, "TMDB_UNREACHABLE", "Imagem indisponível."); }
+    const chunks = []; let n = 0;
+    for await (const c of res) { n += c.length; if (n > 4 * 1024 * 1024) { res.destroy(); throw new AppError(502, "TMDB_RESPONSE_TOO_LARGE", "Imagem grande demais."); } chunks.push(c); }
+    const body = Buffer.concat(chunks), type = /\.png$/.test(file) ? "image/png" : "image/jpeg";
+    const out = { type, body };
+    if (body.length <= IMG_MAX_BYTES) { imgCache.set(key, out); if (imgCache.size > IMG_MAX_ENTRIES) imgCache.delete(imgCache.keys().next().value); }
+    return out;
+  } finally { res.destroy(); }
+}
+
+export const forgetTmdbCache = () => { cache.clear(); inflight.clear(); hits.clear(); imgCache.clear(); };

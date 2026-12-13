@@ -12,3 +12,4 @@ Start parameter (MSX → Configurações → Start Parameter → Setup): host `x
 - Variável de ambiente: `TMDB_ACCESS_TOKEN` (token v4) **ou** `TMDB_API_KEY` (chave v3). Sem ela a tela usa só os dados do painel Xtream.
 - Fotos, nomes e sinopses dos episódios que o provedor não trouxe também vêm do TMDB.
 - Testes do servidor: `node --test modules/msx/msx-tmdb.test.js`.
+- As imagens do TMDB (capa, banner, fotos de episódio) são entregues pelo próprio servidor do app (`/api/v1/msx/tmdb/img/<tamanho>/<arquivo>`), então a TV não precisa acessar `image.tmdb.org` por HTTPS.

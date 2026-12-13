@@ -80,3 +80,16 @@ test("erros: sem credencial, 401 e limite por minuto", async () => {
   assert.throws(() => allow("x", 1000), (e) => e.status === 429);
   assert.doesNotThrow(() => allow("x", 70_000));
 });
+
+test("tmdbImage: só tamanhos/arquivos conhecidos, com cache", async () => {
+  forgetTmdbCache();
+  let n = 0;
+  const f = async () => { n++; const r = Readable.from([Buffer.from("JPEGDATA")]); r.statusCode = 200; return r; };
+  const { tmdbImage } = await import("./msx-tmdb.js");
+  const a = await tmdbImage({ size: "w780", file: "abc123XYZ.jpg" }, { fetcher: f });
+  assert.equal(a.type, "image/jpeg"); assert.equal(a.body.toString(), "JPEGDATA");
+  await tmdbImage({ size: "w780", file: "abc123XYZ.jpg" }, { fetcher: f });
+  assert.equal(n, 1);
+  await assert.rejects(tmdbImage({ size: "original", file: "abc123XYZ.jpg" }, { fetcher: f }), (e) => e.status === 400);
+  await assert.rejects(tmdbImage({ size: "w780", file: "../etc/passwd" }, { fetcher: f }), (e) => e.status === 400);
+});

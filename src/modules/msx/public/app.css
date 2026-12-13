@@ -266,9 +266,10 @@ button,input{font:inherit;color:inherit}
 #ov.info{overflow:hidden;background:#090b14 url(/img/grid-bg.jpg) center/cover no-repeat}
 #ov.info:before{content:"";position:absolute;left:0;top:0;right:0;bottom:0;background:rgba(9,11,20,.82)}
 #ov.info.hasbd{background:#090b14}#ov.info.hasbd:before{display:none}
-#ov.info .ibd{position:absolute;right:0;top:0;width:900px;height:470px;background:center/cover no-repeat;opacity:0;transition:opacity .6s}
+#ov.info .ibd{position:absolute;left:0;top:0;width:1280px;height:720px;background:center top/cover no-repeat;opacity:0;transition:opacity .7s}
 #ov.info .ibd.on{opacity:1}
-#ov.info .ibd:after{content:"";position:absolute;left:0;top:0;right:0;bottom:0;background:linear-gradient(90deg,#090b14 0,rgba(9,11,20,.72) 38%,rgba(9,11,20,.12) 100%),linear-gradient(0deg,#090b14 0,rgba(9,11,20,0) 45%)}
+#ov.info .ibd.soft{opacity:.55;-webkit-filter:blur(16px);filter:blur(16px);transform:scale(1.15)}
+#ov.info .ibd:after{content:"";position:absolute;left:0;top:0;right:0;bottom:0;background:linear-gradient(90deg,rgba(9,11,20,.96) 0,rgba(9,11,20,.88) 32%,rgba(9,11,20,.55) 62%,rgba(9,11,20,.08) 100%),linear-gradient(0deg,#090b14 0,rgba(9,11,20,.85) 22%,rgba(9,11,20,0) 55%)}
 #ov.info .cover{position:absolute;left:64px;top:84px;width:240px;height:360px;border-radius:14px;overflow:hidden;background:#141830;display:flex;align-items:center;justify-content:center;font-size:54px;font-weight:800;color:#8d90b3;box-shadow:0 14px 40px rgba(0,0,0,.65),0 0 0 1px rgba(255,255,255,.08)}
 #ov.info .cover img{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover}
 #ov.info .body{position:absolute;left:340px;top:84px;width:860px;height:372px;overflow:hidden}
@@ -320,7 +321,7 @@ button,input{font:inherit;color:inherit}
 
 /* informações em tela em pé / quase quadrada: capa em cima, texto e botões em coluna rolável */
 .compact #ov.info{width:100%;height:100%;overflow:auto}
-.compact #ov.info .ibd{width:100%;height:300px}
+.compact #ov.info .ibd{width:100%;height:340px}
 .compact #ov.info .cover{position:relative;z-index:1;left:auto;top:auto;width:150px;height:225px;margin:24px auto 12px;font-size:36px}
 .compact #ov.info .body{position:relative;left:auto;top:auto;z-index:1;width:auto;height:auto;overflow:visible;padding:0 20px}
 .compact #ov.info h1{font-size:28px;line-height:34px}

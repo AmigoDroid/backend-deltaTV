@@ -399,7 +399,12 @@
   /* ---------- TMDB: capa, banner, sinopse, nota, elenco (o servidor faz a busca; o token do TMDB nunca vem para a TV) ---------- */
   var TM = { off: false, mem: {}, season: {} };
   /* imagens do TMDB: http:// no app só-HTTP do MSX (igual ao resto das imagens); https:// se a própria página foi aberta por HTTPS */
-  function imgSrc(u) { return location.protocol === "https:" ? String(u || "") : http(u); }
+  /* imagens do TMDB passam pelo servidor do app (mesmo endereço/protocolo da página): a TV não precisa falar HTTPS com image.tmdb.org */
+  function imgSrc(u) {
+    var m = String(u || "").match(/image\.tmdb\.org\/t\/p\/(w\d+)\/([A-Za-z0-9_-]+\.(?:jpg|png))$/);
+    if (m) return API + "/tmdb/img/" + m[1] + "/" + m[2];
+    return location.protocol === "https:" ? String(u || "") : http(u);
+  }
   function cleanTitle(t) {
     return String(t || "").replace(/\[[^\]]*\]/g, " ").replace(/\.(mp4|mkv|avi|ts)$/i, " ")
       .replace(/\b(2160p|1080p|720p|480p|4k|uhd|fhd|hd|sd|web-?dl|webrip|blu-?ray|dublado|legendado|dual audio)\b/gi, " ")
@@ -460,18 +465,22 @@
       dir.innerHTML = cast.innerHTML = ""; if (dn) { dir.appendChild(h("b", "", (t.director ? t.directorLabel : "Direção") + ": ")); dir.appendChild(document.createTextNode(dn)); }
       if (cs) { cast.appendChild(h("b", "", "Elenco: ")); cast.appendChild(document.createTextNode(cs)); }
     }
-    function banner(url) {
-      var u = imgSrc(url); if (!u) return; var im = new Image();
-      im.onload = function () { if (!alive()) return; bd.style.backgroundImage = 'url("' + u.replace(/"/g, "%22") + '")'; bd.className = "ibd on"; o.classList.add("hasbd"); };
+    var hasBanner = false;
+    function banner(url, soft) {
+      var u = imgSrc(url); if (!u || (hasBanner && soft)) return; var im = new Image();
+      im.onload = function () { if (!alive() || (hasBanner && soft)) return; if (!soft) hasBanner = true; bd.style.backgroundImage = 'url("' + u.replace(/"/g, "%22") + '")'; bd.className = "ibd on" + (soft ? " soft" : ""); o.classList.add("hasbd"); };
       im.src = u;
     }
     paint();
     /* rota do painel desativada ou vazia: a tela continua funcionando só com o TMDB (e vice-versa) */
     var pv = series ? px("get_series_info", "&series_id=" + encodeURIComponent(it.id)) : px("get_vod_info", "&vod_id=" + encodeURIComponent(it.id));
-    pv.then(function (d) { if (!alive()) return; prov = provInfo(d); if (!tmCtl.done) { if (prov.backdrop) banner(prov.backdrop); } if (prov.cover && !it.logo) lateImg(cover, prov.cover, true); paint(); }).catch(function () { paint(); });
+    pv.then(function (d) { if (!alive()) return; prov = provInfo(d); if (prov.backdrop && !tmCtl.done) banner(prov.backdrop); if (prov.cover && !it.logo) lateImg(cover, prov.cover, true); paint(); }).catch(function () { paint(); });
     tmdbFind(it.kind, it.title).then(function (d) {
-      tmCtl.done = true; if (!alive() || !d) { if (alive() && !bd.className.match(/on/) && prov && prov.backdrop) banner(prov.backdrop); return; }
-      tm = d; paint(); credit.style.display = "block"; if (d.backdrop) banner(d.backdrop); else if (prov && prov.backdrop) banner(prov.backdrop); if (d.poster) lateImg(cover, d.poster, true);
+      tmCtl.done = true; if (!alive()) return;
+      if (!d) { if (prov && prov.backdrop) banner(prov.backdrop); else if (prov && prov.cover) banner(prov.cover, true); else if (it.logo) banner(it.logo, true); return; }
+      tm = d; paint(); credit.style.display = "block";
+      if (d.backdrop) banner(d.backdrop); else if (prov && prov.backdrop) banner(prov.backdrop); else if (d.poster) banner(d.poster, true);
+      if (d.poster) lateImg(cover, d.poster, true);
     });
   }
   function openSearch() {

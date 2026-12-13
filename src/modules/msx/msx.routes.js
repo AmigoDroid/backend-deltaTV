@@ -10,7 +10,7 @@ import { Device } from "../../db/models/index.js";
 import * as activationService from "../activations/activation.service.js";
 import { xtreamCredentialsOf, probeAccount } from "../xtream/xtream.service.js";
 import { relayXtream } from "./msx-relay.js";
-import { tmdbDetails, tmdbSeason, allow as tmdbAllow } from "./msx-tmdb.js";
+import { tmdbDetails, tmdbSeason, tmdbImage, allow as tmdbAllow } from "./msx-tmdb.js";
 
 const router = Router();
 const noStore = (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); };
@@ -53,6 +53,15 @@ router.post("/login", activationIpLimiter, partnerCodeIpLimiter, partnerCredLimi
 router.post("/session/refresh", refreshLimiter, validate({ body: z.object({ refreshToken: z.string().min(20).max(200), installationId: z.string().regex(/^webtv-[A-F0-9]{12}$/) }) }), async (req, res) => {
   const result = await refreshSession(req.valid.body.refreshToken, { installationId: req.valid.body.installationId });
   res.json({ expiresAt: result.decision.expiresAt, tokens: result.tokens });
+});
+
+// Imagens públicas do TMDB (capa, banner, fotos de episódio) entregues por aqui: <img> não envia o token da sessão, por isso fica antes do requireDevice.
+// Só tamanhos e nomes de arquivo conhecidos (msx-tmdb.js), destino fixo em image.tmdb.org.
+router.get("/tmdb/img/:size/:file", async (req, res) => {
+  tmdbAllow(`img:${req.ip}`, Date.now(), 600);
+  const img = await tmdbImage({ size: req.params.size, file: req.params.file });
+  if (!img) return res.status(404).end();
+  res.set("Cache-Control", "public, max-age=604800, immutable").type(img.type).send(img.body);
 });
 
 router.use(requireDevice());
