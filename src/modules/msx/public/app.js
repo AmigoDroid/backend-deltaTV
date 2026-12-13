@@ -128,6 +128,12 @@
   function progSave(o) { try { localStorage.setItem(progKey(), JSON.stringify(o)); } catch (_) {} }
   function progPut(ep, series, pos, dur) {
     var o = progAll(); o.ep = o.ep || {}; o.last = o.last || {};
+    if (series.kind === "movie") {
+      var p = dur > 0 ? Math.min(100, Math.round(pos / dur * 100)) : 0, key = "m" + series.id;
+      o.ep[key] = { pos: Math.floor(pos), dur: Math.floor(dur || 0), pct: p >= 95 ? 100 : p, t: new Date().getTime() };
+      if (p >= 95) delete o.last[key]; else o.last[key] = { movie: series.id, ext: series.ext, ep: key, title: series.title, logo: series.logo, t: new Date().getTime() };
+      progSave(o); return;
+    }
     var pct = dur > 0 ? Math.min(100, Math.round(pos / dur * 100)) : 0;
     o.ep[ep.id] = { pos: Math.floor(pos), dur: Math.floor(dur || 0), pct: pct >= 95 ? 100 : pct, t: new Date().getTime() };
     o.last[series.id] = { ep: ep.id, season: ep.season, num: ep.num, title: series.title, logo: series.logo, t: new Date().getTime() };
@@ -181,7 +187,7 @@
 
   /* ---------- telas ---------- */
   var SCREENS = ["login", "main", "cat", "live", "player"];
-  function show(id) { if (S.screen === "main" && id !== "main") S.homeFocus = document.activeElement; S.screen = id; $("confirm").classList.add("hidden"); SCREENS.forEach(function (n) { $(n).classList.toggle("hidden", n !== id); }); }
+  function show(id) { if (S.screen === "main" && id !== "main") S.homeFocus = document.activeElement; S.screen = id; $("confirm").classList.add("hidden"); $("ov").classList.add("hidden"); SCREENS.forEach(function (n) { $(n).classList.toggle("hidden", n !== id); }); }
   /* tela deitada: mesmo desenho 1280x720, esticado para a proporção real (sem faixas pretas).
      Tela em pé ou quase quadrada: layout "compact" com 480 de largura. */
   function fit() {
@@ -199,14 +205,15 @@
     gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>'
   };
   function svg(name) { return '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICON[name] + "</svg>"; }
+  ICON.search = '<circle cx="11" cy="11" r="7"/><path d="M16 16l5 5"/>';
   ICON.fav = '<path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8z"/>';
   /* menu lateral igual ao do Roku: Início, TV ao vivo, Filmes, Séries, Favoritos, Configurações */
-  var MENU = [["home", "Início"], ["live", "TV ao vivo"], ["movie", "Filmes"], ["series", "Séries"], ["fav", "Favoritos"], ["gear", "Configurações"]];
+  var MENU = [["home", "Início"], ["live", "TV ao vivo"], ["movie", "Filmes"], ["series", "Séries"], ["search", "Buscar"], ["fav", "Favoritos"], ["gear", "Configurações"]];
   function buildTiles() {
     var box = $("menu"); box.innerHTML = "";
     MENU.forEach(function (n) {
       var b = h("button", "mi f" + (n[0] === "home" ? " on" : "")); b.type = "button"; b.innerHTML = svg(n[0]) + "<span>" + n[1] + "</span>";
-      b.onclick = function () { if (n[0] === "home") $("h-btn").focus(); else if (n[0] === "fav") openFavs(); else if (n[0] === "gear") setPane("settings"); else openKind(n[0]); };
+      b.onclick = function () { if (n[0] === "home") $("h-btn").focus(); else if (n[0] === "search") openSearch(); else if (n[0] === "fav") openFavs(); else if (n[0] === "gear") setPane("settings"); else openKind(n[0]); };
       box.appendChild(b);
     });
     $("side-foot").textContent = "Delta TV v1.7.0 • Não vendemos conteúdo";
@@ -241,7 +248,7 @@
   /* séries em andamento (mais recentes primeiro), vindas do progresso salvo neste aparelho */
   function contList() {
     var l = progAll().last || {}, out = [];
-    Object.keys(l).forEach(function (id) { var r = l[id]; if (r && r.title) out.push({ kind: "series", id: id, title: r.title, logo: r.logo, ep: r.ep, season: r.season, num: r.num, t: r.t || 0 }); });
+    Object.keys(l).forEach(function (id) { var r = l[id]; if (r && r.title) out.push(r.movie ? { kind: "movie", id: r.movie, ext: r.ext, title: r.title, logo: r.logo, ep: r.ep, t: r.t || 0 } : { kind: "series", id: id, title: r.title, logo: r.logo, ep: r.ep, season: r.season, num: r.num, t: r.t || 0 }); });
     out.sort(function (a, b) { return b.t - a.t; }); return out.slice(0, 10);
   }
   function paintCont() {
@@ -250,9 +257,9 @@
     list.forEach(function (it) {
       var b = h("button", "wide f"), art = h("span", "art", initials(it.title)), bar = h("span", "epbar"), fill = h("i"), r = (o.ep || {})[it.ep], pct = r ? (r.pct >= 100 ? 100 : r.pct) : 0;
       b.type = "button"; logo(art, it.logo, function () {}); b.appendChild(art); b.appendChild(h("strong", "", it.title));
-      b.appendChild(h("small", "", "T" + it.season + " • E" + it.num + (pct >= 100 ? "  •  ASSISTIDO" : pct > 1 ? "  •  " + pct + "%" : "")));
+      b.appendChild(h("small", "", (it.kind === "movie" ? "Filme" : "T" + it.season + " • E" + it.num) + (pct >= 100 ? "  •  ASSISTIDO" : pct > 1 ? "  •  " + pct + "%" : "")));
       fill.style.width = pct + "%"; if (pct >= 100) fill.className = "done"; bar.appendChild(fill); bar.style.display = pct > 1 ? "block" : "none"; b.appendChild(bar);
-      b.onclick = function () { openFromHome(it); }; box.appendChild(b);
+      b.onclick = function () { if (it.kind === "movie") playLive.movie(it); else openFromHome(it); }; box.appendChild(b);
     });
   }
   /* abre uma série direto da Início; Voltar devolve para a Início */
@@ -299,11 +306,46 @@
       list.forEach(function (it) { var b = tile("tv", it.title, "", function () { playLive(it); }), art = h("span", "art", initials(it.title)); logo(art, it.logo, function () {}); b.appendChild(art); row.appendChild(b); });
     });
   }
+  playLive.movie = function (it) { play(it.title, [cand("movie", it.id, it.ext || "mp4")], false, it); };
+  function catShelves() {
+    var kinds = [["movie", "Filmes"], ["series", "Séries"]];
+    return Promise.all(kinds.map(function (k) { return getCats(k[0]); })).then(function (all) {
+      var chain = Promise.resolve(), genres = [];
+      kinds.forEach(function (k, i) {
+        all[i].slice(0, 2).forEach(function (c, n) {
+          chain = chain.then(function () { return getItems(k[0], c.id); }).then(function (list) {
+            if (!list.length) return; var row = shelf("sh-" + k[0] + n, c.name + " · " + k[1]);
+            list.slice(0, 14).forEach(function (it) { row.appendChild(poster(it)); });
+          }).catch(function () {});
+        });
+        all[i].slice(2, 14).forEach(function (c) { genres.push(tile("br", c.name, "#2a2f66", function () { openKind(k[0], c.id); })); });
+      });
+      return chain.then(function () { if (!genres.length) return; var row = shelf("sh-gen", "Explore por categoria"); genres.forEach(function (g) { row.appendChild(g); }); });
+    });
+  }
+  /* eventos sem emissora: procura os dois times no guia (EPG) dos canais de esporte */
+  function epgChannels() {
+    var pend = Array.prototype.filter.call(document.querySelectorAll("#sh-ev .tile"), function (b) { return !b.querySelector(".ch"); });
+    if (!pend.length) return;
+    return allOf("live").then(function (all) {
+      var chans = all.filter(function (c) { return /sportv|\bespn\b|premiere(?![a-z])|\btnt\b/i.test(c.title); }).slice(0, 14);
+      return chans.reduce(function (chain, c) {
+        return chain.then(function () { return px("get_short_epg", "&stream_id=" + c.id + "&limit=6"); }).then(function (d) {
+          var text = plain(((d && d.epg_listings) || []).map(function (e) { return text64(e.title) + " " + text64(e.description); }).join(" "));
+          pend.forEach(function (b) {
+            if (b.querySelector(".ch")) return;
+            var t = plain(b.querySelector("strong").textContent).split(" x "); if (t.length !== 2) return;
+            if (t.every(function (n) { var w = n.trim().split(" ").filter(function (v) { return v.length > 3; }).pop() || n.trim(); return w && text.indexOf(w) >= 0; })) b.querySelector(".chips").appendChild(h("i", "ch", channelName(c.title)));
+          });
+        }).catch(function () {});
+      }, Promise.resolve());
+    });
+  }
   function paintShelves() {
     if (!S.cfg) return; var key = S.cfg.baseUrl + S.cfg.username; if (paintShelves.key === key && Date.now() - paintShelves.at < 1800000) return;
     paintShelves.key = key; paintShelves.at = Date.now();
     var retry = function () { paintShelves.key = null; };
-    ["sh-ev", "sh-tv", "sh-br"].forEach(function (id) { if ($(id)) $(id).parentNode.removeChild($(id)); });
+    Array.prototype.slice.call(document.querySelectorAll(".shelf")).forEach(function (e) { e.parentNode.removeChild(e); });
     var none = function () {};
     liveShelf("Eventos de hoje · jogos e lutas", "sh-ev", /jogos|eventos|ppv|futebol|ufc|lutas/i, 4, function (it, g) {
       var m = it.title.match(/([A-Za-zÀ-ÿ0-9.' ]+?)\s+(?:x|vs\.?)\s+([A-Za-zÀ-ÿ0-9.' ]+)/i); if (!m) return null;
@@ -322,7 +364,7 @@
         ["series", "movie"].some(function (kind, i) { var c = r[i].filter(function (x) { return br[1].test(x.name); })[0]; if (!c) return false; var b = tile("br", br[0], br[2], function () { openKind(kind, c.id); }); b.appendChild(h("span", "chips", kind === "series" ? "SÉRIES" : "FILMES")); els.push(b); return true; });
       });
       if (els.length) { var row = shelf("sh-br", "Streamings e estúdios"); els.forEach(function (e) { row.appendChild(e); }); }
-    }).catch(none);
+    }).catch(none).then(catShelves).catch(none).then(epgChannels).catch(none);
   }
   function buildHome() {
     var d = $("dots"); d.innerHTML = ""; SLIDES.forEach(function () { d.appendChild(document.createElement("i")); });
@@ -368,10 +410,63 @@
     S.rows.slice(S.shown, S.shown + PAGE).forEach(function (it) { host.appendChild(live ? chanRow(it) : poster(it)); }); S.shown += PAGE;
     if (S.shown < S.rows.length) { var b = h("button", "btn more f", "Carregar mais"); b.type = "button"; b.onclick = function () { more(); var n = host.children[S.shown - PAGE]; if (n) n.focus(); }; host.appendChild(b); }
   }
+  /* ---------- detalhes e busca (telas do app Roku) ---------- */
+  function openOv(cls) { var o = $("ov"); if (o.classList.contains("hidden")) openOv.from = document.activeElement; o.innerHTML = ""; o.className = cls; return o; }
+  function closeOv() { $("ov").classList.add("hidden"); focusSoon(openOv.from); }
+  function button(cls, txt, on) { var b = h("button", "btn f " + cls, txt); b.type = "button"; b.onclick = on; return b; }
+  function openInfo(it) {
+    var o = openOv("info"), art = h("span", "cover", initials(it.title)), box = h("div", "body"), meta = h("p", "meta", "Carregando detalhes..."), plot = h("p", "plot"), cred = h("p", "dim"), acts = h("div", "acts");
+    var fav = button("", isFav(it) ? "★ Favorito" : "☆ Favoritar", function () { toggleFav(it); fav.textContent = isFav(it) ? "★ Favorito" : "☆ Favoritar"; });
+    var go = button("primary", "▶ Assistir", function () { $("ov").classList.add("hidden"); if (openOv.from) openOv.from.focus(); play(it.title, [cand("movie", it.id, it.ext || "mp4")], false, it); });
+    logo(art, it.logo, function () {});
+    acts.appendChild(go); acts.appendChild(fav); acts.appendChild(button("", "← Voltar", closeOv));
+    [h("h1", "", it.title), meta, plot, cred, acts].forEach(function (e) { box.appendChild(e); });
+    o.appendChild(art); o.appendChild(box); focusSoon(go);
+    /* rota desativada ou vazia: a tela continua funcionando sem os detalhes */
+    px("get_vod_info", "&vod_id=" + encodeURIComponent(it.id)).then(function (d) {
+      var i = (d && d.info) || {}, mins = Math.round((parseInt(i.duration_secs, 10) || 0) / 60);
+      meta.textContent = [String(i.releasedate || i.releaseDate || i.release_date || "").slice(0, 4), i.genre, mins ? mins + " min" : "", i.rating ? "★ " + i.rating : ""].filter(Boolean).join("  •  ");
+      plot.textContent = i.plot || i.description || "";
+      cred.textContent = [i.director ? "Direção: " + i.director : "", i.cast || i.actors ? "Elenco: " + (i.cast || i.actors) : ""].filter(Boolean).join("  |  ");
+      var bg = http([].concat(i.backdrop_path || [])[0]); if (bg) o.style.backgroundImage = "linear-gradient(90deg,rgba(9,11,20,.96) 45%,rgba(9,11,20,.55)),url(\"" + bg.replace(/"/g, "%22") + "\")";
+    }).catch(function () { meta.textContent = ""; });
+  }
+  function openSearch() {
+    if (!S.cfg) { notice("Conexão com o provedor indisponível."); return; }
+    var o = openOv("search"), input = h("input", "f"), out = h("div", "results"); o.style.backgroundImage = "";
+    input.placeholder = "Nome do canal, filme ou série"; input.maxLength = 60;
+    var run = function () {
+      var q = plain(input.value.trim()); if (q.length < 2) { out.textContent = "Digite pelo menos 2 letras."; return; }
+      out.textContent = "Procurando...";
+      Promise.all(["live", "movie", "series"].map(function (kind) { return allOf(kind).catch(function () { return []; }); })).then(function (r) {
+        if (input.value.trim() && plain(input.value.trim()) !== q) return;
+        out.innerHTML = "";
+        r.forEach(function (list, k) {
+          var found = list.filter(function (x) { return plain(x.title).indexOf(q) >= 0; }).slice(0, 14); if (!found.length) return;
+          var row = h("div", "row"); out.appendChild(h("h3", "", ["TV ao vivo", "Filmes", "Séries"][k])); out.appendChild(row);
+          found.forEach(function (it) {
+            var b = h("button", "tile res f"), a = h("span", "art", initials(it.title)); b.type = "button"; logo(a, it.logo, function () {}); b.appendChild(a); b.appendChild(h("strong", "", it.title));
+            b.onclick = function () { if (it.kind === "movie") openInfo(it); else if (it.kind === "series") { $("ov").classList.add("hidden"); openFromHome(it); } else { $("ov").classList.add("hidden"); if (openOv.from) openOv.from.focus(); playLive(it); } };
+            row.appendChild(b);
+          });
+        });
+        if (!out.firstChild) out.textContent = "Nada encontrado.";
+      });
+    };
+    input.onkeydown = function (e) { if (e.keyCode === 13) { e.preventDefault(); run(); } };
+    o.appendChild(h("h1", "", "Buscar")); o.appendChild(input); o.appendChild(button("primary", "Buscar", run)); o.appendChild(button("", "← Voltar", closeOv)); o.appendChild(out); focusSoon(input);
+  }
+  function plain(t) { t = String(t).toLowerCase(); return t.normalize ? t.normalize("NFD").replace(/[\u0300-\u036f]/g, "") : t; }
+  function allOf(kind) {
+    var k = "all" + kind; if (S.mem[k]) return Promise.resolve(S.mem[k]);
+    return px(ACT[kind][1]).then(function (a) {
+      return (S.mem[k] = (Array.isArray(a) ? a : []).filter(Boolean).map(function (x) { return { kind: kind, id: String(kind === "series" ? x.series_id : x.stream_id), title: String(x.name || ""), logo: kind === "series" ? x.cover : x.stream_icon, ext: kind === "movie" ? String(x.container_extension || "mp4").toLowerCase() : "" }; }));
+    });
+  }
   function poster(it) {
     var b = h("button", "poster f"), art = h("span", "art"), ph = h("b", "", initials(it.title)); b.type = "button"; art.appendChild(ph); logo(art, it.logo, function () {});
     b.appendChild(art); b.appendChild(h("strong", "", it.title));
-    b.onclick = function () { if (it.kind === "series") openSeries(it); else if (it.kind === "live") playLive(it); else play(it.title, [cand("movie", it.id, it.ext || "mp4")], false, it); };
+    b.onclick = function () { if (it.kind === "series") openSeries(it); else if (it.kind === "live") playLive(it); else openInfo(it); };
     favorable(b, it); return b;
   }
   function chanRow(it) {
@@ -522,6 +617,7 @@
   function play(title, cands, live, item, zap, sub) {
     if (S.screen !== "player") { S.req++; S.from = S.screen; S.opener = document.activeElement; }
     S.ep = S.epNext || null; S.epNext = null;
+    if (!S.ep && !live && item && item.kind === "movie") { var key = "m" + item.id, r = (progAll().ep || {})[key]; S.ep = { ep: { id: key }, series: item, at: (r && r.pct < 100 && r.pos > 10) ? r.pos : 0, saved: 0 }; }
     S.item = item; S.cands = cands; S.zap = zap || null; PL.live = !!live; PL.log = []; PL.q = buildQueue(cands);
     $("player-title").textContent = title;
     $("osd-sub").textContent = (live ? "● AO VIVO" : sub || "Filme") + (live && zap ? "  •  Canal " + (zap.at + 1) + " de " + zap.list.length : "");
@@ -672,6 +768,11 @@
     var until = c.expiresAt ? new Date(c.expiresAt) : null;
     [["Servidor", c.originalBaseUrl || c.baseUrl], ["Usuário", c.username], ["Acesso válido até", until && !isNaN(until) ? until.toLocaleDateString("pt-BR") : "Não informado"], ["Favoritos salvos", favs().length]]
       .forEach(function (r) { box.appendChild(h("dt", "", r[0])); box.appendChild(h("dd", "", String(r[1]))); });
+    px("get_account_info").then(function (d) {
+      var u = d && d.user_info; if (!u || S.pane !== "settings") return; var exp = parseInt(u.exp_date, 10);
+      [["Status da conta", u.status || "Não informado"], ["Vencimento da lista", exp ? new Date(exp * 1000).toLocaleDateString("pt-BR") : "Não informado"], ["Conexões", (u.active_cons || 0) + " de " + (u.max_connections || "?")]]
+        .forEach(function (r) { box.appendChild(h("dt", "", r[0])); box.appendChild(h("dd", "", String(r[1]))); });
+    }).catch(function () {});
   }
   /* remove deste aparelho: favoritos, cache do catálogo e sessão. A conta no provedor não é alterada. */
   function deleteList() {
@@ -688,7 +789,7 @@
 
   /* ---------- controle remoto ---------- */
   function visible(el) { return !el.disabled && el.offsetWidth > 0 && el.offsetHeight > 0; }
-  function focusables() { var root = $("confirm").classList.contains("hidden") ? document : $("confirm"); return Array.prototype.filter.call(root.querySelectorAll("button, input"), visible); }
+  function focusables() { var root = !$("confirm").classList.contains("hidden") ? $("confirm") : !$("ov").classList.contains("hidden") ? $("ov") : document; return Array.prototype.filter.call(root.querySelectorAll("button, input"), visible); }
   function focusSoon(el) { setTimeout(function () { if (el && visible(el)) el.focus(); else { var l = focusables(); if (l.length) l[0].focus(); } }, 60); }
   function move(dir) {
     var cur = document.activeElement, list = focusables(); if (!cur || list.indexOf(cur) < 0) { if (list.length) list[0].focus(); return; }
@@ -704,6 +805,7 @@
   }
   function goBack() {
     if (!$("confirm").classList.contains("hidden")) closeConfirm();
+    else if (!$("ov").classList.contains("hidden")) closeOv();
     else if (S.screen === "player") backPlayer();
     else if (S.screen === "cat") { if (S.series) leaveSeries(); else setPane("home"); }
     else if (S.screen === "live") setPane("home");

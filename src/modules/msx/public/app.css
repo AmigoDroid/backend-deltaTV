@@ -257,3 +257,20 @@ button,input{font:inherit;color:inherit}
 @keyframes glow{0%,100%{box-shadow:0 0 0 3px #b9a6ff,0 0 6px 2px #6b47e6}50%{box-shadow:0 0 0 3px #f1ecff,0 0 18px 6px #a68cff}}
 .tile:focus,.wide:focus,.mi:focus,#cards .card:focus,.poster:focus{animation:glow 1.4s infinite}
 .compact .tile{width:46%;margin-bottom:10px}
+
+/* detalhes e busca */
+#ov{position:absolute;left:0;top:0;width:1280px;height:720px;overflow:auto;z-index:5;background:#090b14 center/cover no-repeat}
+#ov.info,#ov.search{background-color:#090b14}
+#ov.info .cover{position:absolute;left:60px;top:90px;width:300px;height:450px;border-radius:14px;overflow:hidden;background:#141830;display:flex;align-items:center;justify-content:center;font-size:48px}
+#ov.info .cover img{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover}
+#ov.info .body{position:absolute;left:400px;top:80px;width:800px}
+#ov.info h1{margin:0 0 10px;font-size:36px;line-height:44px;max-height:88px;overflow:hidden}
+#ov .meta{color:#b9a6ff;font-weight:700}#ov .plot{font-size:19px;line-height:28px;max-height:168px;overflow:hidden}
+#ov .dim{max-height:66px;overflow:hidden}
+.acts .btn{margin-right:14px}
+#ov.search h1{margin:24px 40px 12px}#ov.search input{width:640px;margin-left:40px;padding:12px 14px;font-size:20px;background:#141830;border:2px solid #252c43;border-radius:12px}
+#ov.search>.btn{margin-left:12px}.results{padding:8px 40px 30px}
+.tile.res{width:150px;height:170px}.tile.res .art{position:absolute;left:25px;top:8px;width:100px;height:110px;display:flex;align-items:center;justify-content:center;font-weight:800;overflow:hidden}
+.tile.res .art img{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:contain}
+
+.shelf .poster{flex:none;width:164px;margin-right:16px}

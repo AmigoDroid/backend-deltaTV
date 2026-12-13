@@ -22,6 +22,7 @@ const TRIES = 2;
 
 // ação -> parâmetros permitidos
 export const RELAY_ACTIONS = new Map([
+  ["get_account_info", []],
   ["get_live_categories", []],
   ["get_live_streams", ["category_id"]],
   ["get_vod_categories", []],
