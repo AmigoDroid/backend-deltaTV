@@ -267,7 +267,7 @@
   var TVS = [["SporTV", /sportv/i], ["ESPN", /espn/i], ["Premiere", /premiere(?![a-z])/i], ["TNT", /\btnt\b/i], ["CazéTV", /caz[eé] ?tv/i], ["Globo", /globo(?!play)/i], ["Band", /\bband\b/i], ["Record", /record/i], ["Combate", /combate/i]];
   function channelName(t) { for (var i = 0; i < TVS.length; i++) if (TVS[i][1].test(t)) return TVS[i][0]; return ""; }
   function shelf(id, title) {
-    var w = $(id); if (!w) { w = h("div", "shelf"); w.id = id; $("shelves").insertBefore(w, $("cards").previousElementSibling); }
+    var w = $(id); if (!w) { w = h("div", "shelf"); w.id = id; $("shelves").appendChild(w); }
     w.innerHTML = ""; w.appendChild(h("h3", "", title)); var r = h("div", "row"); w.appendChild(r); return r;
   }
   function tile(cls, title, color, on) { var b = h("button", "tile f " + cls); b.type = "button"; if (color) b.style.background = color; b.appendChild(h("strong", "", title)); b.onclick = on; return b; }
@@ -277,9 +277,32 @@
       return Promise.all(pick.map(function (c) { return getItems("live", c.id).then(function (l) { return { cat: c, list: l }; }, function () { return { cat: c, list: [] }; }); }));
     }).then(function (groups) { var els = []; groups.forEach(function (g) { g.list.forEach(function (it) { var e = make(it, g); if (e && els.length < 14) els.push(e); }); }); if (els.length) { var r = shelf(id, title); els.forEach(function (e) { r.appendChild(e); }); } });
   }
+  /* "TV ao vivo" como no Roku: canais conhecidos procurados na lista inteira; Globo/SBT/Record da praça (Maranhão) primeiro */
+  var OPEN = [[/\b(globo|mirante)\b(?! ?(news|play|filmes))/i, 3], [/\bsbt\b/i, 1], [/\brecord(?! ?news)/i, 1], [/\bband\b(?! ?(sports|news))/i, 1], [/rede ?tv/i, 1], [/globo ?news/i, 1], [/\bcnn\b/i, 1], [/sportv/i, 2], [/\bespn\b/i, 2], [/premiere(?![a-z])/i, 2]];
+  var REGION = /mirante|maranh|\bma\b|s[aã]o lu[ií]s|imperatriz|balsas|bacabal|timon|cocais/i;
+  function score(n) { return (REGION.test(n) ? 100 : 0) + (/fhd/i.test(n) ? 3 : /\bhd\b/i.test(n) ? 2 : 0) - (/4k|h265|hevc|\bsd\b|alt\b/i.test(n) ? 4 : 0); }
+  function tvShelf() {
+    return px("get_live_streams").then(function (all) {
+      var found = OPEN.map(function () { return {}; });
+      (Array.isArray(all) ? all : []).forEach(function (c) {
+        if (!c || c.stream_id == null) return; var raw = String(c.name || "");
+        for (var i = 0; i < OPEN.length; i++) if (OPEN[i][0].test(raw)) {
+          var title = raw.replace(/\[[^\]]*\]|\b(4k|uhd|fhd|hd|sd|h265|hevc)\b/gi, " ").replace(/\s+/g, " ").replace(/^[\s|:\-]+|[\s|:\-]+$/g, ""), k = title.toLowerCase(), sc = score(raw);
+          if (title && (!found[i][k] || found[i][k].sc < sc)) found[i][k] = { sc: sc, it: { kind: "live", id: String(c.stream_id), title: title, logo: c.stream_icon, ext: "" } };
+          break;
+        }
+      });
+      var list = [];
+      found.forEach(function (g, i) { Object.keys(g).map(function (k) { return g[k]; }).sort(function (x, y) { return y.sc - x.sc || x.it.title.localeCompare(y.it.title, undefined, { numeric: true }); }).slice(0, OPEN[i][1]).forEach(function (x) { list.push(x.it); }); });
+      if (!list.length) return;
+      var row = shelf("sh-tv", "TV ao vivo");
+      list.forEach(function (it) { var b = tile("tv", it.title, "", function () { playLive(it); }), art = h("span", "art", initials(it.title)); logo(art, it.logo, function () {}); b.appendChild(art); row.appendChild(b); });
+    });
+  }
   function paintShelves() {
     if (!S.cfg) return; var key = S.cfg.baseUrl + S.cfg.username; if (paintShelves.key === key && Date.now() - paintShelves.at < 1800000) return;
     paintShelves.key = key; paintShelves.at = Date.now();
+    var retry = function () { paintShelves.key = null; };
     ["sh-ev", "sh-tv", "sh-br"].forEach(function (id) { if ($(id)) $(id).parentNode.removeChild($(id)); });
     var none = function () {};
     liveShelf("Eventos de hoje · jogos e lutas", "sh-ev", /jogos|eventos|ppv|futebol|ufc|lutas/i, 4, function (it, g) {
@@ -292,7 +315,7 @@
       if (ch) chips.appendChild(h("i", "ch", ch));
       b.appendChild(chips); b.appendChild(h("small", "", g.cat.name)); return b;
     }).catch(none).then(function () {
-      return liveShelf("TV ao vivo", "sh-tv", /abertos|globo/i, 2, function (it) { var b = tile("tv", it.title, "", function () { playLive(it); }), a = h("span", "art", initials(it.title)); logo(a, it.logo, none); b.appendChild(a); return b; });
+      return tvShelf().catch(retry);
     }).catch(none).then(function () { return Promise.all([getCats("series"), getCats("movie")]); }).then(function (r) {
       var els = [];
       BRANDS.forEach(function (br) {
@@ -303,11 +326,6 @@
   }
   function buildHome() {
     var d = $("dots"); d.innerHTML = ""; SLIDES.forEach(function () { d.appendChild(document.createElement("i")); });
-    var c = $("cards"); c.innerHTML = "";
-    CARDS.forEach(function (k, i) {
-      var b = h("button", "card f"); b.type = "button"; b.style.backgroundImage = "url(/img/card" + i + ".png)"; b.style.color = k[3];
-      b.innerHTML = svg(k[0]) + "<b style='color:#fff'>" + k[1] + "</b><small>" + k[2] + "</small><em style='color:#fff'>›</em>"; b.onclick = function () { openKind(k[0]); }; c.appendChild(b);
-    });
     $("h-btn").onclick = heroGo;
     showSlide(0); if (!buildHome.t) buildHome.t = setInterval(function () { if (S.screen === "main" && S.pane === "home") showSlide(slide + 1); }, 7000);
   }
