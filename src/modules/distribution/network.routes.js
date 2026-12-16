@@ -114,6 +114,11 @@ partnerNetwork.post("/invites",stockWriteLimiter,validate({body:createInviteInpu
 partnerNetwork.post("/invites/:id/revoke",stockWriteLimiter,validate({params:paramsId}),async(req,res)=>{
   await net.revokeInvite(ctx(req),req.valid.params.id,actorOf(req));res.status(204).end();
 });
+partnerNetwork.post("/children/:id/renew",stockWriteLimiter,validate({params:paramsId,body:z.object({months:z.number().int().min(1).max(36),idempotencyKey:uuid}).strict()}),async(req,res)=>{
+  if(req.impersonator)throw new AppError(403,"NO_IMPERSONATION","Renovação de painel não é permitida por impersonação.");
+  await net.requireMaster(ctx(req),"canSell");
+  res.json(await net.renewChildPanel(ctx(req),{childId:req.valid.params.id,...req.valid.body},actorOf(req)));
+});
 partnerNetwork.post("/children/:id/approve",stockWriteLimiter,validate({params:paramsId}),async(req,res)=>{
   await net.approveChild(ctx(req),req.valid.params.id,actorOf(req),"approve");res.json({ok:true});
 });

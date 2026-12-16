@@ -83,7 +83,7 @@ export async function overview(partnerId, { page = 1, pageSize = 50 } = {}) {
   const policy = await policyOf(partnerId);
   const [parent, children, childrenTotal, stock, credits] = await Promise.all([
     partner.parentPartnerId ? Partner.findByPk(partner.parentPartnerId, { attributes: ["id","name"] }) : null,
-    select(`SELECT p.id,p.name,p.kind,p.distribution_role,p.status,p.status_reason,p.parent_partner_id,p.contact_email,
+    select(`SELECT p.id,p.name,p.kind,p.distribution_role,p.status,p.status_reason,p.parent_partner_id,p.contact_email,p.ends_at,
                 (SELECT count(*)::int FROM partners c WHERE c.parent_partner_id=p.id) AS children_count
           FROM partners p WHERE p.parent_partner_id=:id ORDER BY p.created_at DESC,id DESC
             LIMIT :size OFFSET :offset`, { id: partnerId, size:safeSize, offset:(safePage-1)*safeSize }),
@@ -417,4 +417,37 @@ export async function networkSummary(partnerId) {
   `,{id:partnerId});
   const row=rows[0]||{};
   return {resellers:Number(row.resellers||0),submasters:Number(row.submasters||0),activeActivations:Number(row.active_activations||0),stockUnits:Number(row.stock_units||0)};
+}
+
+/**
+ * Prestação de contas na pirâmide: o superior renova o PAINEL de uma revenda direta gastando os PRÓPRIOS créditos
+ * (1 crédito = 1 mês). O saldo de créditos do superior vem do nível acima (compra/ajuste), até chegar ao admin ou superadmin.
+ * Estende `ends_at` da revenda a partir do maior entre o vencimento atual e agora. Idempotente por `idempotencyKey`.
+ */
+export async function renewChildPanel(parentId, { childId, months, idempotencyKey }, actor) {
+  if (!Number.isInteger(months) || months < 1 || months > 36) throw new AppError(422, "INVALID_MONTHS", "Informe de 1 a 36 meses.");
+  return sequelize.transaction(async transaction => {
+    await execute(`SELECT pg_advisory_xact_lock(hashtext(:key))`, { key: `panel-renewal:${parentId}:${idempotencyKey}` }, transaction);
+    const prev = (await select(`SELECT child_partner_id,months,ends_at FROM reseller_panel_renewals WHERE parent_partner_id=:parent AND idempotency_key=:key`,
+      { parent: parentId, key: idempotencyKey }, transaction))[0];
+    if (prev) {
+      if (prev.child_partner_id !== childId || Number(prev.months) !== months) throw new AppError(409, "IDEMPOTENCY_MISMATCH", "Esta operação já foi utilizada com outros dados.");
+      return { childId, months, endsAt: prev.ends_at, creditBalance: await creditBalanceOf(parentId, transaction), replayed: true };
+    }
+    const locked = await Partner.findAll({ where: { id: [parentId, childId].sort() }, transaction, lock: transaction.LOCK.UPDATE });
+    const parent = locked.find(p => p.id === parentId), child = locked.find(p => p.id === childId);
+    if (!parent || !child || child.parentPartnerId !== parentId) throw new AppError(403, "NOT_DIRECT_RESELLER", "Só é possível renovar uma revenda diretamente vinculada a você.");
+    if (!resellerKind(child.kind)) throw notFound("Revenda");
+    if (parent.status !== "active" || effectivePartnerStatus(parent) !== "active") throw invalid("Seu painel precisa estar ativo para renovar revendas.");
+    if (["blocked", "cancelled", "deleted"].includes(child.status)) throw new AppError(409, "INVALID_STATE", "Esta revenda não pode ser renovada.");
+    const base = new Date(Math.max(new Date(child.endsAt).getTime(), Date.now()));
+    const endsAt = new Date(base); endsAt.setUTCMonth(endsAt.getUTCMonth() + months);
+    const creditBalance = await creditMove(transaction, { partnerId: parentId, delta: -months, kind: "panel_renewal", months, quantity: 1,
+      note: `Renovação do painel de ${child.name} (${months} ${months === 1 ? "mês" : "meses"})`, actor });
+    await child.update({ endsAt }, { transaction });
+    await execute(`INSERT INTO reseller_panel_renewals(parent_partner_id,child_partner_id,months,ends_at,idempotency_key,actor_user_id)
+      VALUES(:parent,:child,:months,:endsAt,:key,:actor)`, { parent: parentId, child: childId, months, endsAt, key: idempotencyKey, actor: actor?.id ?? null }, transaction);
+    await audit({ actor, action: "distribution.panel_renewal", entityType: "partner", entityId: childId, metadata: { parentPartnerId: parentId, months, endsAt }, transaction });
+    return { childId, months, endsAt, creditBalance, replayed: false };
+  });
 }

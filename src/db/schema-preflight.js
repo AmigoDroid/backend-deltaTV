@@ -1,6 +1,5 @@
 /** Falha rápida antes de abrir HTTP: não servir Pix sobre esquema antigo. */
 export async function verifyRequiredSchema(sequelize) {
-  const qi = sequelize.getQueryInterface();
   const required = {
     licenses:["max_sessions_per_activation"],
     permission_roles:["id","base_role","permissions"],
@@ -29,13 +28,24 @@ export async function verifyRequiredSchema(sequelize) {
     partner_portal_usage_alert_settings: ["singleton_id","monthly_node_gb_budget","cpu_percent"],
     partner_portal_sales_invitations: ["id","seller_partner_id","token_hash","status","expires_at","months","accepted_partner_id"],
   };
+  // Uma única consulta no catálogo nativo. qi.describeTable() por tabela usa information_schema com vários
+  // JOINs (constraints) e chegou a levar minutos nesta VPS.
+  const [rows] = await sequelize.query(
+    `SELECT t.name AS "table", a.attname AS "column"
+       FROM unnest(ARRAY[:tables]::text[]) AS t(name)
+       JOIN pg_catalog.pg_attribute a ON a.attrelid = to_regclass(t.name) AND a.attnum > 0 AND NOT a.attisdropped`,
+    { replacements: { tables: Object.keys(required) } },
+  );
+  const found = new Map();
+  for (const row of rows) {
+    if (!found.has(row.table)) found.set(row.table, new Set());
+    found.get(row.table).add(row.column);
+  }
   for (const [table, columns] of Object.entries(required)) {
-    let schema;
-    try { schema = await qi.describeTable(table); }
-    catch (cause) {
-      throw new Error(`Banco não migrado: falta a tabela ${table}. Execute npm run db:migrate ANTES de iniciar a API.`, { cause });
-    }
-    const missing = columns.filter((column) => !Object.hasOwn(schema, column));
+    const schema = found.get(table);
+    if (!schema)
+      throw new Error(`Banco não migrado: falta a tabela ${table}. Execute npm run db:migrate ANTES de iniciar a API.`);
+    const missing = columns.filter((column) => !schema.has(column));
     if (missing.length)
       throw new Error(`Banco não migrado: ${table} sem ${missing.join(", ")}. Execute npm run db:migrate.`);
   }

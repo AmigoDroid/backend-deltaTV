@@ -70,7 +70,7 @@ for(const count of (process.env.DELTA_MONITOR_BENCH==='1'?[100,300,500]:[8])){
       while(!fn()){assert.ok(Date.now()<end,'prazo do teste excedido');await sleep(25);}
     }
     try{
-      const options={slowMs:1200,standardMs:15000,startStandardMs:10000,
+      const options={slowMs:1200,standardMs:15000,startStandardMs:10000,electMs:2000,
         onStandard:()=>monitor.sample(providers[0].baseUrl,5000),onChanges:async rows=>{
           for(const r of rows){
             if(r.state==='down')faults.set(r.id,Date.now()-cut);
