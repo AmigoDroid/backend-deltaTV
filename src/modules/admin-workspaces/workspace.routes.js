@@ -34,7 +34,7 @@ import { workspaceFinance } from "../network-finance/finance.routes.js";
 import {confirmPendingContractFromWorkspace} from "../network-finance/finance.service.js";
 import {partnerDeletionPreview,deletePartnerAsSuper} from "../admin-deletion.service.js";
 import {listPartnerTrash,restorePartnerFromTrash} from "../partner-trash.service.js";
-import { workspaceRevenda } from "../revenda/revenda.admin.routes.js";
+import { workspaceRevenda } from "../revenda-pro/revenda-pro.admin.routes.js";
 import {codeDeletionPreview,deleteCodeOperational,providerDeletionPreview,deleteProviderOperational} from "../providers/operational-deletion.service.js";
 
 // API isolada para redes comerciais de Admins. Sem acesso às consultas globais
@@ -68,7 +68,7 @@ const tenant = req => req.networkOwnerId;
 // Convites usam o mesmo escopo de sessão e as mesmas permissões do cadastro direto.
 router.use('/invitations',networkInviteAdminRoutes);
 router.use('/finance',workspaceFinance);
-router.use('/revenda',workspaceRevenda);
+router.use('/revenda-pro',workspaceRevenda);
 // Admin delegado só gerencia parceiros que pertencem à sua própria rede.
 router.use('/partners/:id/emergency-dns',requireScope('network:resources:write'),
   emergencyRoutes(async req=>(await ownedPartner(tenant(req),req.params.id)).id));
@@ -383,7 +383,7 @@ router.get("/partners",validate({query:listQuery}),async(req,res)=>{
     kind?[kind,...(mayPartner&&mayReseller?["both"]:[])]:[
       ...(mayPartner?["content"]:[]),...(mayReseller?["reseller"]:[]),
       ...(mayPartner&&mayReseller?["both"]:[])];
-  const where={ownerAdminId:tenant(req),kind:{[Op.in]:types},...partnerStatusWhere(status)};
+  const where={ownerAdminId:tenant(req),panelPlan:null,kind:{[Op.in]:types},...partnerStatusWhere(status)};
   if(q){const search=`%${q.replace(/[%_\\]/g,"")}%`;where[Op.or]=[{name:{[Op.iLike]:search}},{contactEmail:{[Op.iLike]:search}},{slug:{[Op.iLike]:search}}]}
   const canSeeContract=directPartners||directResellers||adminHasNetworkPermission(req.user,"network:billing:read");
   const attributes=canSeeContract?["id","name","slug","kind","status","statusReason","monthlyFeeCents","deviceLimit","endsAt","createdAt"]:

@@ -50,6 +50,7 @@ const out = (p) => {
 
 export async function listPartners({ q, status, kind, page, pageSize }) {
   const where = partnerStatusWhere(status);
+  where.panelPlan = null; // contas do Revenda Pro têm tela própria
   if (kind === "content" || kind === "reseller") where.kind = { [Op.in]: [kind, "both"] };
   if (q) where[Op.or] = ["name", "slug", "contactName", "contactEmail"].map((field) => ({ [field]: { [Op.iLike]: `%${q}%` } }));
   const { rows, count } = await Partner.findAndCountAll({

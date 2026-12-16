@@ -14,8 +14,8 @@ export const AUTH_COOLDOWN_MS = 60_000;
 const GENERAL_RESPONSE = { ok: true, message: "Se existir uma conta elegível para este e-mail, você receberá as instruções." };
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-export function resetLinkForRole(role, token, partnerKind = null) {
-  const origin = role !== "partner" ? env.adminPanelUrl : partnerKind === "reseller" ? env.resellerPortalUrl : env.partnerPortalUrl;
+export function resetLinkForRole(role, token, partnerKind = null, revendaPro = false) {
+  const origin = role !== "partner" ? env.adminPanelUrl : revendaPro ? env.revendaProUrl : partnerKind === "reseller" ? env.resellerPortalUrl : env.partnerPortalUrl;
   // O fragmento não é enviado ao servidor web nem em cabeçalhos Referer.
   return `${origin}/redefinir-senha#token=${encodeURIComponent(token)}`;
 }
@@ -44,12 +44,12 @@ async function dispatchForUser(userId, { actor, cooldownMs, generic = false, por
   });
   if (!issued) return false;
 
-  const partner = issued.role === "partner" && issued.partnerId ? await Partner.findByPk(issued.partnerId, { attributes: ["kind"] }) : null;
+  const partner = issued.role === "partner" && issued.partnerId ? await Partner.findByPk(issued.partnerId, { attributes: ["kind", "panelPlan"] }) : null;
   // Contas "both" acessam dois portais. No pedido público, o link deve voltar
   // ao mesmo portal, sem permitir que o navegador forneça uma URL arbitrária.
   const linkKind = portal === "reseller" && ["reseller", "both"].includes(partner?.kind)
     ? "reseller" : partner?.kind;
-  const link = resetLinkForRole(issued.role, token, linkKind);
+  const link = resetLinkForRole(issued.role, token, linkKind, !!partner?.panelPlan);
   const displayName = escapeHtml(issued.name || "parceiro");
   const safeLink = escapeHtml(link);
   try {

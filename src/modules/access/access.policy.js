@@ -1,5 +1,5 @@
 import { daysBetween, toDateOnly } from "../../shared/dates.js";
-import { accessEndsAt } from "../revenda/panel.policy.js";
+import { accessEndsAt } from "../revenda-pro/panel.policy.js";
 
 /**
  * ÚNICA fonte de verdade para "este dispositivo pode acessar agora?".

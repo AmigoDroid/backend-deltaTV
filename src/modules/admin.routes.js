@@ -6,7 +6,7 @@ import adminPaymentGateways from "./payment-gateways/admin.routes.js";
 import workspaces from "./admin-workspaces/workspace.routes.js";
 import { superadminFinance } from "./network-finance/finance.routes.js";
 import { AppError } from "../shared/errors.js";
-import { superadminRevenda } from "./revenda/revenda.admin.routes.js";
+import { superadminRevenda } from "./revenda-pro/revenda-pro.admin.routes.js";
 import servicePackages from "./service-packages/package.routes.js";
 import globalConfig from "./platform-config/config.routes.js";
 import {adminPortalSales} from "./partner-portal-sales/sales.routes.js";
@@ -61,7 +61,7 @@ router.use('/partners/:id/emergency-dns',requirePermission('partners:write'),
     return p.id;
   }));
 router.use("/finance-networks",superadminFinance);
-router.use("/revenda",superadminRevenda);
+router.use("/revenda-pro",superadminRevenda);
 router.use("/payment-gateways",adminPaymentGateways);
 router.use("/service-packages",servicePackages);
 router.use("/global-config",globalConfig);

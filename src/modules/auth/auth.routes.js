@@ -18,7 +18,7 @@ import { disconnectAdminUser } from "../../realtime/socket.js";
 import { registerReseller } from "../partners/reseller-signup.service.js";
 import { verifyPreRegistration, completePreRegistration } from "../partners/partner-invite.service.js";
 
-import { verifyInvite, registerByInvite } from "../revenda/invite.service.js";
+import { verifyInvite, registerByInvite } from "../revenda-pro/invite.service.js";
 
 const router = Router();
 router.use("/network-invite", verifyNetworkInvite);
@@ -57,9 +57,9 @@ router.post(
 
 // Link de convite do Painel de Revenda (público).
 const revendaToken = z.string().regex(/^rv_[A-Za-z0-9_-]{32}$/);
-router.post("/revenda-invite/verify", inviteVerifyLimiter, validate({ body: z.object({ token: revendaToken }).strict() }),
+router.post("/revenda-pro/invite/verify", inviteVerifyLimiter, validate({ body: z.object({ token: revendaToken }).strict() }),
   async (req, res) => res.set("Cache-Control", "no-store").json(await verifyInvite(req.valid.body.token)));
-router.post("/revenda-invite/register", inviteCompleteLimiter,
+router.post("/revenda-pro/invite/register", inviteCompleteLimiter,
   validate({ body: z.object({
     token: revendaToken, contactName: z.string().trim().min(2).max(160), email: z.string().trim().email().max(200),
     phone: z.string().trim().min(8).max(40), password: z.string().min(12).max(128),

@@ -116,8 +116,8 @@ export async function authenticate(req, _res, next) {
     if (!allowed) throw new AppError(403,'RENEWAL_ONLY','Contrato vencido: somente Meu plano e pagamentos estão disponíveis.');
   }
   // Contas do Painel de Revenda usam SÓ o próprio serviço (lista fechada): nada do portal do parceiro.
-  if (user.panelService && !/^\/api\/v1\/(revenda|auth|tv-messages|app-installation)(\/|$)/i.test(req.originalUrl.split('?')[0]))
-    throw new AppError(403,'REVENDA_PANEL_ONLY','Esta função não faz parte do Painel de Revenda.');
+  if (user.panelService && !/^\/api\/v1\/(revenda-pro|auth|tv-messages|app-installation)(\/|$)/i.test(req.originalUrl.split('?')[0]))
+    throw new AppError(403,'REVENDA_PRO_ONLY','Sua conta é do Revenda Pro: entre pelo painel Revenda Pro.');
   // Presença do portal: no máximo uma escrita por minuto por conta, compartilhada entre processos.
   // Falha de telemetria nunca deve derrubar uma requisição autenticada.
   if (user.role === "partner" && !user.renewalOnly) {

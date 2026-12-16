@@ -16,7 +16,7 @@ import { addLicenseMonthsUTC } from "../../shared/dates.js";
 import { activateLicenseById } from "../activations/activation.service.js";
 import { isLiveLicense } from "../stock/stock-license.js";
 import { creditMove } from "../credits/credit-ledger.js";
-import { getPanelSettings } from "../revenda/settings.service.js";
+import { getPanelSettings } from "../revenda-pro/settings.service.js";
 import { rateFor, MAX_CREDIT_RECHARGE } from "../credits/credit.service.js";
 
 /**

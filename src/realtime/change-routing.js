@@ -4,7 +4,7 @@ export function classifyDeviceChange(path, method) {
   if (!['POST','PUT','PATCH','DELETE'].includes(method)) return null;
   const parts = String(path || '').split('/').filter(Boolean);
   if (parts[0] !== 'api' || parts[1] !== 'v1') return null;
-  const root = parts[2] === 'revenda' ? 'partner' : parts[2];
+  const root = parts[2] === 'revenda-pro' ? 'partner' : parts[2];
   if (!['admin','partner','content-partner'].includes(root)) return null;
   const area = parts[3];
   const allowed = new Set(['devices','activations','licenses','partners','providers','provider-monitor','codes','config','settings','platform-settings']);
