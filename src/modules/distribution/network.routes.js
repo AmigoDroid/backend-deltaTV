@@ -114,6 +114,13 @@ partnerNetwork.post("/invites",stockWriteLimiter,validate({body:createInviteInpu
 partnerNetwork.post("/invites/:id/revoke",stockWriteLimiter,validate({params:paramsId}),async(req,res)=>{
   await net.revokeInvite(ctx(req),req.valid.params.id,actorOf(req));res.status(204).end();
 });
+partnerNetwork.post("/children",stockWriteLimiter,validate({body:z.object({
+  contactName:z.string().trim().min(2).max(160),name:z.string().trim().min(2).max(160).optional(),
+  email:z.string().trim().email().max(200),phone:z.string().trim().min(8).max(40).optional(),
+  password:z.string().min(12).max(128)}).strict()}),async(req,res)=>{
+  if(req.impersonator)throw new AppError(403,"NO_IMPERSONATION","Cadastro de revenda não é permitido por impersonação.");
+  res.status(201).set("Cache-Control","no-store").json(await net.createChild(ctx(req),req.valid.body,actorOf(req)));
+});
 partnerNetwork.post("/children/:id/renew",stockWriteLimiter,validate({params:paramsId,body:z.object({months:z.number().int().min(1).max(36),idempotencyKey:uuid}).strict()}),async(req,res)=>{
   if(req.impersonator)throw new AppError(403,"NO_IMPERSONATION","Renovação de painel não é permitida por impersonação.");
   await net.requireMaster(ctx(req),"canSell");

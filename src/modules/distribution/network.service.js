@@ -1,4 +1,5 @@
-import { buildResellerInviteUrl } from "./invite-onboarding.policy.js";
+import { buildResellerInviteUrl, INVITED_RESELLER_RESTRICTED_RESOURCES } from "./invite-onboarding.policy.js";
+import { hashPassword } from "../../shared/crypto.js";
 import { settleNetworkCommissions } from "../commerce/commission.service.js";
 import crypto from "node:crypto";
 import { QueryTypes } from "sequelize";
@@ -137,6 +138,47 @@ export async function createInvite(partnerId, { maxUses = null, daysValid = null
   });
   return { id: invite.id, url: buildResellerInviteUrl(portalUrl, token), expiresAt: invite.expires_at, maxUses: invite.max_uses };
 }
+const slugifyName = (name) => {
+  const base = String(name).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/g, "");
+  return `${base || "revenda"}-${crypto.randomBytes(3).toString("hex")}`;
+};
+
+/**
+ * Cadastro manual: o Master cria a revenda direto na própria rede, já ativa e com login pronto.
+ * Mesmas regras do cadastro por convite (limites de filhos/profundidade, recursos sensíveis desligados até o Master liberar).
+ * Quem chama já é autenticado, então e-mail repetido responde 409 de forma explícita.
+ */
+export async function createChild(parentId, { name, contactName, email, phone = null, password }, actor) {
+  const mail = String(email).trim().toLowerCase();
+  const passwordHash = await hashPassword(password); // custo de CPU fora da transação
+  const now = new Date();
+  const partner = await sequelize.transaction(async transaction => {
+    await execute(`SELECT pg_advisory_xact_lock(99111701)`, {}, transaction);
+    await Partner.findByPk(parentId, { transaction, lock: transaction.LOCK.UPDATE });
+    await assertCanAddChild(parentId, transaction);
+    const taken = await select(`SELECT 1 FROM admin_users WHERE lower(email)=:mail LIMIT 1`, { mail }, transaction);
+    if (taken.length) throw new AppError(409, "EMAIL_IN_USE", "Já existe uma conta com este e-mail.");
+    const label = (name && name.trim()) || contactName;
+    const created = await Partner.create({
+      name: label, slug: slugifyName(label), kind: "reseller", parentPartnerId: parentId, distributionRole: "reseller",
+      status: "active", statusReason: null,
+      startsAt: now, endsAt: new Date(Date.UTC(now.getUTCFullYear() + 10, now.getUTCMonth(), now.getUTCDate())),
+      billingModel: "none", monthlyFeeCents: 0, suspendPolicy: "manual",
+      contactName, contactEmail: mail, contactPhone: phone,
+    }, { transaction });
+    for (const resource of INVITED_RESELLER_RESTRICTED_RESOURCES) {
+      await execute(`INSERT INTO reseller_network_resources(partner_id,resource,enabled,limit_value) VALUES(:partnerId,:resource,false,NULL)`,
+        { partnerId: created.id, resource }, transaction);
+    }
+    await AdminUser.create({ name: contactName, email: mail, passwordHash, role: "partner", partnerId: created.id }, { transaction });
+    await audit({ actor, action: "distribution.child.created", entityType: "partner", entityId: created.id,
+      metadata: { masterId: parentId, email: mail, manual: true }, transaction });
+    return created;
+  });
+  return { id: partner.id, name: partner.name, email: mail, status: partner.status };
+}
+
 export async function listInvites(partnerId) {
   await requireMaster(partnerId, "canInvite");
   return select(`SELECT id,expires_at AS "expiresAt",max_uses AS "maxUses",uses,revoked_at AS "revokedAt",created_at AS "createdAt"
