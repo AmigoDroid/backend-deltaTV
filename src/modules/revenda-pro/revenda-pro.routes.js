@@ -20,6 +20,7 @@ import { partnerNotificationRoutes } from "../notifications/notification.routes.
 import { partnerHelpRoutes } from "../help/help.routes.js";
 import { listLedger } from "../credits/credit.service.js";
 import * as network from "./network.service.js";
+import { listDownloads } from "../downloads/download.service.js";
 import { panelState } from "./panel.policy.js";
 import * as svc from "./revenda-pro.service.js";
 import * as invites from "./invite.service.js";
@@ -49,6 +50,9 @@ const noImpersonation = (req, _res, next) => {
 };
 
 router.get("/me", async (req, res) => noStore(res).json(await svc.overview(req.user.partnerId)));
+// Aplicativos DeltaTV publicados no admin (mesmo catálogo dos outros painéis), só leitura.
+router.get("/apps", validate({ query: z.object({ ...pageQuery, q: z.string().trim().max(60).optional() }) }), async (req, res) =>
+  noStore(res).json(await listDownloads(req.valid.query)));
 router.get("/dashboard", async (req, res) => noStore(res).json(await panelDashboard(req.user.partnerId)));
 router.use("/notifications", partnerNotificationRoutes);
 router.use("/help", partnerHelpRoutes);
@@ -101,6 +105,13 @@ router.post("/credits", pixCreateLimiter, noImpersonation, validate({ body: z.ob
   async (req, res) => noStore(res).status(201).json(await network.createOrder({ partner: req.panel, user: req.user, actor: actorOf(req), credits: req.valid.body.credits })));
 router.get("/credits/charges/:id", pixReadLimiter, validate({ params: id }), async (req, res) =>
   noStore(res).json(await network.getCharge(req.user.partnerId, req.valid.params.id)));
+// Retorno da InfinitePay ao painel: os identificadores vêm na URL e são conferidos na API dela.
+router.post("/credits/charges/:id/verify", stockWriteLimiter, validate({ params: id,
+  body: z.object({ transactionNsu: z.string().regex(/^[\w-]{1,160}$/), slug: z.string().regex(/^[\w-]{1,160}$/) }).strict() }), async (req, res) => {
+  await network.getCharge(req.user.partnerId, req.valid.params.id); // só o dono do pedido
+  await network.verifyInfinitePay(req.valid.params.id, req.valid.body);
+  noStore(res).json(await network.getCharge(req.user.partnerId, req.valid.params.id));
+});
 router.post("/credits/charges/:id/claim", stockWriteLimiter, noImpersonation, validate({ params: id }),
   async (req, res) => noStore(res).json(await network.claimOrder(req.user.partnerId, req.valid.params.id)));
 

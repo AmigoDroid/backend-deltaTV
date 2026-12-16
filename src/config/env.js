@@ -105,7 +105,7 @@ export const env = Object.freeze({
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean)
-    .concat(e.REVENDA_PRO_URL ? [e.REVENDA_PRO_URL.replace(/\/+$/, "")] : [isProd ? "https://revendapro.deltatv.com.br" : "http://localhost:5177"]),
+    .concat(e.REVENDA_PRO_URL ? [e.REVENDA_PRO_URL.replace(/\/+$/, "")] : [isProd ? "https://revenda.deltatv.com.br" : "http://localhost:5177"]),
   databaseUrl: required(
     "DATABASE_URL",
     "postgres://postgres:postgres@localhost:5432/iptv_licensing",
@@ -176,7 +176,7 @@ export const env = Object.freeze({
   // Redefinição de contas de revenda enviadas pelo superadmin.
   // Painel Revenda Pro (serviço próprio): usado no link de convite e na redefinição de senha.
   revendaProUrl: (() => {
-    const raw = (e.REVENDA_PRO_URL || (isProd ? "https://revendapro.deltatv.com.br" : "http://localhost:5177")).replace(/\/+$/, "");
+    const raw = (e.REVENDA_PRO_URL || (isProd ? "https://revenda.deltatv.com.br" : "http://localhost:5177")).replace(/\/+$/, "");
     const url = new URL(raw);
     if (!["http:", "https:"].includes(url.protocol) || (isProd && url.protocol !== "https:") || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
       throw new Error("REVENDA_PRO_URL deve ser a origem pública do painel Revenda Pro (HTTPS em produção).");

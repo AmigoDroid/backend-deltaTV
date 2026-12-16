@@ -11,6 +11,8 @@ import { getPanelSettings, savePanelSettings } from "./settings.service.js";
 import * as svc from "./revenda-pro.service.js";
 import { networkRouter, noImpersonation } from "./network.routes.js";
 import { DELTATV_NETWORK } from "./network.service.js";
+import { manageRouter } from "./manage.routes.js";
+import * as manage from "./manage.service.js";
 
 const id = z.object({ id: z.string().uuid() });
 const pageInput = z.object({ ...pageQuery, q: z.string().max(100).optional() });
@@ -36,6 +38,13 @@ superadminRevenda.post("/accounts/:id/grant-months", validate({ params: id, body
 superadminRevenda.use(networkRouter({
   networkOf: () => DELTATV_NETWORK,
   allow: (action) => (req, _res, next) => { if (action === "payment" || action === "decide") noImpersonation(req); next(); },
+}));
+
+superadminRevenda.get("/networks", async (_req, res) => res.json(await manage.networks()));
+superadminRevenda.use(manageRouter({
+  scopeOf: () => undefined,
+  financeNetworkOf: (_req, chosen) => chosen ?? DELTATV_NETWORK,
+  allow: (action) => (req, _res, next) => { if (action === "money" || action === "sensitive") noImpersonation(req); next(); },
 }));
 
 /* ---------- Admin de rede: /api/v1/admin/workspace/revenda-pro (montado depois do escopo do workspace) ---------- */
@@ -69,5 +78,24 @@ workspaceRevenda.use(networkRouter({
       if (req.user.role !== "admin") throw new AppError(403, "ADMIN_WORKSPACE_ONLY", "Configuração reservada ao titular da rede.");
     }
     need(permission)(req, _res, next);
+  },
+}));
+
+// Controle das contas: ver e administrar seguem as permissões delegadas; dinheiro, senha, exclusão e migração do painel
+// antigo são só do titular da rede.
+const MANAGE_RULES = {
+  view: ["network:resellers:read"], manage: ["network:resellers:write"], finance: ["network:billing:read"],
+  money: ["network:billing:write", "owner"], sensitive: ["network:resellers:write", "owner"], legacy: ["network:resellers:write", "owner"],
+};
+workspaceRevenda.use(manageRouter({
+  scopeOf: (req) => req.networkOwnerId,
+  financeNetworkOf: (req) => req.networkOwnerId,
+  allow: (action) => (req, res, next) => {
+    const [permission, owner] = MANAGE_RULES[action];
+    if (owner) {
+      noImpersonation(req);
+      if (req.user.role !== "admin") throw new AppError(403, "ADMIN_WORKSPACE_ONLY", "Operação reservada ao titular da rede.");
+    }
+    need(permission)(req, res, next);
   },
 }));

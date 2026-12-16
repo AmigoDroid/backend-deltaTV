@@ -15,6 +15,7 @@ const paymentBody = z.discriminatedUnion("method", [
   z.object({ method: z.literal("pix_key"), contact, pixKeyType: z.enum(KEY_TYPES), pixKey: z.string().trim().min(5).max(120),
     pixName: z.string().trim().min(2).max(60), pixCity: z.string().trim().min(2).max(40) }).strict(),
   z.object({ method: z.literal("mercadopago"), contact, accessToken: z.string().trim().min(20).max(600).optional() }).strict(),
+  z.object({ method: z.literal("infinitepay"), contact, handle: z.string().trim().min(2).max(41), apiKey: z.string().trim().min(8).max(600).optional() }).strict(),
 ]);
 
 /**
@@ -48,4 +49,10 @@ export const revendaProWebhooks = Router();
 revendaProWebhooks.post("/mercadopago/:id", webhookLimiter, validate({ params: id }), async (req, res) => {
   await svc.webhookOrder(req.valid.params.id);
   res.status(200).json({ ok: true });
+});
+revendaProWebhooks.post("/infinitepay/:id", webhookLimiter, validate({ params: id }), async (req, res) => {
+  const transactionNsu = String(req.body?.transaction_nsu ?? "");
+  const slug = String(req.body?.invoice_slug ?? req.body?.slug ?? "");
+  if (/^[\w-]{1,160}$/.test(transactionNsu) && /^[\w-]{1,160}$/.test(slug)) await svc.verifyInfinitePay(req.valid.params.id, { transactionNsu, slug });
+  res.status(200).json({ success: true });
 });
