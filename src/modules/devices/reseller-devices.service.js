@@ -12,6 +12,12 @@ import { applyStockToDevice } from "../stock/stock.service.js";
 import { transferGrantedLicense } from "../stock/license-transfer.service.js";
 import { isLiveLicense, lockedByLicense } from "../stock/stock-license.js";
 import { presenceOf } from "./presence.js";
+import { encryptSecret } from "../../shared/crypto.js";
+import { assertPublicUrl } from "../../shared/ssrf.js";
+import { checkActivation, denialError } from "../access/access.service.js";
+import { probeAccount } from "../xtream/xtream.service.js";
+import { parseListUrl, canonicalListUrl } from "./playlist-by-url.service.js";
+import { dropMirrorAuth } from "../mirror/mirror.cache.js";
 
 /**
  * Painel do revendedor: consulta e edição de dispositivo POR MAC.
@@ -222,4 +228,58 @@ export async function historyByMac({ partner, actor, mac: macInput }) {
     order: [["createdAt", "DESC"]], limit: 100,
   });
   return { mac: device.mac, events: rows.map(publicEvent) };
+}
+
+
+/**
+ * Revenda envia uma lista M3U (link Xtream) para um dispositivo. NÃO consome licença nem crédito: o acesso do
+ * cliente depende só de a revenda estar ativa (mesma regra das ativações por parceria). A lista fica numa ativação
+ * da própria revenda no MAC (uma por dispositivo/parceiro); reenviar substitui a lista anterior.
+ * O servidor não baixa a lista: guarda servidor + usuário + senha canônicos, cifrados (mesmo formato do site público).
+ */
+export async function uploadListByMac({ partner, actor, mac: macInput, name, url }) {
+  const { device, mac } = await resolveEditableDevice({ partner, actor, macInput });
+  if (device.clientAppId) {
+    throw new AppError(403, "APP_NOT_AVAILABLE", "Este aplicativo recebe listas pelo código de parceiro, usuário e senha.");
+  }
+  const listName = String(name ?? "").trim();
+  if (!listName || listName.length > 160) throw new AppError(400, "INVALID_NAME", "Informe um nome de até 160 caracteres.");
+  const cred = parseListUrl(url);
+  await assertPublicUrl(cred.baseUrl);
+  const probe = await probeAccount(cred);
+  if (!probe.ok && probe.reason === "invalid") {
+    throw new AppError(422, "PROVIDER_ACCOUNT_INVALID",
+      probe.status ? `O provedor informou que esta conta está ${probe.status}.` : "O provedor recusou o usuário e a senha deste link. Confira se o link está completo e atualizado.");
+  }
+  const urlEnc = encryptSecret(canonicalListUrl(cred));
+  const host = new URL(cred.baseUrl).hostname;
+
+  const out = await sequelize.transaction(async (transaction) => {
+    const locked = await Device.findByPk(device.id, { transaction, lock: transaction.LOCK.UPDATE });
+    const own = await Activation.findOne({ where: { deviceId: locked.id, partnerId: partner.id, status: { [Op.ne]: "revoked" } }, transaction, lock: transaction.LOCK.UPDATE });
+    let activation = own;
+    const created = !own;
+    if (own) {
+      await own.update({ playlistName: listName, playlistUrlEnc: urlEnc }, { transaction });
+    } else {
+      const fresh = await Partner.findByPk(partner.id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (fresh.deviceLimit !== null && fresh.deviceLimit !== undefined) {
+        const used = await Activation.count({ where: { partnerId: fresh.id, status: { [Op.ne]: "revoked" } }, transaction });
+        if (used >= fresh.deviceLimit) throw new AppError(409, "DEVICE_LIMIT_REACHED", "Limite de dispositivos atingido.");
+      }
+      activation = await Activation.create({
+        deviceId: locked.id, mac: locked.mac, installationId: locked.lastInstallationId ?? null,
+        partnerId: fresh.id, playlistName: listName, playlistUrlEnc: urlEnc, status: "active",
+      }, { transaction });
+    }
+    const { decision } = await checkActivation(activation.id, { transaction });
+    if (!decision.allowed) throw denialError(decision);
+    await audit({
+      actor, action: "device.configuration.confirm", entityType: "device", entityId: device.id,
+      metadata: { mac, activationId: activation.id, mode: "playlist", listName, host, created, viaReseller: true }, transaction,
+    });
+    return { activationId: activation.id, created };
+  });
+  dropMirrorAuth(out.activationId);
+  return { activationId: out.activationId, mode: "playlist", listName, host, created: out.created, accountChecked: probe.ok, confirmedAt: new Date().toISOString() };
 }

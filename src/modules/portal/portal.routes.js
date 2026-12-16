@@ -47,6 +47,7 @@ import { partnerRouter as webAccessRoutes } from "../web/web.routes.js";
 import { partnerRouter as appDownloadsRoutes } from "../downloads/download.routes.js";
 import { env } from "../../config/env.js";
 import {getServicePlan} from "../service-plans/plan.service.js";
+import { panelDashboard } from "./panel-dashboard.service.js";
 
 /**
  * Portal do parceiro (/api/v1/partner). ISOLAMENTO: o partnerId vem EXCLUSIVAMENTE do token do usuário
@@ -93,6 +94,10 @@ router.post('/devices/:id/remote', macWriteLimiter,
   async(req,res)=>res.status(202).json(await queueRemoteCommand({activationId:req.valid.params.id,
     ...req.valid.body, actor:actorOf(req), partnerId:req.user.partnerId})));
 
+
+// Números da tela inicial do portal do revendedor (somente leitura, escopo do token).
+router.get("/dashboard", async (req, res) =>
+  res.set("Cache-Control", "no-store").json(await panelDashboard(req.user.partnerId)));
 
 router.get("/me", async (req, res) => {
   const p = await Partner.findByPk(req.user.partnerId, {
@@ -161,6 +166,9 @@ router.post("/mac/history", macLookupLimiter, requireReseller, validate({ body: 
   res.json(await reseller.historyByMac({ ...resellerCtx(req), mac: req.valid.body.mac })));
 router.post("/mac/configure", macWriteLimiter, requireReseller, validate({ body: z.object({ mac: macBody.shape.mac, configuration: configurationSchema }) }), async (req, res) =>
   res.json(await reseller.configureByMac({ ...resellerCtx(req), mac: req.valid.body.mac, input: req.valid.body.configuration })));
+// Envia uma lista M3U (link) para o dispositivo. Não consome licença nem crédito.
+router.post("/mac/upload-list", macWriteLimiter, requireReseller, validate({ body: z.object({ mac: macBody.shape.mac, name: z.string().trim().min(1).max(160), url: z.string().trim().min(8).max(2048) }).strict() }), async (req, res) =>
+  res.json(await reseller.uploadListByMac({ ...resellerCtx(req), ...req.valid.body })));
 router.post("/mac/remove-list", macWriteLimiter, requireReseller, validate({ body: z.object({ mac: macBody.shape.mac, reason: z.string().trim().min(3).max(500).optional(), activationId: z.string().uuid().optional() }) }), async (req, res) =>
   res.json(await reseller.removeListByMac({ ...resellerCtx(req), mac: req.valid.body.mac, reason: req.valid.body.reason, activationId: req.valid.body.activationId })));
 

@@ -19,6 +19,28 @@ export async function noteProbe(providerId, sample) {
       latency: Math.max(0, Math.min(60000, Math.floor(Number(sample.latencyMs) || 0))) },
   });
 }
+/** Grava todas as amostras de uma rodada em UM comando, ocupando uma só conexão do pool. */
+export async function noteProbes(entries) {
+  const rows = entries.filter(e => e?.providerId && e.sample?.sampledAt).map(({ providerId, sample }) => ({
+    id: providerId, checked: sample.sampledAt, ok: sample.good ? 1 : 0, slow: sample.slow ? 1 : 0,
+    latency: Math.max(0, Math.min(60000, Math.floor(Number(sample.latencyMs) || 0))),
+  }));
+  if (!rows.length) return;
+  // GROUP BY evita atingir a mesma linha duas vezes; JOIN ignora servidor apagado durante a rodada.
+  await sequelize.query(`INSERT INTO provider_health_hourly
+      (provider_id,bucket,probes,ok_probes,slow_probes,latency_total_ms)
+    SELECT x.id, date_trunc('hour', x.checked), count(*), sum(x.ok), sum(x.slow), sum(x.latency)
+    FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS x(id uuid, checked timestamptz, ok int, slow int, latency int)
+    JOIN partner_providers p ON p.id=x.id
+    GROUP BY 1,2 ORDER BY 1,2
+    ON CONFLICT (provider_id,bucket) DO UPDATE SET
+      probes=provider_health_hourly.probes+EXCLUDED.probes,
+      ok_probes=provider_health_hourly.ok_probes+EXCLUDED.ok_probes,
+      slow_probes=provider_health_hourly.slow_probes+EXCLUDED.slow_probes,
+      latency_total_ms=provider_health_hourly.latency_total_ms+EXCLUDED.latency_total_ms`,
+  { replacements: { rows: JSON.stringify(rows) } });
+}
+
 const ranges = { '24h': 86_400_000, '7d': 7 * 86_400_000, '30d': 30 * 86_400_000 };
 
 /**
