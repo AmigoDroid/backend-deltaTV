@@ -324,6 +324,19 @@ async function resolveProviderId(partnerId, providerId, transaction) {
 }
 
 /**
+ * Painel da revenda: cada DNS tem o seu próprio código e um código tem um único DNS (sem failover/pool).
+ * Vale só para um código vivo (não revogado nem excluído) por servidor.
+ */
+async function assertProviderFree(partnerId, providerId, exceptCodeId, transaction) {
+  // Trava a linha do servidor: dois pedidos ao mesmo tempo não conseguem criar dois códigos para o mesmo DNS.
+  if (transaction) await PartnerProvider.findByPk(providerId, { attributes: ["id"], transaction, lock: transaction.LOCK.UPDATE });
+  const where = { partnerId, providerId, deletedAt: null, status: { [Op.ne]: "revoked" } };
+  if (exceptCodeId) where.id = { [Op.ne]: exceptCodeId };
+  const other = await PartnerCode.findOne({ where, attributes: ["id", "code"], transaction });
+  if (other) throw new AppError(409, "PROVIDER_ALREADY_HAS_CODE", `Este DNS já tem o código ${other.code}. Cada DNS tem o seu próprio código e um código só pode ter um DNS.`);
+}
+
+/**
  * Licença (duração em meses) do código.
  *  - Revendedor: todo código precisa estar atrelado a uma licença do estoque dele, e o estoque precisa ter essa duração.
  *  - Conteúdo: não tem estoque; o código não pode ter licença. "Conteúdo e revendedor": opcional.
@@ -347,7 +360,8 @@ async function resolveLicenseMonths(partner, licenseMonths, { transaction, curre
 }
 
 /** `code` informado = código escolhido (409 se já existir); omitido = gerado automaticamente. */
-export async function createCode(partnerId, { code, label, maxActivations, expiresAt, providerId, licenseMonths }, actor) {
+export async function createCode(partnerId, { code, label, maxActivations, expiresAt, providerId, licenseMonths }, actor, { oneServerPerCode = false } = {}) {
+  if (oneServerPerCode && !providerId) throw new AppError(422, "PROVIDER_REQUIRED", "Escolha o DNS deste código. Cada código tem um único DNS.");
   const partner = await Partner.findByPk(partnerId);
   if (!partner) throw notFound("Parceiro");
   if (["cancelled", "blocked"].includes(partner.status)) throw new AppError(409, "INVALID_STATE", "Parceria não permite novos códigos.");
@@ -363,6 +377,7 @@ export async function createCode(partnerId, { code, label, maxActivations, expir
     try {
       return await sequelize.transaction(async (t) => {
         const resolvedProviderId = await resolveProviderId(partnerId, providerId, t);
+        if (oneServerPerCode) await assertProviderFree(partnerId, resolvedProviderId, null, t);
         const months = await resolveLicenseMonths(partner, licenseMonths ?? null, { transaction: t });
         const row = await PartnerCode.create(
           {
@@ -395,13 +410,16 @@ export async function listCodes(partnerId) {
  * Edita um código existente (inclusive apontá-lo para outro servidor). Só vale para NOVAS ativações:
  * dispositivos já ativados mantêm o servidor que usam hoje.
  */
-export async function updateCode(partnerId, codeId, input, actor) {
+export async function updateCode(partnerId, codeId, input, actor, { oneServerPerCode = false } = {}) {
   const updated = await sequelize.transaction(async (t) => {
     const partner = await Partner.findByPk(partnerId, { transaction: t, lock: t.LOCK.UPDATE });
     const c = await PartnerCode.findOne({ where: { id: codeId, partnerId, deletedAt: null }, transaction: t, lock: t.LOCK.UPDATE });
     if (!partner || !c) throw notFound("Código");
     const patch = {};
     for (const k of ["label", "maxActivations", "expiresAt", "allowWebIssuance"]) if (input[k] !== undefined) patch[k] = input[k];
+    if (oneServerPerCode && input.providerId !== undefined && input.providerId !== c.providerId) {
+      throw new AppError(409, "PROVIDER_LOCKED", "Cada código tem o seu próprio DNS. Para trocar o DNS, altere o endereço dele em Servidores (DNS): o código continua o mesmo.");
+    }
     if (input.providerId !== undefined && input.providerId !== c.providerId) {
       patch.providerId = await resolveProviderId(partnerId, input.providerId, t);
       // Alteração manual do destino principal tem precedência sobre o pool anterior.

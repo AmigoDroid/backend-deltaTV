@@ -278,9 +278,9 @@ const codeFields = {
   licenseMonths: z.number().int().min(1).max(120).nullable().optional(),
 };
 router.post("/codes", validate({ body: z.object({ code: z.string().trim().min(4).max(12).optional(), ...codeFields }) }), async (req, res) =>
-  res.status(201).json(await partners.createCode(req.user.partnerId, req.valid.body, actorOf(req))));
+  res.status(201).json(await partners.createCode(req.user.partnerId, req.valid.body, actorOf(req), { oneServerPerCode: true })));
 router.patch("/codes/:id", validate({ params: id, body: z.object(codeFields).partial() }), async (req, res) =>
-  res.json(await partners.updateCode(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req))));
+  res.json(await partners.updateCode(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req), { oneServerPerCode: true })));
 router.get("/codes/:id/deletion-preview",validate({params:id}),async(req,res)=>
   res.set("Cache-Control","no-store").json(await codeDeletionPreview(req.user.partnerId,req.valid.params.id)));
 router.delete("/codes/:id",stockWriteLimiter,validate({params:id,body:deleteRequest}),async(req,res)=>
