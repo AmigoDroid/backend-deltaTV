@@ -27,6 +27,29 @@ Para dar créditos a um Master: `POST /api/v1/admin/credits/wallets/:id/adjust` 
 `GET /accounts` e `POST /masters` (somente teste, `months: 0`). Exige as permissões `network:resellers:read` /
 `network:resellers:write` e respeita o limite `maxResellers` do Admin.
 
+## Convite e recebimento de cada rede
+A DeltaTV (Superadmin) e cada Admin têm o próprio link e a própria forma de receber. As rotas existem nos dois prefixos
+acima; na tela são as abas **Convite e recebimento** e **Pagamentos**.
+
+| Rota | Para quê | Permissão do Admin |
+|---|---|---|
+| GET /network | Link, regras do teste e recebimento | `network:resellers:read` |
+| POST /network/invite · DELETE /network/invite | Criar/trocar · desativar o link | `network:resellers:write` |
+| PUT /network/payment | `method` `pix_key` \| `mercadopago` \| `infinitepay` \| `platform` (só DeltaTV), `contact?` | `network:gateways:write`, só o titular |
+| GET /orders | Pedidos de crédito da rede | `network:billing:read` |
+| POST /orders/:id/confirm · reject (`reason`) | Conferir Pix na chave | `network:billing:write`, só o titular |
+
+- **Chave Pix** (`pixKeyType`, `pixKey`, `pixName`, `pixCity`): o painel mostra o Pix copia e cola (sem imagem de QR), o
+  Master toca em "Já paguei" e o dono da rede confere no banco antes de confirmar. A lista não avisa sozinha: abra **Pagamentos**.
+- **Mercado Pago** (`accessToken` de produção, guardado cifrado): confirma sozinho, por consulta à API do Mercado Pago
+  (webhook `/api/v1/webhooks/revenda-pro/mercadopago/:pedido`, que usa `PUBLIC_BASE_URL`, ou a própria tela de compra).
+- **InfinitePay** (`handle` e `apiKey` opcional): o Master paga na página da InfinitePay (Pix ou cartão). Confirma pelo
+  webhook ou pelo retorno ao painel, sempre conferindo em `/payment_check`. Se nenhum dos dois chegar, o dono da rede
+  confere no app da InfinitePay e confirma em **Pagamentos**.
+- **Pix da plataforma**: é o padrão da rede DeltaTV; redes de Admin sem configuração não vendem crédito.
+- O preço, os dias de teste e o limite de ativações são os mesmos em todas as redes (tela **Configurações**).
+- Cada rede recebe na própria conta; a DeltaTV não retém parte das vendas das redes de Admin.
+
 ## Painel de Revenda (`/api/v1/revenda-pro`)
 Login: `POST /api/v1/auth/login` com `"audience": "partner"`; o usuário vem com `panelService: true`. Essa conta não acessa o painel do parceiro nem o da revenda antiga.
 
@@ -44,11 +67,37 @@ Login: `POST /api/v1/auth/login` com `"audience": "partner"`; o usuário vem com
 - `POST /resellers/:id/renew`: `months`, `idempotencyKey` (UUID novo por clique)
 - `POST /resellers/:id/transfer-credits` ("Repassar créditos"): `quantity`, `idempotencyKey`
 - `POST /renew`: Master renova o próprio painel (`months`, `idempotencyKey`)
-- `GET /credits`, `POST /credits` `{ "credits": 2 }` (gera Pix), `GET /credits/charges/:id`
+- `GET /credits`, `POST /credits` `{ "credits": 2 }` (gera o Pix da rede), `GET /credits/charges/:id`, `POST /credits/charges/:id/claim` ("Já paguei")
 - `/notifications`, `/help`
 
 ## Cadastro pelo link de convite (público)
-Link: `RESELLER_PORTAL_URL/#cadastro?convite=rv_...`. A conta entra na rede de quem convidou, como revenda em teste.
-`POST /api/v1/auth/revenda-invite/verify` e `POST /api/v1/auth/revenda-invite/register`.
+Link: `REVENDA_PRO_URL/#cadastro?convite=rv_...`
+- Link de uma **rede** (admin ou DeltaTV): a conta nasce como **Master** dessa rede, em teste.
+- Link de uma **Master** (no painel dela): a conta nasce como **revenda** na rede dela, em teste.
+
+`POST /api/v1/auth/revenda-pro/invite/verify` e `POST /api/v1/auth/revenda-pro/invite/register`.
 
 Painel desativado: só `/me`, `/credits` e `/renew` respondem; o resto devolve `PANEL_DISABLED`.
+
+## Controle pelo admin (abas Contas, Balanço e Revendas antigas)
+| Rota (nos dois prefixos) | Para quê |
+|---|---|
+| GET /accounts/:id · /clients · /targets | Ficha da conta, clientes e destinos possíveis |
+| PATCH /accounts/:id · POST /password · /role · /move | Cadastro, senha, Master/revenda, lugar na rede |
+| POST /accounts/:id/status | Bloquear/reativar; `includeNetwork` vale para a rede abaixo |
+| POST /accounts/:id/credits · /grant-months · /expiry · /delete | Créditos, prazo e exclusão |
+| POST /accounts/:id/migrate-clients | `targetId`, `macs?` (sem = todos). A TV não muda de DNS nem de usuário |
+| POST /accounts/:id/devices/:activationId · DELETE /clients/:clientId | Bloquear/remover aparelho, excluir ficha |
+| GET /finance?from=&to= | Balanço da rede (`network=` só Superadmin) |
+| GET /legacy · POST /legacy/import | Levar revendas do painel antigo (`ids`, `months`: 0 mantém o vencimento) |
+
+O Admin só enxerga a própria rede. Créditos, prazo, senha, exclusão e migração do painel antigo exigem o titular
+(`network:billing:write` ou `network:resellers:write`), nunca por impersonação. Trocar conta de rede é só Superadmin.
+
+## Usando o endereço do painel antigo (revenda.deltatv.com.br)
+1. Publique o backend e o admin novos e migre as revendas na aba **Revendas antigas**.
+2. Só então publique o `painel-revenda-pro` no lugar do painel antigo.
+
+Quem não foi migrado não entra no novo painel. Links antigos que apontam para esse endereço (convites de rede do menu
+"Links de convite" e de parceiro) deixam de funcionar. Para manter o painel antigo por um tempo, publique-o em outro
+endereço e coloque esse endereço em `RESELLER_PORTAL_URL`.

@@ -19,7 +19,7 @@ import { panelDashboard } from "../portal/panel-dashboard.service.js";
 import { partnerNotificationRoutes } from "../notifications/notification.routes.js";
 import { partnerHelpRoutes } from "../help/help.routes.js";
 import { listLedger } from "../credits/credit.service.js";
-import * as pix from "../pix/pix.service.js";
+import * as network from "./network.service.js";
 import { panelState } from "./panel.policy.js";
 import * as svc from "./revenda-pro.service.js";
 import * as invites from "./invite.service.js";
@@ -86,23 +86,23 @@ router.post("/renew", stockWriteLimiter, noImpersonation,
   async (req, res) => res.json(await svc.renewPanel(req.user.partnerId, { targetId: req.user.partnerId, ...req.valid.body }, actorOf(req))));
 
 router.get("/credits", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) => {
-  const [overview, ledger, pixOn] = await Promise.all([
-    svc.overview(req.user.partnerId), listLedger({ partnerId: req.user.partnerId, ...req.valid.query }), pix.pixEnabled(),
+  const [overview, ledger, ready, orders] = await Promise.all([
+    svc.overview(req.user.partnerId), listLedger({ partnerId: req.user.partnerId, ...req.valid.query }),
+    network.paymentReady(req.panel.ownerAdminId), network.recentOrders(req.user.partnerId),
   ]);
-  const canBuy = overview.canBuyCredits && !!pixOn;
+  const canBuy = overview.canBuyCredits && ready;
   noStore(res).json({ balance: overview.credits, priceCents: overview.priceCents, rateCents: overview.priceCents,
-    maxRecharge: 1000, canBuy, canRecharge: canBuy, ledger });
+    maxRecharge: 1000, canBuy, canRecharge: canBuy, orders, ledger });
 });
 router.get("/credits/ledger", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) =>
   noStore(res).json(await listLedger({ partnerId: req.user.partnerId, ...req.valid.query })));
-// O front só informa QUANTOS créditos quer; o valor em R$ é o preço do painel, calculado no servidor.
+// O front só informa QUANTOS créditos quer; o valor é o preço do painel e o destino é o recebimento da rede.
 router.post("/credits", pixCreateLimiter, noImpersonation, validate({ body: z.object({ credits: z.number().int().min(1).max(1000) }).strict() }),
-  async (req, res) => {
-    const charge = await pix.createCreditCharge({ partner: req.panel, user: req.user, actor: actorOf(req), credits: req.valid.body.credits });
-    res.status(201).json(pix.chargeView(charge));
-  });
+  async (req, res) => noStore(res).status(201).json(await network.createOrder({ partner: req.panel, user: req.user, actor: actorOf(req), credits: req.valid.body.credits })));
 router.get("/credits/charges/:id", pixReadLimiter, validate({ params: id }), async (req, res) =>
-  res.json(pix.chargeView(await pix.getChargeFor({ partnerId: req.user.partnerId, id: req.valid.params.id }))));
+  noStore(res).json(await network.getCharge(req.user.partnerId, req.valid.params.id)));
+router.post("/credits/charges/:id/claim", stockWriteLimiter, noImpersonation, validate({ params: id }),
+  async (req, res) => noStore(res).json(await network.claimOrder(req.user.partnerId, req.valid.params.id)));
 
 /* ---------- DNS e códigos (1 DNS por código) ---------- */
 const providerParams = z.object({ providerId: z.string().uuid() });

@@ -6,6 +6,8 @@ import { audit } from "../../shared/audit.js";
 import { sequelize } from "../../db/models/index.js";
 import { canManageNetwork } from "./panel.policy.js";
 import * as svc from "./revenda-pro.service.js";
+import { networkByToken, networkOwner } from "./network.service.js";
+import { getPanelSettings } from "./settings.service.js";
 
 /**
  * Link de convite da Revenda Master: quem abre cria a própria conta JÁ na rede dela, como revenda em teste
@@ -31,20 +33,37 @@ async function ownLink(partnerId, { rotate = false } = {}, actor) {
 export const inviteLink = (partnerId) => ownLink(partnerId);
 export const rotateInviteLink = (partnerId, actor) => ownLink(partnerId, { rotate: true }, actor);
 
+/**
+ * Dois tipos de link, mesma página de cadastro:
+ *  - de uma Master: a conta nasce como revenda na rede dela;
+ *  - de uma rede (admin ou DeltaTV): a conta nasce como Master dessa rede.
+ */
 async function inviter(token) {
   const partner = await Partner.findOne({ where: { panelInviteToken: token } });
-  if (!partner || !canManageNetwork(partner)) throw invalidInvite();
-  return partner;
+  if (partner) {
+    if (!canManageNetwork(partner)) throw invalidInvite();
+    return { parent: partner, name: partner.name };
+  }
+  const networkId = await networkByToken(token);
+  const owner = networkId && await networkOwner(networkId);
+  if (!owner) throw invalidInvite();
+  return { owner, name: owner.name };
 }
-export const verifyInvite = async (token) => ({ masterName: (await inviter(token)).name });
+export async function verifyInvite(token) {
+  const [{ name, owner }, settings] = await Promise.all([inviter(token), getPanelSettings()]);
+  return { masterName: name, role: owner ? "master" : "reseller", trialDays: settings.trialDays, trialLimit: settings.trialClientLimit };
+}
 
 /** E-mail já usado NÃO é revelado: a resposta pública é a mesma e nada é criado. */
 export async function registerByInvite({ token, contactName, email, phone, password }, meta) {
-  const parent = await inviter(token);
+  const { parent, owner } = await inviter(token);
+  const actor = { type: "public", id: null, name: "Link de convite", ip: meta?.ip };
+  const account = { name: contactName, email, password, phone, months: 0 };
   try {
-    await svc.createChild(parent.id, { name: contactName, email, password, phone, role: "reseller", months: 0 },
-      { type: "public", id: null, name: "Link de convite", ip: meta?.ip });
+    if (parent) await svc.createChild(parent.id, { ...account, role: "reseller" }, actor);
+    else await svc.createMaster(account, actor, { ownerAdminId: owner.ownerAdminId, limits: owner.limits });
   } catch (error) {
+    if (error.code === "RESELLER_QUOTA_EXCEEDED") throw invalidInvite(); // não expõe o contrato da rede ao público
     if (error.code !== "EMAIL_IN_USE") throw error;
   }
 }

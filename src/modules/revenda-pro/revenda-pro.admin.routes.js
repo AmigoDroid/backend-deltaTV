@@ -9,6 +9,8 @@ import { adminHasNetworkPermission } from "../admin-workspaces/permissions.js";
 import { newAccountBody } from "./revenda-pro.routes.js";
 import { getPanelSettings, savePanelSettings } from "./settings.service.js";
 import * as svc from "./revenda-pro.service.js";
+import { networkRouter, noImpersonation } from "./network.routes.js";
+import { DELTATV_NETWORK } from "./network.service.js";
 
 const id = z.object({ id: z.string().uuid() });
 const pageInput = z.object({ ...pageQuery, q: z.string().max(100).optional() });
@@ -31,6 +33,11 @@ superadminRevenda.post("/masters", validate({ body: newAccountBody }), async (re
 superadminRevenda.post("/accounts/:id/grant-months", validate({ params: id, body: z.object({ months: z.number().int().min(1).max(36) }).strict() }),
   async (req, res) => res.json(await svc.grantMonths(req.valid.params.id, req.valid.body.months, actorOf(req))));
 
+superadminRevenda.use(networkRouter({
+  networkOf: () => DELTATV_NETWORK,
+  allow: (action) => (req, _res, next) => { if (action === "payment" || action === "decide") noImpersonation(req); next(); },
+}));
+
 /* ---------- Admin de rede: /api/v1/admin/workspace/revenda-pro (montado depois do escopo do workspace) ---------- */
 export const workspaceRevenda = Router();
 const need = (permission) => (req, _res, next) => {
@@ -47,3 +54,20 @@ workspaceRevenda.post("/masters", need("network:resellers:write"), validate({ bo
   res.status(201).json(await svc.createMaster(req.valid.body, actorOf(req),
     { ownerAdminId: req.networkOwnerId, limits: req.user.role === "admin" ? req.user.networkLimits : {} }));
 });
+
+// Convite e pedidos seguem as permissões delegadas; dinheiro (recebimento e confirmação) é só do titular da rede.
+const RULES = {
+  view: ["network:resellers:read"], invite: ["network:resellers:write"], orders: ["network:billing:read"],
+  payment: ["network:gateways:write", "owner"], decide: ["network:billing:write", "owner"],
+};
+workspaceRevenda.use(networkRouter({
+  networkOf: (req) => req.networkOwnerId,
+  allow: (action) => (req, _res, next) => {
+    const [permission, owner] = RULES[action];
+    if (owner) {
+      noImpersonation(req);
+      if (req.user.role !== "admin") throw new AppError(403, "ADMIN_WORKSPACE_ONLY", "Configuração reservada ao titular da rede.");
+    }
+    need(permission)(req, _res, next);
+  },
+}));

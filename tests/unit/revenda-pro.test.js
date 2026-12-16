@@ -37,3 +37,11 @@ test("renovação soma ao vencimento; painel desativado conta a partir de agora"
   assert.equal(renewalEnd(paid(-30), 1, now).toISOString(), "2026-07-10T12:00:00.000Z");
   assert.equal(addCalendarMonths("2026-01-31T00:00:00Z", 1).toISOString(), "2026-02-28T00:00:00.000Z");
 });
+
+test("convite e recebimento: dinheiro exige o titular da rede; webhook não confia no corpo", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (file) => readFileSync(new URL(`../../src/modules/revenda-pro/${file}`, import.meta.url), "utf8");
+  assert.match(read("revenda-pro.admin.routes.js"), /payment: \["network:gateways:write", "owner"\], decide: \["network:billing:write", "owner"\]/);
+  assert.match(read("network.routes.js"), /svc\.webhookOrder\(req\.valid\.params\.id\)/);
+  assert.match(read("network.service.js"), /info\.externalReference === order\.id && info\.amountCents === order\.amount_cents/);
+});

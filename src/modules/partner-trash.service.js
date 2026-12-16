@@ -205,6 +205,7 @@ export async function permanentlyDeletePartner(id, input, actor) {
       // Cobrança e lançamentos - filhos antes dos pais.
       await run("refundCases", `DELETE FROM pix_refund_cases WHERE charge_id IN (SELECT id FROM pix_charges WHERE ${OWN_CHARGE})`);
       await run("panelRenewals", `DELETE FROM reseller_panel_renewals WHERE parent_partner_id = :id OR child_partner_id = :id`);
+      await run("revendaOrders", `DELETE FROM revenda_pro_orders WHERE partner_id = :id`);
       await run("creditTransfers", `DELETE FROM revenda_credit_transfers WHERE from_partner_id = :id OR to_partner_id = :id`);
       await run("creditLedger", `DELETE FROM credit_ledger WHERE partner_id = :id`);
       await run("stockLedger", `DELETE FROM license_stock_ledger WHERE partner_id = :id`);

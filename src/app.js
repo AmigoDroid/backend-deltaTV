@@ -20,6 +20,7 @@ import adminRoutes from "./modules/admin.routes.js";
 import clientRoutes from "./modules/activations/client.routes.js";
 import portalRoutes from "./modules/portal/portal.routes.js";
 import revendaRoutes from "./modules/revenda-pro/revenda-pro.routes.js";
+import { revendaProWebhooks } from "./modules/revenda-pro/network.routes.js";
 import webhookRoutes from "./modules/billing/webhook.routes.js";
 import { webhookRouter as pixWebhookRoutes } from "./modules/pix/pix.routes.js";
 import { webhookMasterPixRouter } from "./modules/distribution/master-pix.routes.js";
@@ -173,6 +174,7 @@ export function createApp() {
   app.use("/api/v1/webhooks/master-pix", webhookMasterPixRouter);
   app.use("/api/v1/webhooks/portal-sales", portalSalesWebhook);
   app.use("/api/v1/webhooks/network-finance", networkFinanceWebhooks);
+  app.use("/api/v1/webhooks/revenda-pro", revendaProWebhooks);
 
   app.use((_req, _res, next) => next(new AppError(404, "NOT_FOUND", "Rota não encontrada.")));
   app.use(errorHandler);
