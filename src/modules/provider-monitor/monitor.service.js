@@ -18,10 +18,10 @@ import { createSharedProbe, isNewProbeSample, probeTargetKey } from "./probe-ded
 import { monitorProbeUrl } from "./url-utils.js";
 import { healthTransition } from "./health-policy.js";
 import { isReachableHttpStatus, smoothLatency } from "./probe-policy.js";
-import { noteProbe, pruneAvailability, availabilityForIds } from "./availability.service.js";
+import { noteProbe, noteProbes, pruneAvailability, availabilityForIds } from "./availability.service.js";
 
 const int = (name, fallback, min, max) => Math.max(min,Math.min(max,Number(process.env[name])||fallback));
-const INTERVAL = int("PROVIDER_MONITOR_INTERVAL_SECONDS",10,10,3600);
+const INTERVAL = int("PROVIDER_MONITOR_INTERVAL_SECONDS",60,10,3600);
 const SLOW = int("PROVIDER_MONITOR_SLOW_MS",1200,300,5000);
 const TIMEOUT = int("PROVIDER_MONITOR_TIMEOUT_MS",2000,800,10000);
 const CONCURRENCY = int("PROVIDER_MONITOR_CONCURRENCY",6,1,8);
@@ -91,8 +91,7 @@ async function updateOne(provider) {
       // de estados por origem aplica as amostras HTTP e confirma a queda.
       const shared = TIMEOUT===2000 ? fastMonitor.sample(provider.baseUrl,PROBE_TTL_MS) : null;
       const sample = await (shared || sharedProbe(provider.baseUrl));
-      if (sample) await noteProbe(provider.id,sample);
-      return {stateChanged:false,notify:false};
+      return {stateChanged:false,notify:false,providerId:provider.id,sample};
     }
     const r=await sharedProbe(provider.baseUrl);
     const [h]=await ProviderHealth.findOrCreate({where:{providerId:provider.id},defaults:{providerId:provider.id}});
@@ -154,11 +153,14 @@ export async function monitorOnce() {
     if (!providers.length) return;
     const changedPartnerIds = new Set();
     let changedState = false;
+    const samples = [];
     await workers(providers,async p=>{
       const result = await updateOne(p);
+      if (result.sample) samples.push(result);
       if (result.stateChanged && result.state !== "down") changedState = true;
       if (result.notify) changedPartnerIds.add(p.partnerId);
     },CONCURRENCY);
+    await noteProbes(samples).catch(e=>console.warn('[provider-monitor] agregado de disponibilidade:',e.message));
     // Revalidar caches de roteamento só quando muda a disponibilidade.
     // Uma oscilação de latência não precisa invalidar as sessões existentes.
     if (changedState) { clearMirrorAuth();clearResolutionCache(); }

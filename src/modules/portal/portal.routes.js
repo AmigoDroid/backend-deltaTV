@@ -47,6 +47,7 @@ import { partnerRouter as webAccessRoutes } from "../web/web.routes.js";
 import { partnerRouter as appDownloadsRoutes } from "../downloads/download.routes.js";
 import { env } from "../../config/env.js";
 import {getServicePlan} from "../service-plans/plan.service.js";
+import { panelDashboard } from "./panel-dashboard.service.js";
 
 /**
  * Portal do parceiro (/api/v1/partner). ISOLAMENTO: o partnerId vem EXCLUSIVAMENTE do token do usuário
@@ -93,6 +94,10 @@ router.post('/devices/:id/remote', macWriteLimiter,
   async(req,res)=>res.status(202).json(await queueRemoteCommand({activationId:req.valid.params.id,
     ...req.valid.body, actor:actorOf(req), partnerId:req.user.partnerId})));
 
+
+// Números da tela inicial do portal do revendedor (somente leitura, escopo do token).
+router.get("/dashboard", async (req, res) =>
+  res.set("Cache-Control", "no-store").json(await panelDashboard(req.user.partnerId)));
 
 router.get("/me", async (req, res) => {
   const p = await Partner.findByPk(req.user.partnerId, {

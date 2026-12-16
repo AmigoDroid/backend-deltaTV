@@ -57,6 +57,10 @@ export function errorHandler(err, req, res, _next) {
       path: i.path.join("."),
       message: validationIssueMessage(i),
     }));
+  } else if (err?.name === "SequelizeConnectionAcquireTimeoutError") {
+    status = 503;
+    code = "SERVER_BUSY";
+    message = "Servidor ocupado. Tente novamente em instantes.";
   } else if (err?.name === "SequelizeUniqueConstraintError") {
     status = 409;
     code = "CONFLICT";
@@ -100,6 +104,8 @@ export function errorHandler(err, req, res, _next) {
     console.error(`[${req.id}] ${req.method} ${route} ${err?.name ?? "Error"} (${err?.code ?? "no-code"})${pgInfo ? ` ${pgInfo}` : ""}`);
   }
   if (res.headersSent) return res.destroy();
+  // Espalha as retentativas para as TVs não voltarem todas no mesmo segundo.
+  if (status === 503) res.set("Retry-After", String(5 + Math.floor(Math.random() * 11)));
   return res.status(status).json({
     code,
     message,

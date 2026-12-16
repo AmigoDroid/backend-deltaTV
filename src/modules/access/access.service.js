@@ -1,6 +1,7 @@
 import { Op } from "sequelize";
 import { sequelize, Activation, License, Partner, PartnerProvider, DeviceSession, ContentPartnerTerms, PartnerCode, Device } from "../../db/models/index.js";
 import { env } from "../../config/env.js";
+import { DB_POOL_MAX } from "../../db/sequelize.js";
 import { AppError } from "../../shared/errors.js";
 import { signJwt, randomToken, sha256 } from "../../shared/crypto.js";
 import { evaluateAccess } from "./access.policy.js";
@@ -114,7 +115,36 @@ export async function issueSession(activation, meta = {}, transaction) {
 }
 
 // Refresh = revalidação: se o acesso foi bloqueado/expirou, não emite novos tokens.
-export async function refreshSession(refreshToken, { installationId } = {}) {
+// Retentativas da TV com o mesmo token, enquanto a primeira ainda está em andamento, compartilham o resultado
+// (antes: 2ª rotação concorrente → 401). E os refreshes nunca ocupam o pool inteiro.
+const inFlightRefresh = new Map();
+const refreshSlots = Math.max(2, Math.floor(DB_POOL_MAX / 2));
+const refreshQueue = [];
+let refreshActive = 0;
+async function withRefreshSlot(task) {
+  if (refreshActive >= refreshSlots) {
+    if (refreshQueue.length >= 100) throw new AppError(503, "SERVER_BUSY", "Servidor ocupado. Tente novamente em instantes.");
+    await new Promise((resolve) => refreshQueue.push(resolve)); // a vaga é repassada diretamente
+  } else refreshActive++;
+  try { return await task(); }
+  finally {
+    const next = refreshQueue.shift();
+    if (next) next(); else refreshActive--;
+  }
+}
+
+export function refreshSession(refreshToken, { installationId } = {}) {
+  const key = `${sha256(refreshToken)}:${installationId ?? ""}`;
+  let pending = inFlightRefresh.get(key);
+  if (!pending) {
+    pending = withRefreshSlot(() => rotateSession(refreshToken, { installationId }))
+      .finally(() => inFlightRefresh.delete(key));
+    inFlightRefresh.set(key, pending);
+  }
+  return pending;
+}
+
+async function rotateSession(refreshToken, { installationId } = {}) {
   const session = await DeviceSession.findOne({
     where: { refreshHash: sha256(refreshToken), revokedAt: null, expiresAt: { [Op.gt]: new Date() } },
   });

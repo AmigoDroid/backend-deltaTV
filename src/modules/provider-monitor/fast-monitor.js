@@ -26,7 +26,23 @@ const save = `INSERT INTO provider_health(provider_id,state,latency_ms,last_chec
   WHERE provider_health.last_checked_at IS NULL OR provider_health.last_checked_at<excluded.last_checked_at
   RETURNING provider_id`;
 
+// Uma única consulta por vez na sessão dedicada. O query_timeout do node-pg começa a contar já na fila,
+// então enfileirar direto no Client fazia consultas rápidas "vencerem" atrás de uma lenta.
+function serialSession(conn){
+  let tail=Promise.resolve(), waiting=0, okAt=0;
+  return {
+    query(sql,params){
+      waiting++;
+      const run=tail.then(()=>conn.query(sql,params)).then(r=>{okAt=Date.now();return r;});
+      tail=run.catch(()=>{}).finally(()=>{waiting--;});
+      return run;
+    },
+    needsHeartbeat:()=>waiting===0 && Date.now()-okAt>=15000,
+  };
+}
+
 function runLeader(db, {slowMs,onChanges,onStandard,startStandardMs,standardMs}) {
+  let lastFlush=0;
   let alive=true, flushing=false, listing=false, writing=false, child, lastSpawn=0, sent='', blocked=false;
   const providers=new Map(), lastSaved=new Map(), dirty=new Map();
   const engine=fastSchedule(createFastHttp(safeLookup,slowMs),(target,sample)=>{
@@ -64,6 +80,10 @@ function runLeader(db, {slowMs,onChanges,onStandard,startStandardMs,standardMs})
   }
   async function flush(){
     if(flushing || !dirty.size || !alive)return;
+    // Mudança de estado (queda/recuperação) grava na hora; o resto é agrupado a cada 10 s.
+    const urgent=[...dirty.values()].some(row=>lastSaved.get(row.id)?.state!==row.state);
+    if(!urgent && Date.now()-lastFlush<10000)return;
+    lastFlush=Date.now();
     flushing=true;
     const batch=[...dirty.values()];
     try {
@@ -115,7 +135,7 @@ function runLeader(db, {slowMs,onChanges,onStandard,startStandardMs,standardMs})
     }finally{writing=false;}
   }
   const safe=fn=>()=>Promise.resolve().then(()=>alive && fn()).catch(e=>console.warn('[provider-monitor]',e.message));
-  const timers=[[engine.tick,25],[flush,50],[load,15000],[ping,500],[snapshot,2000],[onStandard,standardMs]]
+  const timers=[[engine.tick,25],[flush,1000],[load,60000],[ping,500],[snapshot,2000],[onStandard,standardMs]]
     .map(([fn,ms])=>setInterval(safe(fn),ms).unref());
   timers.push(setTimeout(safe(onStandard),startStandardMs).unref());
   safe(load)();
@@ -127,31 +147,35 @@ function runLeader(db, {slowMs,onChanges,onStandard,startStandardMs,standardMs})
 
 // O lock pertence à sessão dedicada. Uma segunda instância assume após sua perda.
 export function startFastMonitor(options){
-  let client,leader,checking=false,stopped=false;
+  let client,session,leader,checking=false,stopped=false,failures=0,retryAt=0;
   async function elect(){
-    if(stopped || checking)return;
+    if(stopped || checking || Date.now()<retryAt)return;
     checking=true;
     try{
       if(!client){
         const conn=new pg.Client({connectionString:env.databaseUrl,ssl:env.dbSsl?{rejectUnauthorized:env.dbSslStrict}:false,
-          application_name:'deltatv-fast-monitor',connectionTimeoutMillis:2000,statement_timeout:4000,query_timeout:5000,keepAlive:true});
-        client=conn;
+          application_name:'deltatv-fast-monitor',connectionTimeoutMillis:5000,statement_timeout:5000,query_timeout:10000,keepAlive:true});
+        client=conn;session=serialSession(conn);
         const lost=()=>{if(client===conn){leader?.stop();leader=null;client=null;void conn.end().catch(()=>{});}};
         conn.on('error',lost);conn.on('end',lost);
         await conn.connect();
       }
       const conn=client;
       if(!conn || stopped)return;
-      if(leader){await conn.query('SELECT 1');return;}
-      const {rows}=await conn.query('SELECT pg_try_advisory_lock(1381258308, 2041) AS elected');
-      if(!stopped && conn===client && rows[0].elected)leader=runLeader(conn,options);
+      if(leader){if(session.needsHeartbeat())await session.query('SELECT 1');failures=0;return;}
+      const {rows}=await session.query('SELECT pg_try_advisory_lock(1381258308, 2041) AS elected');
+      if(!stopped && conn===client && rows[0].elected)leader=runLeader(session,options);
+      failures=0;
     }catch(e){
-      console.warn('[provider-monitor] eleição:',e.message);
+      // Banco sobrecarregado: esperar 2, 4, 8... até 60 s em vez de reconectar e recarregar tudo sem parar.
+      const delay=Math.min(60000,2000*2**Math.min(5,failures++));
+      retryAt=Date.now()+delay;
+      console.warn('[provider-monitor] eleição:',e.message,`(nova tentativa em ${delay/1000}s)`);
       leader?.stop();leader=null;
       const old=client;client=null;if(old)void old.end().catch(()=>{});
     }finally{checking=false;}
   }
-  void elect();const timer=setInterval(elect,2000).unref();
+  void elect();const timer=setInterval(elect,options.electMs??5000).unref();
   return {sample:(raw,ttlMs)=>leader?.sample(raw,ttlMs),stop(){
     stopped=true;clearInterval(timer);leader?.stop();leader=null;const old=client;client=null;if(old)void old.end().catch(()=>{});
   }};
