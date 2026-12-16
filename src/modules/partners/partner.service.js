@@ -287,8 +287,9 @@ export async function renewPartner(id, { endsAt }, actor) {
 
 // Gera um código numérico livre: começa com 4 dígitos e aumenta o tamanho se o espaço estiver cheio.
 async function generateFreeCode() {
-  for (let length = 4; length <= 8; length++) {
-    for (let i = 0; i < 25; i++) {
+  // Gerado: 4 dígitos numéricos; se o espaço de 4 estiver cheio, 6 dígitos. Letras só quando a revenda digita o código.
+  for (const length of [4, 6]) {
+    for (let i = 0; i < 40; i++) {
       const candidate = randomNumericCode(length);
       if ((await PartnerCode.count({ where: { code: candidate } })) === 0) return candidate;
     }
