@@ -109,6 +109,7 @@ router.get("/me", async (req, res) => {
     pendingApproval: isPendingSignup(p), statusReason: p.status === "active" ? null : p.statusReason,
     startsAt: p.startsAt, endsAt: p.endsAt, deviceLimit: p.deviceLimit, deviceCount: Number(p.get("deviceCount")),
     billingModel: p.billingModel, dueDay: p.dueDay, graceDays: p.graceDays,
+    distributionRole: p.distributionRole || null,
   });
 });
 

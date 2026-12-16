@@ -37,7 +37,8 @@ export async function listGateways(sellerId, { admin = false } = {}) {
       provider, label: GATEWAY_LABELS[provider], configured: !!row, enabled: !!row?.active,
       accountRef: row?.account_ref ?? null, receiverName: row?.receiver_name ?? null, receiverCity: row?.receiver_city ?? null,
       hasApiKey: provider === 'infinitepay' ? !!row?.has_secret : undefined,
-      webhookUrl: provider === 'mercadopago' ? `${env.publicBaseUrl}/api/v1/webhooks/master-pix/mercadopago/${sellerId}` : undefined,
+      // Mercado Pago: a revenda cadastra esta URL no painel do MP. InfinitePay: a URL vai automática em cada cobrança (informativo).
+      webhookUrl: provider === 'mercadopago' || provider === 'infinitepay' ? `${env.publicBaseUrl}/api/v1/webhooks/master-pix/${provider}/${sellerId}` : undefined,
       pendingPayments: Number(counts.find((c) => c.provider === provider)?.n || 0),
     };
   });

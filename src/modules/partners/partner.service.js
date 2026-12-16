@@ -378,7 +378,8 @@ export async function createCode(partnerId, { code, label, maxActivations, expir
       return await sequelize.transaction(async (t) => {
         const resolvedProviderId = await resolveProviderId(partnerId, providerId, t);
         if (oneServerPerCode) await assertProviderFree(partnerId, resolvedProviderId, null, t);
-        const months = await resolveLicenseMonths(partner, licenseMonths ?? null, { transaction: t });
+        // Painel da revenda: o código NÃO tem licença. O dispositivo fica atrelado à revenda e segue a vigência do painel dela.
+        const months = oneServerPerCode ? null : await resolveLicenseMonths(partner, licenseMonths ?? null, { transaction: t });
         const row = await PartnerCode.create(
           {
             partnerId, code: value, label: label ?? null, maxActivations: maxActivations ?? null, expiresAt: expiresAt ?? null,
@@ -427,7 +428,8 @@ export async function updateCode(partnerId, codeId, input, actor, { oneServerPer
     }
     // Só vale para NOVAS ativações: licenças já vendidas por este código não mudam.
     if (input.licenseMonths !== undefined) {
-      patch.licenseMonths = await resolveLicenseMonths(partner, input.licenseMonths, { transaction: t, current: c.licenseMonths });
+      // No painel da revenda não existe licença por código: qualquer valor vira "sem licença" (atrelado ao painel).
+      patch.licenseMonths = oneServerPerCode ? null : await resolveLicenseMonths(partner, input.licenseMonths, { transaction: t, current: c.licenseMonths });
     }
     if (patch.maxActivations != null) {
       const used = await Activation.count({ where: { partnerCodeId: c.id, status: { [Op.ne]: "revoked" } }, transaction: t });
