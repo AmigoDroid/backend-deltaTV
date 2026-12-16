@@ -43,5 +43,5 @@ test('Portal expirado recebe somente renovação quando pertence à rede, sem li
  assert.match(middleware,/if\(!partner \|\| !isNetworkPortalAccessible\(partner,session\.audience\)/);
  assert.match(middleware,/if \(user\.renewalOnly\)/);
  assert.match(middleware,/RENEWAL_ONLY/);
- assert.match(accounts,/attributes: \['id','name','kind','status','endsAt','ownerAdminId'\]/);
+ assert.match(accounts,/attributes: \['id','name','kind','status','endsAt','ownerAdminId','panelPlan','panelGraceDays'\]/);
 });

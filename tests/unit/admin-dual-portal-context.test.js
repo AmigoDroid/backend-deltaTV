@@ -54,5 +54,5 @@ test('Migração preserva cadastro e só amplia a vinculação sob autorização
   assert.match(auth,/actualContext !== expectedContext/);
   assert.match(auth,/isNetworkPortalAccessible\(partner,session\.audience\)/);
   assert.match(auth,/renewalOnly/);
-  assert.match(auth,/attributes:\['id','kind','status','endsAt','ownerAdminId'\]/);
+  assert.match(auth,/attributes:\['id','kind','status','endsAt','ownerAdminId','panelPlan','panelGraceDays'\]/);
 });

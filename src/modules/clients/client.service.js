@@ -1,5 +1,5 @@
 import { Op, UniqueConstraintError } from "sequelize";
-import { ResellerClient, Activation, PartnerProvider } from "../../db/models/index.js";
+import { ResellerClient, Activation, PartnerProvider, Partner } from "../../db/models/index.js";
 import { decryptSecret } from "../../shared/crypto.js";
 import { AppError, notFound } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
@@ -89,6 +89,9 @@ export const duplicate = () => new AppError(409, "CLIENT_EXISTS", "Já existe um
 
 export async function createClient({ partnerId, actor, input }) {
   const fields = fieldsFrom(input, { create: true });
+  const panel = await Partner.findByPk(partnerId, { attributes: ["panelPlan", "deviceLimit"] });
+  if (panel?.panelPlan === "trial" && (await ResellerClient.count({ where: { partnerId } })) >= panel.deviceLimit)
+    throw new AppError(409, "TRIAL_CLIENT_LIMIT", `A revenda em teste permite até ${panel.deviceLimit} clientes. Renove o painel para liberar.`);
   const deviceId = await resolveCommercialDeviceId(partnerId, fields.mac);
   let c;
   try {

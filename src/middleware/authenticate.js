@@ -37,6 +37,7 @@ export async function resolveAdminClaims(payload) {
  let selectedPortalPartnerId = null;
  let portalAdmin = false;
  let renewalOnly = false;
+ let panelService = false;
  if (payload.imp) {
   const grant = await ImpersonationGrant.findOne({where:{id:payload.imp,targetId:user.id,revokedAt:null,expiresAt:{[Op.gt]:new Date()}}});
   if(!grant || user.role !== "partner")throw new AppError(401,"INVALID_TOKEN","Impersonação encerrada.");
@@ -46,6 +47,7 @@ export async function resolveAdminClaims(payload) {
   const partner=await Partner.findByPk(user.partnerId);
   if(!partner||effectivePartnerStatus(partner)!=="active")throw new AppError(403,"FORBIDDEN","Parceria indisponível para impersonação.");
   impersonator={id:actor.id,name:actor.name,role:actor.role,grantId:grant.id};
+  panelService = !!partner.panelPlan;
  } else if(payload.sid) {
   const session=await AuthSession.findOne({where:{id:payload.sid,adminUserId:user.id,revokedAt:null,expiresAt:{[Op.gt]:new Date()}},attributes:["id","audience","portalPartnerId"]});
   if(!session)throw new AppError(401,"INVALID_TOKEN","Sessão encerrada. Entre novamente.");
@@ -65,12 +67,13 @@ export async function resolveAdminClaims(payload) {
   if (actualContext === 'partner') {
     const partner = portalAdmin
       ? await findPortalAccount(user,session.audience,selectedPortalPartnerId)
-      : await Partner.findByPk(selectedPortalPartnerId,{attributes:['id','kind','status','endsAt','ownerAdminId']});
+      : await Partner.findByPk(selectedPortalPartnerId,{attributes:['id','kind','status','endsAt','ownerAdminId','panelPlan','panelGraceDays']});
     if(!partner || !isNetworkPortalAccessible(partner,session.audience) ||
        (session.audience === 'content_partner' && !['content','both'].includes(partner.kind)) ||
        (session.audience === 'partner' && portalAdmin && !['reseller','both'].includes(partner.kind)))
       throw new AppError(401,'INVALID_TOKEN','Conta operacional indisponível.');
     renewalOnly = isNetworkRenewalOnlyPartner(partner);
+    panelService = !!partner.panelPlan;
   }
   payload.resolvedContext=actualContext;
  } else if (!payload.imp) {
@@ -88,7 +91,7 @@ export async function resolveAdminClaims(payload) {
       (user.permissionRoleId ? (custom?.baseRole==='partner' ? custom.permissions : []) : PERMISSIONS.partner) :
       (user.permissionRoleId ? (custom?.baseRole===effectiveRole ? custom.permissions : []) : PERMISSIONS[effectiveRole] || []));
  return {user:{id:user.id,name:user.name,email:user.email,role:effectiveRole,partnerId:resolvedPartnerId,
-     portalAdmin, renewalOnly, portalSelectionRequired:false,
+     portalAdmin, renewalOnly, panelService, portalSelectionRequired:false,
      permissionRoleId:effectiveRole==='partner'?user.permissionRoleId:null,permissions,delegatedPermissions,
      networkLimits:effectiveRole==="admin"?normalizeNetworkLimits(user.networkLimits):{}},impersonator,tokenVersion:user.tokenVersion};
 }
@@ -112,6 +115,9 @@ export async function authenticate(req, _res, next) {
     ].includes(pathname);
     if (!allowed) throw new AppError(403,'RENEWAL_ONLY','Contrato vencido: somente Meu plano e pagamentos estão disponíveis.');
   }
+  // Contas do Painel de Revenda usam SÓ o próprio serviço (lista fechada): nada do portal do parceiro.
+  if (user.panelService && !/^\/api\/v1\/(revenda|auth|tv-messages|app-installation)(\/|$)/i.test(req.originalUrl.split('?')[0]))
+    throw new AppError(403,'REVENDA_PANEL_ONLY','Esta função não faz parte do Painel de Revenda.');
   // Presença do portal: no máximo uma escrita por minuto por conta, compartilhada entre processos.
   // Falha de telemetria nunca deve derrubar uma requisição autenticada.
   if (user.role === "partner" && !user.renewalOnly) {
@@ -145,7 +151,7 @@ export function portalPermissionGate(req,_res,next){
  // Troca emergencial e individual de DNS: recurso padrão de toda parceria autenticada.
  // Contrato, status e escopo dos códigos continuam validados pelas rotas e serviços.
  if(first==='emergency-dns' && req.user?.role==='partner' && req.user.partnerId) return next();
- const aliases={'me':'dashboard','overview':'dashboard','summary':'dashboard','server-monitor':'monitor','servers':'providers','service-plan':'dashboard','commercial':'commerce','portal-sales':'network','credit-ledger':'credits','downloads':'downloads','app-downloads':'downloads','mac':'devices','license-activation':'licenses','payments':'billing','invoices':'billing','network-charges':'billing','quality':'monitor'};
+ const aliases={'me':'dashboard','overview':'dashboard','summary':'dashboard','server-monitor':'monitor','servers':'providers','service-plan':'dashboard','commercial':'commerce','portal-sales':'network','credit-ledger':'credits','downloads':'downloads','app-downloads':'downloads','mac':'devices','license-activation':'licenses','payments':'billing','invoices':'billing','network-charges':'billing','quality':'monitor','resellers':'network','renew':'network','invite':'network'};
  const area=aliases[first]||first, action=['GET','HEAD','OPTIONS'].includes(req.method)?'read':'write';
  if(!can(req.user,`partner:${area}:${action}`))throw new AppError(403,'FORBIDDEN','Seu papel não permite esta ação no portal.');next();
 }

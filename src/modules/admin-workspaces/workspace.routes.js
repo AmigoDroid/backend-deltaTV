@@ -34,6 +34,7 @@ import { workspaceFinance } from "../network-finance/finance.routes.js";
 import {confirmPendingContractFromWorkspace} from "../network-finance/finance.service.js";
 import {partnerDeletionPreview,deletePartnerAsSuper} from "../admin-deletion.service.js";
 import {listPartnerTrash,restorePartnerFromTrash} from "../partner-trash.service.js";
+import { workspaceRevenda } from "../revenda/revenda.admin.routes.js";
 import {codeDeletionPreview,deleteCodeOperational,providerDeletionPreview,deleteProviderOperational} from "../providers/operational-deletion.service.js";
 
 // API isolada para redes comerciais de Admins. Sem acesso às consultas globais
@@ -67,6 +68,7 @@ const tenant = req => req.networkOwnerId;
 // Convites usam o mesmo escopo de sessão e as mesmas permissões do cadastro direto.
 router.use('/invitations',networkInviteAdminRoutes);
 router.use('/finance',workspaceFinance);
+router.use('/revenda',workspaceRevenda);
 // Admin delegado só gerencia parceiros que pertencem à sua própria rede.
 router.use('/partners/:id/emergency-dns',requireScope('network:resources:write'),
   emergencyRoutes(async req=>(await ownedPartner(tenant(req),req.params.id)).id));
@@ -435,6 +437,9 @@ router.patch('/partners/:id',validate({params:ident,body:partnerChanges}),async(
   if(!adminHasNetworkPermission(req.user,perm) ||
     (p.kind==='both'&&!adminHasNetworkPermission(req.user,'network:resellers:write')))
    throw new AppError(403,'NETWORK_PERMISSION_DENIED','Sem permissão para alterar a conta.');
+  // Validade e preço do Painel de Revenda só mudam por crédito ou pela DeltaTV.
+  if(p.panelPlan && (b.endsAt!==undefined || b.planKey!==undefined))
+   throw new AppError(403,'REVENDA_PANEL_FIXED_PRICE','O Painel de Revenda tem valor fixo: a validade é renovada com créditos.');
   if(b.endsAt && b.endsAt<=p.startsAt)throw new AppError(422,'INVALID_PERIOD','Vencimento inválido.');
   // O admin dono da rede pode ativar uma conta que aguarda pagamento (cortesia ou recebimento fora do sistema).
   const unpaidActivation=p.statusReason==='awaiting_payment' && b.status==='active';
@@ -548,6 +553,7 @@ router.post('/partners/:id/confirm-payment',validate({params:ident,
  if(!adminHasNetworkPermission(req.user,perm) ||
     (p.kind==='both'&&!adminHasNetworkPermission(req.user,'network:resellers:write')))
    throw new AppError(403,'NETWORK_PERMISSION_DENIED','Sem permissão para alterar esta conta.');
+ if(p.panelPlan)throw new AppError(403,'REVENDA_PANEL_FIXED_PRICE','O Painel de Revenda é renovado com créditos.');
  const result=await confirmPendingContractFromWorkspace(tenant(req),p.id,req.valid.body.reference,actorOf(req));
  res.json({id:p.id,payment:result,effectiveStatus:result.applied?'active':effectivePartnerStatus(p)});
 });

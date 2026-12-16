@@ -1,0 +1,191 @@
+import { Router } from "express";
+import { z } from "zod";
+import { validate, partialInput } from "../../shared/validate.js";
+import { pageQuery } from "../../shared/pagination.js";
+import { AppError } from "../../shared/errors.js";
+import { actorOf } from "../../shared/audit.js";
+import { env } from "../../config/env.js";
+import { authenticate, requirePartnerRole, portalPermissionGate } from "../../middleware/authenticate.js";
+import { codeCheckLimiter, macWriteLimiter, stockWriteLimiter, pixCreateLimiter, pixReadLimiter } from "../../middleware/security.js";
+import * as partners from "../partners/partner.service.js";
+import { listProviders, createProvider, updateProvider } from "../providers/provider.service.js";
+import { codeDeletionPreview, deleteCodeOperational, providerDeletionPreview, deleteProviderOperational } from "../providers/operational-deletion.service.js";
+import * as devices from "../devices/device.service.js";
+import * as tvLists from "../devices/device-lists-manage.service.js";
+import { countOnlineForPartner } from "../devices/presence.js";
+import { deleteScopedActivation, bulkScopedActivation } from "../admin-deletion.service.js";
+import clientsRoutes from "../clients/client.routes.js";
+import { panelDashboard } from "../portal/panel-dashboard.service.js";
+import { partnerNotificationRoutes } from "../notifications/notification.routes.js";
+import { partnerHelpRoutes } from "../help/help.routes.js";
+import { listLedger } from "../credits/credit.service.js";
+import * as pix from "../pix/pix.service.js";
+import { panelState } from "./panel.policy.js";
+import * as svc from "./revenda.service.js";
+import * as invites from "./invite.service.js";
+import * as reseller from "../devices/reseller-devices.service.js";
+
+/**
+ * Painel de Revenda (/api/v1/revenda). O ID da conta vem SEMPRE do token. Sem os recursos avançados do painel do
+ * parceiro: um DNS por código, sem pool/failover, sem DNS de emergência, monitor, white-label ou controle remoto.
+ */
+const router = Router();
+router.use(authenticate, requirePartnerRole, portalPermissionGate);
+router.use(async (req, _res, next) => {
+  req.panel = await svc.loadPanelAccount(req.user.partnerId);
+  // Painel desativado: só consulta a própria situação, compra créditos e (Master) renova a si mesmo.
+  if (panelState(req.panel) === "disabled" && !/^\/(me|credits|renew|notifications)(\/|$)/.test(req.path))
+    throw new AppError(403, "PANEL_DISABLED", "Painel desativado por falta de renovação. Renove para todos os clientes voltarem.");
+  next();
+});
+
+const id = z.object({ id: z.string().uuid() });
+const months = z.number().int().min(1).max(36);
+const scope = (req) => ({ partnerId: req.user.partnerId });
+const noStore = (res) => res.set("Cache-Control", "no-store");
+const noImpersonation = (req, _res, next) => {
+  if (req.impersonator) throw new AppError(403, "NO_IMPERSONATION", "Operação de crédito não é permitida por impersonação.");
+  next();
+};
+
+router.get("/me", async (req, res) => noStore(res).json(await svc.overview(req.user.partnerId)));
+router.get("/dashboard", async (req, res) => noStore(res).json(await panelDashboard(req.user.partnerId)));
+router.use("/notifications", partnerNotificationRoutes);
+router.use("/help", partnerHelpRoutes);
+router.use("/clients", clientsRoutes);
+
+/* ---------- Rede de revendas e créditos ---------- */
+export const newAccountBody = z.object({
+  name: z.string().trim().min(2).max(160),
+  email: z.string().trim().email().max(200),
+  password: z.string().min(12).max(128),
+  phone: z.string().trim().min(8).max(40).optional(),
+  months: z.number().int().min(0).max(36).default(0), // 0 = teste grátis
+}).strict();
+router.get("/resellers", validate({ query: z.object({ ...pageQuery }) }), async (req, res) =>
+  noStore(res).json(await svc.listChildren(req.user.partnerId, req.valid.query)));
+router.post("/resellers", stockWriteLimiter, noImpersonation,
+  validate({ body: newAccountBody.extend({ role: z.enum(["reseller", "master"]).default("reseller") }) }),
+  async (req, res) => noStore(res).status(201).json(await svc.createChild(req.user.partnerId, req.valid.body, actorOf(req))));
+router.post("/resellers/:id/renew", stockWriteLimiter, noImpersonation,
+  validate({ params: id, body: z.object({ months, idempotencyKey: z.string().uuid() }).strict() }),
+  async (req, res) => {
+    if (req.valid.params.id === req.user.partnerId) throw new AppError(422, "USE_SELF_RENEW", "Para renovar o seu painel use a opção de renovação própria.");
+    res.json(await svc.renewPanel(req.user.partnerId, { targetId: req.valid.params.id, ...req.valid.body }, actorOf(req)));
+  });
+router.post("/resellers/:id/make-master", stockWriteLimiter, noImpersonation, validate({ params: id }),
+  async (req, res) => res.json(await svc.makeMaster(req.user.partnerId, req.valid.params.id, actorOf(req))));
+router.get("/invite", async (req, res) => noStore(res).json(await invites.inviteLink(req.user.partnerId)));
+router.post("/invite/rotate", stockWriteLimiter, noImpersonation,
+  async (req, res) => noStore(res).json(await invites.rotateInviteLink(req.user.partnerId, actorOf(req))));
+router.post("/resellers/:id/transfer-credits", stockWriteLimiter, noImpersonation,
+  validate({ params: id, body: z.object({ quantity: z.number().int().min(1).max(100000), idempotencyKey: z.string().uuid() }).strict() }),
+  async (req, res) => res.json(await svc.transferCredits(req.user.partnerId, { toId: req.valid.params.id, ...req.valid.body }, actorOf(req))));
+router.post("/renew", stockWriteLimiter, noImpersonation,
+  validate({ body: z.object({ months, idempotencyKey: z.string().uuid() }).strict() }),
+  async (req, res) => res.json(await svc.renewPanel(req.user.partnerId, { targetId: req.user.partnerId, ...req.valid.body }, actorOf(req))));
+
+router.get("/credits", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) => {
+  const [overview, ledger, pixOn] = await Promise.all([
+    svc.overview(req.user.partnerId), listLedger({ partnerId: req.user.partnerId, ...req.valid.query }), pix.pixEnabled(),
+  ]);
+  const canBuy = overview.canBuyCredits && !!pixOn;
+  noStore(res).json({ balance: overview.credits, priceCents: overview.priceCents, rateCents: overview.priceCents,
+    maxRecharge: 1000, canBuy, canRecharge: canBuy, ledger });
+});
+router.get("/credits/ledger", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) =>
+  noStore(res).json(await listLedger({ partnerId: req.user.partnerId, ...req.valid.query })));
+// O front só informa QUANTOS créditos quer; o valor em R$ é o preço do painel, calculado no servidor.
+router.post("/credits", pixCreateLimiter, noImpersonation, validate({ body: z.object({ credits: z.number().int().min(1).max(1000) }).strict() }),
+  async (req, res) => {
+    const charge = await pix.createCreditCharge({ partner: req.panel, user: req.user, actor: actorOf(req), credits: req.valid.body.credits });
+    res.status(201).json(pix.chargeView(charge));
+  });
+router.get("/credits/charges/:id", pixReadLimiter, validate({ params: id }), async (req, res) =>
+  res.json(pix.chargeView(await pix.getChargeFor({ partnerId: req.user.partnerId, id: req.valid.params.id }))));
+
+/* ---------- DNS e códigos (1 DNS por código) ---------- */
+const providerParams = z.object({ providerId: z.string().uuid() });
+const providerBody = z.object({
+  name: z.string().trim().min(2).max(120), baseUrl: z.string().trim().min(8).max(500),
+  priority: z.number().int().min(0).max(1000).default(0), status: z.enum(["active", "disabled"]).default("active"),
+});
+const providerOut = (p) => ({ id: p.id, name: p.name, baseUrl: p.baseUrl, status: p.status, priority: p.priority, deliveryMode: p.deliveryMode });
+const deleteRequest = z.object({
+  confirmation: z.string().trim().min(1).max(160), reason: z.string().trim().max(400).optional(),
+  replacementProviderId: z.string().uuid().nullable().optional(), force: z.boolean().optional(),
+}).strict();
+router.get("/providers", async (req, res) => res.json({ data: (await listProviders(req.user.partnerId)).map(providerOut) }));
+router.post("/providers", macWriteLimiter, validate({ body: providerBody }), async (req, res) =>
+  res.status(201).json(providerOut(await createProvider(req.user.partnerId, req.valid.body, actorOf(req)))));
+router.patch("/providers/:providerId", macWriteLimiter, validate({ params: providerParams, body: partialInput(providerBody) }), async (req, res) =>
+  res.json(providerOut(await updateProvider(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req)))));
+router.get("/providers/:providerId/deletion-preview", validate({ params: providerParams }), async (req, res) =>
+  noStore(res).json(await providerDeletionPreview(req.user.partnerId, req.valid.params.providerId)));
+router.delete("/providers/:providerId", macWriteLimiter, validate({ params: providerParams, body: deleteRequest }), async (req, res) =>
+  res.json(await deleteProviderOperational(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+
+const codeFields = {
+  label: z.string().max(120).optional(),
+  maxActivations: z.number().int().min(1).nullable().optional(),
+  licenseMonths: z.null().optional(), // o painel envia null: no Painel de Revenda o código nunca tem licença
+  expiresAt: z.coerce.date().nullable().optional(),
+  providerId: z.string().uuid().nullable().optional(),
+};
+router.get("/codes/check", codeCheckLimiter, validate({ query: z.object({ code: z.string().max(40) }) }), async (req, res) =>
+  res.json(await partners.checkCode(req.valid.query.code)));
+router.get("/codes", async (req, res) => res.json({ data: await partners.listCodes(req.user.partnerId) }));
+router.post("/codes", validate({ body: z.object({ code: z.string().trim().min(4).max(12).optional(), ...codeFields }).strict() }), async (req, res) =>
+  res.status(201).json(await partners.createCode(req.user.partnerId, req.valid.body, actorOf(req), { oneServerPerCode: true })));
+router.patch("/codes/:id", validate({ params: id, body: z.object(codeFields).partial().strict() }), async (req, res) =>
+  res.json(await partners.updateCode(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req), { oneServerPerCode: true })));
+router.get("/codes/:id/deletion-preview", validate({ params: id }), async (req, res) =>
+  noStore(res).json(await codeDeletionPreview(req.user.partnerId, req.valid.params.id)));
+router.delete("/codes/:id", stockWriteLimiter, validate({ params: id, body: deleteRequest }), async (req, res) =>
+  res.json(await deleteCodeOperational(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req))));
+router.post("/codes/:id/revoke", validate({ params: id }), async (req, res) => {
+  await partners.revokeCode(req.user.partnerId, req.valid.params.id, actorOf(req));
+  res.status(204).end();
+});
+
+/* ---------- Ativar pelo MAC com código de parceiro (sem lista M3U avulsa) ---------- */
+router.post("/mac/configure", macWriteLimiter, validate({ body: z.object({
+  mac: z.string().trim().min(12).max(17),
+  configuration: z.object({ mode: z.literal("partner"), confirm: z.literal(true), code: z.string().trim().min(4).max(12),
+    username: z.string().min(1).max(128), password: z.string().min(1).max(128) }).strict(),
+}).strict() }), async (req, res) => {
+  const partner = await reseller.loadReseller(req.user.partnerId);
+  reseller.assertReseller(partner);
+  res.json(await reseller.configureByMac({ partner, actor: actorOf(req), mac: req.valid.body.mac, input: req.valid.body.configuration }));
+});
+
+/* ---------- Aparelhos ativados ---------- */
+router.get("/devices/presence", async (req, res) =>
+  noStore(res).json({ online: await countOnlineForPartner(req.user.partnerId), windowSeconds: env.presenceWindowSeconds }));
+router.get("/devices", validate({ query: z.object({ ...pageQuery, q: z.string().max(40).optional(), online: z.enum(["true", "false"]).optional(),
+  status: z.enum(["active", "blocked", "revoked"]).optional(), showRemoved: z.enum(["true", "false"]).transform((v) => v === "true").optional() }) }),
+async (req, res) => res.json(await devices.listActivations(req.valid.query, scope(req))));
+const bulkIds = z.array(z.string().uuid()).min(1).max(100).refine((v) => new Set(v).size === v.length, "IDs duplicados");
+for (const action of ["revoke", "delete"]) {
+  router.post(`/devices/bulk-${action}`, macWriteLimiter, validate({ body: z.object({ ids: bulkIds, reason: z.string().trim().min(3).max(500),
+    ...(action === "delete" ? { confirmation: z.literal("EXCLUIR") } : {}) }).strict() }),
+  async (req, res) => res.json(await bulkScopedActivation(action, req.valid.body.ids, req.valid.body, actorOf(req), scope(req))));
+}
+router.get("/devices/:id/lists", validate({ params: id }), async (req, res) =>
+  noStore(res).json(await tvLists.listsForActivation({ activationId: req.valid.params.id, partnerId: req.user.partnerId })));
+router.post("/devices/:id/remove-list", macWriteLimiter,
+  validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(500).optional(), activationId: z.string().uuid().optional() }).strict() }),
+  async (req, res) => res.json(await tvLists.removeListForActivation({ activationId: req.valid.params.id, partnerId: req.user.partnerId,
+    targetActivationId: req.valid.body.activationId, reason: req.valid.body.reason, actor: actorOf(req) })));
+router.get("/devices/:id", validate({ params: id }), async (req, res) => res.json(await devices.getActivation(req.valid.params.id, scope(req))));
+for (const action of ["block", "unblock", "revoke"]) {
+  router.post(`/devices/:id/${action}`, macWriteLimiter, validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(500).optional() }) }), async (req, res) => {
+    await devices.changeActivation(req.valid.params.id, action, { reason: req.valid.body.reason, actor: actorOf(req), scope: scope(req), blockedBy: "partner" });
+    res.json(await devices.getActivation(req.valid.params.id, scope(req)));
+  });
+}
+router.delete("/devices/:id", macWriteLimiter,
+  validate({ params: id, body: z.object({ confirmMac: z.string().trim().min(11).max(30), reason: z.string().trim().min(3).max(500) }).strict() }),
+  async (req, res) => res.json(await deleteScopedActivation(req.valid.params.id, req.valid.body, actorOf(req), scope(req))));
+
+export default router;

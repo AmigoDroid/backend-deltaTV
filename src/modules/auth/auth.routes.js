@@ -18,6 +18,8 @@ import { disconnectAdminUser } from "../../realtime/socket.js";
 import { registerReseller } from "../partners/reseller-signup.service.js";
 import { verifyPreRegistration, completePreRegistration } from "../partners/partner-invite.service.js";
 
+import { verifyInvite, registerByInvite } from "../revenda/invite.service.js";
+
 const router = Router();
 router.use("/network-invite", verifyNetworkInvite);
 router.use("/admin-network-invite",adminNetworkPublicInvite);
@@ -52,6 +54,22 @@ router.post(
     res.status(202).json(req.valid.body.inviteToken ? SIGNUP_INVITED_OK : SIGNUP_OK);
   },
 );
+
+// Link de convite do Painel de Revenda (público).
+const revendaToken = z.string().regex(/^rv_[A-Za-z0-9_-]{32}$/);
+router.post("/revenda-invite/verify", inviteVerifyLimiter, validate({ body: z.object({ token: revendaToken }).strict() }),
+  async (req, res) => res.set("Cache-Control", "no-store").json(await verifyInvite(req.valid.body.token)));
+router.post("/revenda-invite/register", inviteCompleteLimiter,
+  validate({ body: z.object({
+    token: revendaToken, contactName: z.string().trim().min(2).max(160), email: z.string().trim().email().max(200),
+    phone: z.string().trim().min(8).max(40), password: z.string().min(12).max(128),
+    website: z.string().max(200).optional(), // isca anti-robô
+  }).strict() }),
+  async (req, res) => {
+    const { website, ...input } = req.valid.body;
+    if (!website) await registerByInvite(input, meta(req));
+    res.status(202).json({ ok: true });
+  });
 
 // Endpoints públicos: o segredo viaja SOMENTE no corpo POST (nunca no log de URL).
 const invitationToken = z.string().min(32).max(100).regex(/^[A-Za-z0-9_-]+$/);

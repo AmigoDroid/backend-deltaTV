@@ -1,6 +1,8 @@
 /** Falha rápida antes de abrir HTTP: não servir Pix sobre esquema antigo. */
 export async function verifyRequiredSchema(sequelize) {
   const required = {
+    partners:["panel_plan","panel_grace_days","panel_invite_token"],
+    revenda_credit_transfers:["id","from_partner_id","to_partner_id","idempotency_key"],
     licenses:["max_sessions_per_activation"],
     permission_roles:["id","base_role","permissions"],
     impersonation_grants:["id","actor_id","target_id","session_id","expires_at","revoked_at"],

@@ -926,7 +926,7 @@ r.get("/reports", validate({ query: periodQuery }), async (req, res) => {
     WHERE a.status='active' AND COALESCE(l.is_trial,g.is_trial,false) = false AND (p.id IS NULL OR p.status<>'deleted')
     AND ((l.id IS NOT NULL AND l.status='active' AND l.starts_at<=now() AND l.expires_at>now())
       OR (l.id IS NULL AND g.id IS NOT NULL AND g.status='active' AND g.starts_at<=now() AND g.expires_at>now() AND p.status NOT IN ('blocked','cancelled'))
-      OR (l.id IS NULL AND g.id IS NULL AND p.status='active' AND p.starts_at<=now() AND p.ends_at>now() AND (p.suspend_policy<>'auto_after_grace' OR d.due IS NULL OR (now() AT TIME ZONE 'UTC')::date-d.due<=p.grace_days)))
+      OR (l.id IS NULL AND g.id IS NULL AND p.status='active' AND p.starts_at<=now() AND p.ends_at+make_interval(days=>p.panel_grace_days)>now() AND (p.suspend_policy<>'auto_after_grace' OR d.due IS NULL OR (now() AT TIME ZONE 'UTC')::date-d.due<=p.grace_days)))
     AND (t.license_policy IS DISTINCT FROM 'partner_only' OR (c.status='active' AND (c.expires_at IS NULL OR c.expires_at>now()) AND p.status='active' AND p.starts_at<=now() AND p.ends_at>now() AND (p.suspend_policy<>'auto_after_grace' OR d.due IS NULL OR (now() AT TIME ZONE 'UTC')::date-d.due<=p.grace_days)))
     AND (:partnerId::uuid IS NULL OR a.partner_id IN (SELECT id FROM scope) OR COALESCE(l.owner_partner_id,g.owner_partner_id) IN (SELECT id FROM scope))`,
       params,

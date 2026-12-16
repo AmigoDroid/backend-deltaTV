@@ -66,6 +66,8 @@ export async function requireMaster(partnerId, permission, transaction) {
 const childCount = async (id, transaction) => Number((await select(`SELECT count(*)::int AS count FROM partners WHERE parent_partner_id=:id`, { id }, transaction))[0]?.count ?? 0);
 async function assertCanAddChild(id, transaction) {
   const { chain, policy } = await requireMaster(id, "canInvite", transaction);
+  if ((await Partner.findByPk(id, { attributes: ["panelPlan"], transaction }))?.panelPlan)
+    throw invalid("Contas do Painel de Revenda usam a própria rede.");
   if (policy.maxDepth != null && chain.length >= policy.maxDepth) throw invalid("Este Master atingiu a profundidade máxima autorizada.");
   if (policy.maxChildren != null && await childCount(id, transaction) >= policy.maxChildren)
     throw new AppError(409, "NETWORK_CHILD_LIMIT", "Limite de revendas vinculadas atingido.");
@@ -295,6 +297,7 @@ export async function attachReseller(childId, parentId, actor) {
     const child = locked.find(p=>p.id===childId);
     if (!child || !resellerKind(child.kind)) throw notFound("Revenda");
     if (!locked.some(p=>p.id===parentId)) throw notFound("Master");
+    if (locked.some(p=>p.panelPlan)) throw invalid("Contas do Painel de Revenda usam a própria rede.");
     if (child.parentPartnerId && child.parentPartnerId !== parentId) throw new AppError(409,"ALREADY_LINKED","A conta já pertence a outra rede. Transfira por procedimento auditado.");
     if (child.parentPartnerId === parentId) return {id:childId,parentPartnerId:parentId};
     await assertNoOpenMasterPix(childId,transaction,{asBuyer:true,asSeller:true});

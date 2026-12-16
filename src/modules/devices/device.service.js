@@ -21,7 +21,7 @@ import { liveForDevice } from "../../realtime/live-snapshot.js";
 const include = [
   { model: License, attributes: ["id", "status", "statusReason", "startsAt", "expiresAt", "codeLast4", "isTrial"], include: [{ model: Customer, attributes: ["name", "email"] }] },
   { model: License, as: "GrantedLicense", attributes: ["id", "status", "statusReason", "startsAt", "expiresAt", "codeLast4"], required: false },
-  { model: Partner, attributes: ["id", "name", "slug", "status", "statusReason", "startsAt", "endsAt", "suspendPolicy", "graceDays"] },
+  { model: Partner, attributes: ["id", "name", "slug", "status", "statusReason", "startsAt", "endsAt", "suspendPolicy", "graceDays", "panelPlan", "panelGraceDays"] },
   { model: PartnerProvider, attributes: ["id", "name", "deliveryMode", "status"] },
   { model: Device, attributes: ["id", "platform", "lastSeenAt"], required: false }, // tipo do aparelho (roku, android, tizen, webos, web) + presença
 ];

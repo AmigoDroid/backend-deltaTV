@@ -13,7 +13,7 @@ export async function getServicePlan(partnerId,{fresh=false}={}){
   if(!fresh && hit && Date.now()-hit.at<CACHE_MS)return hit.result;
   // Uma consulta indexada por chave primária; não são necessários 3 SELECTs.
   // A política final continua sendo decidida exclusivamente por featuresFor().
-  const [row] = await sequelize.query(`SELECT p.id, p.kind,
+  const [row] = await sequelize.query(`SELECT p.id, p.kind, p.panel_plan AS "panelPlan",
       ps.tier, ps.max_servers_override AS "maxServersOverride",
       ps.max_apps_override AS "maxAppsOverride",
       ps.auto_failover_override AS "autoFailoverOverride",
@@ -49,6 +49,8 @@ export async function getServicePlan(partnerId,{fresh=false}={}){
   features.canManageGateways=Boolean(catalog.canResellPanel&&catalog.canManageGateways);
   // Compatibilidade: o controle antigo de prioridade do contrato continua funcionando.
   if(contract?.autoPriority===false)features.autoPriority=false;
+  // Painel de Revenda: um DNS por código, sem os recursos avançados do painel do parceiro.
+  if(row.panelPlan){features.autoFailover=false;features.autoPriority=false;features.maxApps=0;}
   return remember(partnerId,{tier,planName:catalog.name,features,overrides:{
     maxAppsOverride:effectiveOverrides.maxAppsOverride??null,maxServersOverride:effectiveOverrides.maxServersOverride??null,autoFailoverOverride:effectiveOverrides.autoFailoverOverride??null,
     autoPriorityOverride:effectiveOverrides.autoPriorityOverride??null,emailAlertsOverride:effectiveOverrides.emailAlertsOverride??null,

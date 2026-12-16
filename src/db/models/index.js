@@ -30,6 +30,8 @@ export const Partner = def("Partner", "partners", {
   parentPartnerId: { type: T.UUID },
   // Conta comercial dona desta rede. NULL identifica a rede original da DeltaTV.
   ownerAdminId: { type: T.UUID },
+  // Painel de Revenda (migration 20270121000001): NULL = conta que não é do painel; trial | paid.
+  panelPlan: str(8), panelGraceDays: int(0), panelInviteToken: str(64),
 });
 
 export const AdminUser = def("AdminUser", "admin_users", {

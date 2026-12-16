@@ -55,7 +55,8 @@ export async function createProvider(partnerId, input, actor, { max, transaction
     const owner = await Partner.findByPk(partnerId, { transaction: t, lock: t.LOCK.UPDATE });
     if (!owner) throw notFound("Parceiro");
     let effectiveMax = max ?? null;
-    if (resellerKind(owner.kind)) {
+    // Painel de Revenda não usa os recursos da rede de licenças (nem a cascata de vencimento do Master).
+    if (resellerKind(owner.kind) && !owner.panelPlan) {
       const resources = await effectiveResources(partnerId, t);
       if (!resources.servers.enabled) throw new AppError(403, "NETWORK_RESOURCE_DISABLED", "Seu Master desativou o cadastro de servidores.");
       if (resources.servers.limit !== null) effectiveMax = Math.min(effectiveMax ?? Infinity, resources.servers.limit);

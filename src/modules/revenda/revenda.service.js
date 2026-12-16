@@ -1,0 +1,242 @@
+import crypto from "node:crypto";
+import { QueryTypes, UniqueConstraintError } from "sequelize";
+import { sequelize, Partner, AdminUser } from "../../db/models/index.js";
+import { AppError, notFound } from "../../shared/errors.js";
+import { audit } from "../../shared/audit.js";
+import { hashPassword } from "../../shared/crypto.js";
+import { paged } from "../../shared/pagination.js";
+import { creditMove, creditBalanceOf } from "../credits/credit-ledger.js";
+import { clearMirrorAuth } from "../mirror/mirror.cache.js";
+import { clearContractAccessCache } from "../access/access.service.js";
+import { enforceLimit } from "../admin-workspaces/permissions.js";
+import { lockNetworkOwner } from "../admin-workspaces/account-provisioning.js";
+import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths } from "./panel.policy.js";
+import { getPanelSettings } from "./settings.service.js";
+
+/**
+ * Painel de Revenda. A conta é um `partners` do tipo reseller com `panel_plan` preenchido; a hierarquia usa
+ * parent_partner_id e distribution_role. Cada conta paga o próprio painel: o vencimento de um Master NÃO derruba
+ * as revendas abaixo dele (elas têm o seu próprio vencimento).
+ */
+const select = (sql, replacements, transaction) => sequelize.query(sql, { replacements, transaction, type: QueryTypes.SELECT });
+const execute = (sql, replacements, transaction) => sequelize.query(sql, { replacements, transaction, type: QueryTypes.RAW });
+const invalidateAccess = () => { clearMirrorAuth(); clearContractAccessCache(); };
+
+export async function loadPanelAccount(partnerId, options = {}) {
+  const partner = await Partner.findByPk(partnerId, options);
+  if (!partner || !partner.panelPlan || partner.status === "deleted") throw notFound("Revenda");
+  return partner;
+}
+
+export const assertManager = (partner) => {
+  if (partner.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "Somente Revenda Master pode criar, renovar ou repassar créditos.");
+  if (partner.panelPlan === "trial") throw new AppError(403, "TRIAL_NOT_ALLOWED", "Revenda em teste não cria outras revendas. Renove o painel para liberar.");
+  if (!canManageNetwork(partner)) throw new AppError(403, "PANEL_DISABLED", "Seu painel está desativado. Renove para continuar.");
+};
+
+async function accountView(p) {
+  const [usage] = await select(`SELECT
+      (SELECT count(*)::int FROM activations WHERE partner_id=:id AND status<>'revoked') AS devices,
+      (SELECT count(*)::int FROM reseller_clients WHERE partner_id=:id) AS clients`, { id: p.id });
+  const state = panelState(p);
+  return {
+    id: p.id, name: p.name, email: p.contactEmail, phone: p.contactPhone, role: p.distributionRole, status: p.status,
+    plan: p.panelPlan, state, endsAt: p.endsAt, accessEndsAt: accessEndsAt(p),
+    daysLeft: Math.max(0, Math.ceil((new Date(p.endsAt) - Date.now()) / 86_400_000)),
+    clientLimit: p.panelPlan === "trial" ? p.deviceLimit : null, clients: usage.clients, devices: usage.devices,
+  };
+}
+
+export async function overview(partnerId) {
+  const p = await loadPanelAccount(partnerId);
+  const [view, settings, credits, parent] = await Promise.all([
+    accountView(p), getPanelSettings(), creditBalanceOf(p.id),
+    p.parentPartnerId ? Partner.findByPk(p.parentPartnerId, { attributes: ["name", "contactPhone"] }) : null,
+  ]);
+  const master = p.distributionRole === "master";
+  return {
+    ...view, credits, priceCents: settings.priceCents, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
+    supportContact: settings.supportContact, parent: parent ? { name: parent.name, phone: parent.contactPhone } : null,
+    canCreateResellers: canManageNetwork(p), canBuyCredits: master, canRenewSelf: master,
+  };
+}
+
+export async function listChildren(parentId, { page, pageSize }) {
+  const { rows, count } = await Partner.findAndCountAll({
+    where: { parentPartnerId: parentId, panelPlan: ["trial", "paid"] },
+    order: [["endsAt", "ASC"], ["id", "ASC"]], limit: pageSize, offset: (page - 1) * pageSize,
+  });
+  return paged(await Promise.all(rows.map(accountView)), count, { page, pageSize });
+}
+
+export async function listMasters({ ownerAdminId, page, pageSize }) {
+  const where = { distributionRole: "master", panelPlan: ["trial", "paid"], ...(ownerAdminId === undefined ? {} : { ownerAdminId }) };
+  const { rows, count } = await Partner.findAndCountAll({ where, order: [["createdAt", "DESC"], ["id", "ASC"]], limit: pageSize, offset: (page - 1) * pageSize });
+  return paged(await Promise.all(rows.map(async (p) => ({ ...(await accountView(p)), credits: await creditBalanceOf(p.id) }))), count, { page, pageSize });
+}
+
+/** Cria a conta + login dentro da transação do chamador. months=0: teste grátis. */
+async function insertAccount({ name, email, passwordHash, phone, role, months, parentId, ownerAdminId }, settings, transaction) {
+  const taken = await select(`SELECT 1 FROM admin_users WHERE lower(email)=:email LIMIT 1`, { email }, transaction);
+  if (taken.length) throw new AppError(409, "EMAIL_IN_USE", "Já existe uma conta com este e-mail.");
+  const now = new Date();
+  const trial = months === 0;
+  const slug = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/g, "");
+  const partner = await Partner.create({
+    name, slug: `${slug || "revenda"}-${crypto.randomBytes(3).toString("hex")}`, kind: "reseller",
+    distributionRole: role, parentPartnerId: parentId, ownerAdminId, status: "active",
+    startsAt: now, endsAt: trial ? new Date(now.getTime() + settings.trialDays * 86_400_000) : addCalendarMonths(now, months),
+    panelPlan: trial ? "trial" : "paid", panelGraceDays: trial ? 0 : settings.graceDays,
+    deviceLimit: trial ? settings.trialClientLimit : null,
+    billingModel: "none", monthlyFeeCents: 0, suspendPolicy: "manual",
+    contactName: name, contactEmail: email, contactPhone: phone ?? null,
+  }, { transaction });
+  await AdminUser.create({ name, email, passwordHash, role: "partner", partnerId: partner.id }, { transaction });
+  return partner;
+}
+
+const emailRace = (e) => {
+  if (e instanceof UniqueConstraintError) throw new AppError(409, "EMAIL_IN_USE", "Já existe uma conta com este e-mail.");
+  throw e;
+};
+
+/** Primeiro Master de uma rede, criado pelo Superadmin ou por um Admin de rede (ownerAdminId). Não gasta crédito. */
+export async function createMaster({ name, email, password, phone, months }, actor, { ownerAdminId = null, limits = {} } = {}) {
+  const passwordHash = await hashPassword(password);
+  const partner = await sequelize.transaction(async (transaction) => {
+    const settings = await getPanelSettings(transaction);
+    if (ownerAdminId) {
+      await lockNetworkOwner(ownerAdminId, transaction);
+      const used = (await select(`SELECT count(*)::int AS n FROM partners WHERE owner_admin_id=:owner AND kind IN ('reseller','both') AND status<>'deleted'`,
+        { owner: ownerAdminId }, transaction))[0].n;
+      enforceLimit(limits.maxResellers, used, "RESELLER_QUOTA_EXCEEDED");
+    }
+    const created = await insertAccount({ name, email: email.toLowerCase(), passwordHash, phone, role: "master", months, parentId: null, ownerAdminId }, settings, transaction);
+    await audit({ actor, action: "revenda.master.create", entityType: "partner", entityId: created.id,
+      metadata: { email: created.contactEmail, months, ownerAdminId }, transaction });
+    return created;
+  }).catch(emailRace);
+  return accountView(partner);
+}
+
+/** Master cria revenda (ou outro Master) na própria rede: teste grátis, ou já paga com 1 crédito por mês. */
+export async function createChild(parentId, { name, email, password, phone, role, months }, actor) {
+  const passwordHash = await hashPassword(password);
+  const partner = await sequelize.transaction(async (transaction) => {
+    const parent = await loadPanelAccount(parentId, { transaction, lock: transaction.LOCK.UPDATE });
+    assertManager(parent);
+    const settings = await getPanelSettings(transaction);
+    const created = await insertAccount({ name, email: email.toLowerCase(), passwordHash, phone, role, months, parentId, ownerAdminId: parent.ownerAdminId }, settings, transaction);
+    if (months > 0) {
+      await creditMove(transaction, { partnerId: parentId, delta: -months, kind: "panel_renewal", months, quantity: 1,
+        note: `Criação do painel de ${created.name} (${months} ${months === 1 ? "mês" : "meses"})`, actor });
+      await execute(`INSERT INTO reseller_panel_renewals(parent_partner_id,child_partner_id,months,ends_at,idempotency_key,actor_user_id)
+        VALUES(:parent,:child,:months,:endsAt,gen_random_uuid(),:actor)`,
+      { parent: parentId, child: created.id, months, endsAt: created.endsAt, actor: actor?.id ?? null }, transaction);
+    }
+    await audit({ actor, action: "revenda.child.create", entityType: "partner", entityId: created.id, metadata: { parentId, role, months }, transaction });
+    return created;
+  }).catch(emailRace);
+  return accountView(partner);
+}
+
+const applyRenewal = (partner, months, settings, transaction) => partner.update({
+  endsAt: renewalEnd(partner, months), panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null,
+}, { transaction });
+
+const assertRenewable = (partner) => {
+  if (["blocked", "cancelled", "deleted"].includes(partner.status)) throw new AppError(409, "INVALID_STATE", "Este painel está bloqueado ou cancelado.");
+};
+
+/**
+ * Renova 1 painel gastando os créditos de `payerId` (1 crédito = 1 mês). Alvo: uma revenda direta, ou o próprio Master
+ * (permitido mesmo com o painel desativado, senão o Master do topo nunca voltaria).
+ */
+export async function renewPanel(payerId, { targetId, months, idempotencyKey }, actor) {
+  const result = await sequelize.transaction(async (transaction) => {
+    await execute(`SELECT pg_advisory_xact_lock(hashtext(:key))`, { key: `panel-renewal:${payerId}:${idempotencyKey}` }, transaction);
+    const prev = (await select(`SELECT child_partner_id,months,ends_at FROM reseller_panel_renewals WHERE parent_partner_id=:parent AND idempotency_key=:key`,
+      { parent: payerId, key: idempotencyKey }, transaction))[0];
+    if (prev) {
+      if (prev.child_partner_id !== targetId || Number(prev.months) !== months) throw new AppError(409, "IDEMPOTENCY_MISMATCH", "Esta operação já foi utilizada com outros dados.");
+      return { id: targetId, months, endsAt: prev.ends_at, credits: await creditBalanceOf(payerId, transaction), replayed: true };
+    }
+    const locked = await Partner.findAll({ where: { id: [...new Set([payerId, targetId])].sort() }, order: [["id", "ASC"]], transaction, lock: transaction.LOCK.UPDATE });
+    const payer = locked.find((p) => p.id === payerId), target = locked.find((p) => p.id === targetId);
+    if (!payer?.panelPlan) throw notFound("Revenda");
+    if (targetId === payerId) {
+      if (payer.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "Peça a renovação a quem criou a sua revenda.");
+    } else {
+      assertManager(payer);
+      if (!target?.panelPlan || target.parentPartnerId !== payerId) throw notFound("Revenda da sua rede");
+    }
+    assertRenewable(payer);
+    assertRenewable(target);
+    const credits = await creditMove(transaction, { partnerId: payerId, delta: -months, kind: "panel_renewal", months, quantity: 1,
+      note: `Renovação do painel de ${target.name} (${months} ${months === 1 ? "mês" : "meses"})`, actor });
+    await applyRenewal(target, months, await getPanelSettings(transaction), transaction);
+    await execute(`INSERT INTO reseller_panel_renewals(parent_partner_id,child_partner_id,months,ends_at,idempotency_key,actor_user_id)
+      VALUES(:parent,:child,:months,:endsAt,:key,:actor)`,
+    { parent: payerId, child: targetId, months, endsAt: target.endsAt, key: idempotencyKey, actor: actor?.id ?? null }, transaction);
+    await audit({ actor, action: "revenda.panel.renew", entityType: "partner", entityId: targetId, metadata: { payerId, months, endsAt: target.endsAt }, transaction });
+    return { id: targetId, months, endsAt: target.endsAt, credits, replayed: false };
+  });
+  invalidateAccess(); // os clientes voltam na hora
+  return result;
+}
+
+/** Concessão do Superadmin (pagamento recebido fora do sistema ou cortesia): não gasta crédito de ninguém. */
+export async function grantMonths(targetId, months, actor) {
+  const partner = await sequelize.transaction(async (transaction) => {
+    const target = await loadPanelAccount(targetId, { transaction, lock: transaction.LOCK.UPDATE });
+    assertRenewable(target);
+    await applyRenewal(target, months, await getPanelSettings(transaction), transaction);
+    await audit({ actor, action: "revenda.panel.grant", entityType: "partner", entityId: targetId, metadata: { months, endsAt: target.endsAt }, transaction });
+    return target;
+  });
+  invalidateAccess();
+  return accountView(partner);
+}
+
+/** A Master promove uma revenda direta a Master (ela passa a comprar créditos, criar revendas e ter link próprio). */
+export async function makeMaster(parentId, targetId, actor) {
+  const partner = await sequelize.transaction(async (transaction) => {
+    const parent = await loadPanelAccount(parentId, { transaction, lock: transaction.LOCK.UPDATE });
+    assertManager(parent);
+    const target = await loadPanelAccount(targetId, { transaction, lock: transaction.LOCK.UPDATE });
+    if (target.parentPartnerId !== parentId) throw notFound("Revenda da sua rede");
+    assertRenewable(target);
+    if (target.distributionRole !== "master") {
+      await target.update({ distributionRole: "master" }, { transaction });
+      await audit({ actor, action: "revenda.child.make_master", entityType: "partner", entityId: targetId, metadata: { parentId }, transaction });
+    }
+    return target;
+  });
+  return accountView(partner);
+}
+
+/** "Repassar créditos": do Master para um Master diretamente abaixo dele (quem tem rede para renovar). */
+export async function transferCredits(fromId, { toId, quantity, idempotencyKey }, actor) {
+  return sequelize.transaction(async (transaction) => {
+    await execute(`SELECT pg_advisory_xact_lock(hashtext(:key))`, { key: `credit-transfer:${fromId}:${idempotencyKey}` }, transaction);
+    const prev = (await select(`SELECT to_partner_id,quantity FROM revenda_credit_transfers WHERE from_partner_id=:from AND idempotency_key=:key`,
+      { from: fromId, key: idempotencyKey }, transaction))[0];
+    if (prev) {
+      if (prev.to_partner_id !== toId || Number(prev.quantity) !== quantity) throw new AppError(409, "IDEMPOTENCY_MISMATCH", "Esta operação já foi utilizada com outros dados.");
+      return { toId, quantity, credits: await creditBalanceOf(fromId, transaction), replayed: true };
+    }
+    const locked = await Partner.findAll({ where: { id: [fromId, toId].sort() }, order: [["id", "ASC"]], transaction, lock: transaction.LOCK.UPDATE });
+    const from = locked.find((p) => p.id === fromId), to = locked.find((p) => p.id === toId);
+    if (!from?.panelPlan) throw notFound("Revenda");
+    assertManager(from);
+    if (!to?.panelPlan || to.parentPartnerId !== fromId) throw notFound("Revenda da sua rede");
+    if (to.distributionRole !== "master") throw new AppError(409, "TARGET_NOT_MASTER", "Créditos só podem ser repassados a uma Revenda Master da sua rede.");
+    assertRenewable(to);
+    const credits = await creditMove(transaction, { partnerId: fromId, delta: -quantity, kind: "transfer_out", quantity, note: `Repasse para ${to.name}`, actor });
+    await creditMove(transaction, { partnerId: toId, delta: quantity, kind: "transfer_in", quantity, note: `Repasse de ${from.name}`, actor });
+    await execute(`INSERT INTO revenda_credit_transfers(from_partner_id,to_partner_id,quantity,idempotency_key,actor_user_id)
+      VALUES(:from,:to,:quantity,:key,:actor)`, { from: fromId, to: toId, quantity, key: idempotencyKey, actor: actor?.id ?? null }, transaction);
+    await audit({ actor, action: "revenda.credits.transfer", entityType: "partner", entityId: toId, metadata: { fromId, quantity }, transaction });
+    return { toId, quantity, credits, replayed: false };
+  });
+}

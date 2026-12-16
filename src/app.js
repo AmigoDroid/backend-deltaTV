@@ -19,6 +19,7 @@ import contentPartnerRoutes from "./modules/provider-monitor/monitor.routes.js";
 import adminRoutes from "./modules/admin.routes.js";
 import clientRoutes from "./modules/activations/client.routes.js";
 import portalRoutes from "./modules/portal/portal.routes.js";
+import revendaRoutes from "./modules/revenda/revenda.routes.js";
 import webhookRoutes from "./modules/billing/webhook.routes.js";
 import { webhookRouter as pixWebhookRoutes } from "./modules/pix/pix.routes.js";
 import { webhookMasterPixRouter } from "./modules/distribution/master-pix.routes.js";
@@ -125,7 +126,7 @@ export function createApp() {
   app.use((req, res, next) => {
     if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
     const completesPartnerInvite = req.method === "POST" && req.path === "/api/v1/auth/partner-invite/complete";
-    if (!completesPartnerInvite && !/^\/api\/v1\/(admin|partner|content-partner)\//.test(req.path)) return next();
+    if (!completesPartnerInvite && !/^\/api\/v1\/(admin|partner|content-partner|revenda)\//.test(req.path)) return next();
     res.on("finish", () => {
       if (res.statusCode >= 200 && res.statusCode < 300 && (req.user || completesPartnerInvite)) {
         const isPartner = req.user?.role === "partner";
@@ -165,6 +166,7 @@ export function createApp() {
   app.use("/api/v1/content-partner", contentPartnerRoutes);
   app.use("/api/v1/admin", adminRoutes);
   app.use("/api/v1/partner", portalRoutes);
+  app.use("/api/v1/revenda", revendaRoutes);
   app.use("/api/v1/device-access", deviceAccessRoutes);
   app.use("/api/v1/webhooks/payments", webhookRoutes);
   app.use("/api/v1/webhooks/pix", pixWebhookRoutes);

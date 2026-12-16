@@ -1,4 +1,5 @@
 import { daysBetween, toDateOnly } from "../../shared/dates.js";
+import { accessEndsAt } from "../revenda/panel.policy.js";
 
 /**
  * ÚNICA fonte de verdade para "este dispositivo pode acessar agora?".
@@ -62,9 +63,10 @@ export function evaluateAccess({ activation, license = null, grantedLicense = nu
     if (partner.status === "suspended") return deny("PARTNER_SUSPENDED", partner.statusReason);
     if (partner.status === "cancelled") return deny("PARTNER_CANCELLED", partner.statusReason);
     if (new Date(partner.startsAt) > now) return deny("PARTNER_NOT_STARTED");
-    if (new Date(partner.endsAt) <= now) return deny("PARTNER_EXPIRED");
+    // Painel de Revenda pago: o acesso continua pela carência depois do vencimento.
+    if (accessEndsAt(partner) <= now) return deny("PARTNER_EXPIRED");
     if (isDelinquent(partner, overdueSince, now)) return deny("PARTNER_DELINQUENT");
-    return { allowed: true, code: "OK", message: "Acesso autorizado.", reason: null, expiresAt: new Date(partner.endsAt) };
+    return { allowed: true, code: "OK", message: "Acesso autorizado.", reason: null, expiresAt: accessEndsAt(partner) };
   }
 
   return deny("NO_LICENSE");
@@ -94,6 +96,6 @@ export function effectiveLicenseStatus(license, now = new Date()) {
 }
 
 export function effectivePartnerStatus(partner, now = new Date()) {
-  if (partner.status === "active" && new Date(partner.endsAt) <= now) return "expired";
+  if (partner.status === "active" && accessEndsAt(partner) <= now) return "expired";
   return partner.status;
 }

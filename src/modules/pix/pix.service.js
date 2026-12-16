@@ -16,6 +16,7 @@ import { addLicenseMonthsUTC } from "../../shared/dates.js";
 import { activateLicenseById } from "../activations/activation.service.js";
 import { isLiveLicense } from "../stock/stock-license.js";
 import { creditMove } from "../credits/credit-ledger.js";
+import { getPanelSettings } from "../revenda/settings.service.js";
 import { rateFor, MAX_CREDIT_RECHARGE } from "../credits/credit.service.js";
 
 /**
@@ -168,7 +169,9 @@ export async function createCreditCharge({ partner, user, actor, credits }) {
   if (!Number.isInteger(credits) || credits < 1 || credits > MAX_CREDIT_RECHARGE) {
     throw new AppError(422, "INVALID_QUANTITY", `Informe de 1 a ${MAX_CREDIT_RECHARGE} créditos.`);
   }
-  const rateCents = await rateFor(partner.id);
+  // Painel de Revenda: só Master compra, e sempre pelo preço fixo do painel (sem câmbio por revenda).
+  if (partner.panelPlan && partner.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "Somente Revenda Master compra créditos.");
+  const rateCents = partner.panelPlan ? (await getPanelSettings()).priceCents : await rateFor(partner.id);
   if (!rateCents) throw new AppError(422, "CREDIT_NOT_AVAILABLE", "A recarga de créditos não está disponível no momento. Fale com a plataforma.");
   const amountCents = rateCents * credits;
   if (amountCents < MIN_CREDIT_CHARGE_CENTS) throw new AppError(422, "AMOUNT_TOO_LOW", "Valor abaixo do mínimo de R$ 1,00 por Pix. Recarregue mais créditos.");
