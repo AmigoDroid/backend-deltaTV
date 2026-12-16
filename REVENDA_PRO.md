@@ -27,6 +27,22 @@ Para dar créditos a um Master: `POST /api/v1/admin/credits/wallets/:id/adjust` 
 `GET /accounts` e `POST /masters` (somente teste, `months: 0`). Exige as permissões `network:resellers:read` /
 `network:resellers:write` e respeita o limite `maxResellers` do Admin.
 
+## A escada de pagamento
+Cada conta paga **quem está logo acima** e o dinheiro cai na conta de quem vende:
+
+| Quem paga | Para quem | O que recebe | De onde sai |
+|---|---|---|---|
+| Revenda | o Master acima | meses do próprio painel (renova sozinho) | saldo de créditos do Master |
+| Sub-Master | o Master acima | créditos | saldo de créditos do Master |
+| Master do topo | o admin da rede, ou a DeltaTV | créditos | créditos novos |
+
+- O Master cadastra o recebimento dele em **Recebimentos** no painel (Chave Pix, Mercado Pago ou InfinitePay) e confirma
+  ali os pagamentos da rede (`GET|PUT /receiving`, `GET /sales`, `POST /sales/:id/confirm|reject`).
+- Sem recebimento configurado acima, não há compra pelo painel; o Master ainda pode renovar pelo botão **Renovar**.
+- O Master precisa ter saldo para vender. Se o dinheiro entrar sozinho (Mercado Pago/InfinitePay) sem saldo, o pedido fica
+  "Pago, falta crédito" e é entregue quando ele tiver créditos (ao abrir Recebimentos ou a tela de compra).
+- Preço fixo para todos: o Master compra e vende o crédito pelo mesmo valor.
+
 ## Convite e recebimento de cada rede
 A DeltaTV (Superadmin) e cada Admin têm o próprio link e a própria forma de receber. As rotas existem nos dois prefixos
 acima; na tela são as abas **Convite e recebimento** e **Pagamentos**.
@@ -67,7 +83,7 @@ Login: `POST /api/v1/auth/login` com `"audience": "partner"`; o usuário vem com
 - `POST /resellers/:id/renew`: `months`, `idempotencyKey` (UUID novo por clique)
 - `POST /resellers/:id/transfer-credits` ("Repassar créditos"): `quantity`, `idempotencyKey`
 - `POST /renew`: Master renova o próprio painel (`months`, `idempotencyKey`)
-- `GET /credits`, `POST /credits` `{ "credits": 2 }` (gera o Pix da rede), `GET /credits/charges/:id`, `POST /credits/charges/:id/claim` ("Já paguei")
+- `GET /credits`, `POST /credits` `{ "credits": 2 }` (créditos para Master, meses para revenda; paga quem está acima), `GET /credits/charges/:id`, `POST /credits/charges/:id/claim` ("Já paguei")
 - `/notifications`, `/help`
 
 ## Cadastro pelo link de convite (público)

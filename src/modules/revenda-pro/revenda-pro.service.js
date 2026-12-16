@@ -13,7 +13,7 @@ import { enforceLimit } from "../admin-workspaces/permissions.js";
 import { lockNetworkOwner } from "../admin-workspaces/account-provisioning.js";
 import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
-import { networkContact } from "./network.service.js";
+import { receiverContact, networkIdOf } from "./network.service.js";
 
 /**
  * Painel de Revenda. A conta é um `partners` do tipo reseller com `panel_plan` preenchido; a hierarquia usa
@@ -54,13 +54,13 @@ export async function overview(partnerId) {
   const [view, settings, credits, parent, contact] = await Promise.all([
     accountView(p), getPanelSettings(), creditBalanceOf(p.id),
     p.parentPartnerId ? Partner.findByPk(p.parentPartnerId, { attributes: ["name", "contactPhone"] }) : null,
-    networkContact(p.ownerAdminId),
+    (async () => (p.parentPartnerId && await receiverContact(p.parentPartnerId)) || receiverContact(networkIdOf(p.ownerAdminId)))(),
   ]);
   const master = p.distributionRole === "master";
   return {
     ...view, credits, priceCents: settings.priceCents, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
     supportContact: contact || settings.supportContact, parent: parent ? { name: parent.name, phone: parent.contactPhone } : null,
-    canCreateResellers: canManageNetwork(p), canBuyCredits: master, canRenewSelf: master,
+    canCreateResellers: canManageNetwork(p), canBuyCredits: master, canRenewSelf: master || Boolean(p.parentPartnerId),
   };
 }
 

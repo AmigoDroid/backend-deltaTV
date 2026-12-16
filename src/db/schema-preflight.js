@@ -4,7 +4,7 @@ export async function verifyRequiredSchema(sequelize) {
     partners:["panel_plan","panel_grace_days","panel_invite_token"],
     revenda_credit_transfers:["id","from_partner_id","to_partner_id","idempotency_key"],
     revenda_pro_networks:["network_id","invite_token","payment_method"],
-    revenda_pro_orders:["id","network_id","partner_id","status","pay_url"],
+    revenda_pro_orders:["id","network_id","partner_id","status","pay_url","seller_partner_id","kind"],
     licenses:["max_sessions_per_activation"],
     permission_roles:["id","base_role","permissions"],
     impersonation_grants:["id","actor_id","target_id","session_id","expires_at","revoked_at"],

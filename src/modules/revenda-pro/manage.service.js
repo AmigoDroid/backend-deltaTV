@@ -50,11 +50,14 @@ async function subtree(id, transaction) {
   return rows.map((r) => r.id);
 }
 
+const cancelOpenOrders = (partnerId, transaction) =>
+  execute(`UPDATE revenda_pro_orders SET status='cancelled' WHERE partner_id=:partnerId AND status IN ('pending','claimed')`, { partnerId }, transaction);
+
 /* ---------- Ficha completa ---------- */
 
 export async function accountDetail(id, scope) {
   const p = await accountOf(id, scope);
-  const [overview, credits, children, providers, codes, devices, ledger, [money], parent] = await Promise.all([
+  const [overview, credits, children, providers, codes, devices, ledger, [money], parent, payments] = await Promise.all([
     accounts.overview(id), creditBalanceOf(id),
     select(`SELECT id, name, contact_email AS email, distribution_role AS role, status, ends_at AS "endsAt" FROM partners
       WHERE parent_partner_id=:id AND panel_plan IS NOT NULL AND status<>'deleted' ORDER BY name`, { id }),
@@ -73,11 +76,15 @@ export async function accountDetail(id, scope) {
         (SELECT COALESCE(sum(amount_cents),0)::bigint FROM revenda_pro_orders WHERE partner_id=:id AND status='paid') AS orders,
         (SELECT COALESCE(sum(amount_cents),0)::bigint FROM pix_charges WHERE partner_id=:id AND status='paid' AND purpose='credits') AS pix`, { id }),
     p.parentPartnerId ? Partner.findByPk(p.parentPartnerId, { attributes: ["id", "name"] }) : null,
+    select(`SELECT o.id, o.created_at AS at, o.kind, o.method, o.status, o.credits, o.amount_cents AS "amountCents",
+        buyer.name AS buyer, seller.name AS seller, (o.seller_partner_id=:id) AS sale
+      FROM revenda_pro_orders o JOIN partners buyer ON buyer.id=o.partner_id LEFT JOIN partners seller ON seller.id=o.seller_partner_id
+      WHERE o.partner_id=:id OR o.seller_partner_id=:id ORDER BY o.created_at DESC LIMIT 50`, { id }),
   ]);
   return {
     account: { ...overview, credits, parent: parent ? { id: parent.id, name: parent.name } : null, networkId: p.ownerAdminId },
     finance: { clientsMonthlyCents: Number(money.monthly), creditsBoughtCents: Number(money.orders) + Number(money.pix) },
-    children, providers, codes, devices, ledger,
+    children, providers, codes, devices, ledger, payments,
   };
 }
 
@@ -146,6 +153,7 @@ export async function setRole(id, role, actor, scope) {
       if ((await creditBalanceOf(id, transaction)) > 0) throw new AppError(409, "HAS_CREDITS", "Zere os créditos desta conta antes de rebaixá-la.");
     }
     await p.update({ distributionRole: role }, { transaction });
+    await cancelOpenOrders(id, transaction);
     await audit({ actor, action: "revenda.account.role", entityType: "partner", entityId: id, metadata: { role }, transaction });
   });
   invalidate();
@@ -174,14 +182,13 @@ export async function moveAccount(id, { parentId, networkId }, actor, scope) {
       if (owner && !(await AdminUser.count({ where: { id: owner, role: "admin" }, transaction }))) throw notFound("Rede");
     }
     const changedNetwork = owner !== p.ownerAdminId;
+    const previousParent = p.parentPartnerId ?? null;
     await p.update({ parentPartnerId: parentId ?? null, ...(parentId ? {} : { distributionRole: "master" }) }, { transaction });
-    if (changedNetwork) {
-      await Partner.update({ ownerAdminId: owner }, { where: { id: tree }, transaction });
-      // Pedidos em aberto apontam para quem recebia antes: não valem na rede nova.
-      await execute(`UPDATE revenda_pro_orders SET status='cancelled' WHERE partner_id IN (:tree) AND status IN ('pending','claimed')`, { tree }, transaction);
-    }
+    if (changedNetwork) await Partner.update({ ownerAdminId: owner }, { where: { id: tree }, transaction });
+    // Pedidos em aberto apontam para quem recebia antes: não valem no lugar novo.
+    if (changedNetwork || (parentId ?? null) !== previousParent) await cancelOpenOrders(id, transaction);
     await audit({ actor, action: "revenda.account.move", entityType: "partner", entityId: id,
-      metadata: { parentId: parentId ?? null, from: p.previous("parentPartnerId") ?? null, networkId: owner, accounts: tree.length }, transaction });
+      metadata: { parentId: parentId ?? null, from: previousParent, networkId: owner, accounts: tree.length }, transaction });
   });
   invalidate();
   return accountDetail(id, scope);
@@ -415,7 +422,7 @@ export async function finance(networkId, { from, to }) {
   // Vendas = pedidos da rede + (na rede DeltaTV) o Pix da plataforma das contas do Revenda Pro.
   const sales = `
     SELECT o.paid_at AS at, o.partner_id, o.credits, o.amount_cents, o.method FROM revenda_pro_orders o
-      WHERE o.status='paid' AND o.network_id=:networkId
+      WHERE o.status='paid' AND o.network_id=:networkId AND o.seller_partner_id IS NULL
     ${owner ? "" : `UNION ALL SELECT c.paid_at, c.partner_id, c.quantity, c.amount_cents, 'platform' FROM pix_charges c
       JOIN partners p ON p.id=c.partner_id AND p.panel_plan IS NOT NULL AND p.owner_admin_id IS NULL
       WHERE c.status='paid' AND c.purpose='credits'`}`;
@@ -428,7 +435,7 @@ export async function finance(networkId, { from, to }) {
       WHERE s.at > now() - interval '12 months' GROUP BY 1 ORDER BY 1 DESC`, params),
     select(`SELECT count(*)::int AS count, COALESCE(sum(amount_cents),0)::bigint AS cents,
         count(*) FILTER (WHERE status='claimed')::int AS claimed
-      FROM revenda_pro_orders WHERE network_id=:networkId AND status IN ('pending','claimed') AND (expires_at IS NULL OR expires_at>now())`, params),
+      FROM revenda_pro_orders WHERE network_id=:networkId AND seller_partner_id IS NULL AND status IN ('pending','claimed') AND (expires_at IS NULL OR expires_at>now())`, params),
     select(`SELECT COALESCE(sum(-l.delta) FILTER (WHERE l.kind='panel_renewal'),0)::int AS used,
         COALESCE(sum(l.delta) FILTER (WHERE l.kind='adjust' AND l.delta>0),0)::int AS added,
         COALESCE(sum(-l.delta) FILTER (WHERE l.kind='adjust' AND l.delta<0),0)::int AS removed

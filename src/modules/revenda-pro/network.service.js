@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { QueryTypes } from "sequelize";
 import { env } from "../../config/env.js";
-import { sequelize, AdminUser } from "../../db/models/index.js";
+import { sequelize, AdminUser, Partner } from "../../db/models/index.js";
 import { AppError, notFound } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { encryptSecret, decryptSecret } from "../../shared/crypto.js";
@@ -13,10 +13,18 @@ import { createInfinitePay, normalizeHandle, HANDLE_RE } from "../distribution/g
 import * as pix from "../pix/pix.service.js";
 import { adminHasNetworkPermission, normalizeNetworkLimits, normalizeNetworkPermissions } from "../admin-workspaces/permissions.js";
 import { getPanelSettings } from "./settings.service.js";
+import { canManageNetwork, renewalEnd } from "./panel.policy.js";
+import { creditBalanceOf } from "../credits/credit-ledger.js";
+import { clearMirrorAuth } from "../mirror/mirror.cache.js";
+import { clearContractAccessCache } from "../access/access.service.js";
 
 /**
- * Tudo que é "de uma rede" no Revenda Pro: link de convite, forma de recebimento e pedidos de crédito.
- * Cada rede recebe na própria conta. A rede da DeltaTV (ownerAdminId nulo) usa por padrão o Pix da plataforma.
+ * Link de convite, formas de recebimento e pedidos de pagamento do Revenda Pro.
+ *
+ * A escada: cada conta paga QUEM ESTÁ LOGO ACIMA e recebe na própria conta.
+ *  - topo da rede (sem Master acima) paga o admin, ou a DeltaTV (ownerAdminId nulo, que usa por padrão o Pix da plataforma);
+ *  - quem tem um Master acima paga esse Master, e o que recebe sai do saldo de créditos dele.
+ * Um "recebedor" é a rede (id do admin / DELTATV_NETWORK) ou uma conta Master (id do partner).
  */
 export const DELTATV_NETWORK = "00000000-0000-0000-0000-000000000000";
 export const networkIdOf = (ownerAdminId) => ownerAdminId || DELTATV_NETWORK;
@@ -72,20 +80,38 @@ async function paymentOf(networkId) {
     : method === "infinitepay" ? Boolean(row.ip_handle) : false;
   return { row, method, ready: Boolean(ready) };
 }
-export const paymentReady = async (ownerAdminId) => (await paymentOf(networkIdOf(ownerAdminId))).ready;
-export const networkContact = async (ownerAdminId) => (await rowOf(networkIdOf(ownerAdminId)))?.contact ?? "";
+export const receiverContact = async (receiverId) => (await rowOf(receiverId))?.contact ?? "";
 
-/** Dados da tela "Convite e recebimento" do admin. O Access Token nunca volta. */
+/** Quem esta conta paga, e se ele já pode receber por aqui. */
+export async function payeeOf(partner) {
+  if (!partner.parentPartnerId) {
+    const networkId = networkIdOf(partner.ownerAdminId);
+    const payment = await paymentOf(networkId);
+    const owner = partner.ownerAdminId ? await AdminUser.findByPk(partner.ownerAdminId, { attributes: ["name"] }) : null;
+    return { ...payment, seller: null, name: owner?.name ?? "DeltaTV", phone: null };
+  }
+  const seller = await Partner.findByPk(partner.parentPartnerId);
+  const payment = await paymentOf(seller.id);
+  const canSell = seller.distributionRole === "master" && seller.status === "active" && canManageNetwork(seller);
+  return { ...payment, ready: payment.ready && canSell, seller, name: seller.name, phone: seller.contactPhone };
+}
+
+/** Recebimento cadastrado. O Access Token e as chaves nunca voltam. */
+export async function paymentSettings(receiverId) {
+  const { row, method, ready } = await paymentOf(receiverId);
+  return {
+    method, ready, contact: row?.contact ?? "", pixKeyType: row?.pix_key_type ?? "cpf_cnpj", pixKey: row?.pix_key ?? "",
+    pixName: row?.pix_name ?? "", pixCity: row?.pix_city ?? "", mercadoPagoConfigured: Boolean(row?.mp_token_enc),
+    infinitePayHandle: row?.ip_handle ?? "", infinitePayKeyConfigured: Boolean(row?.ip_key_enc),
+  };
+}
+
+/** Dados da tela "Convite e recebimento" do admin. */
 export async function networkSettings(networkId) {
-  const [{ row, method, ready }, settings, platformPix] = await Promise.all([paymentOf(networkId), getPanelSettings(), pix.pixEnabled()]);
+  const [row, payment, settings, platformPix] = await Promise.all([rowOf(networkId), paymentSettings(networkId), getPanelSettings(), pix.pixEnabled()]);
   return {
     inviteUrl: linkFor(row?.invite_token), trialDays: settings.trialDays, trialLimit: settings.trialClientLimit, priceCents: settings.priceCents,
-    platformAvailable: networkId === DELTATV_NETWORK && platformPix,
-    payment: {
-      method, ready, contact: row?.contact ?? "", pixKeyType: row?.pix_key_type ?? "cpf_cnpj", pixKey: row?.pix_key ?? "",
-      pixName: row?.pix_name ?? "", pixCity: row?.pix_city ?? "", mercadoPagoConfigured: Boolean(row?.mp_token_enc),
-      infinitePayHandle: row?.ip_handle ?? "", infinitePayKeyConfigured: Boolean(row?.ip_key_enc),
-    },
+    platformAvailable: networkId === DELTATV_NETWORK && platformPix, payment,
   };
 }
 
@@ -129,46 +155,56 @@ export async function savePayment(networkId, input, actor) {
       handle: patch.handle ?? null, ipKey: patch.ipKey ?? null, dropKey: Boolean(patch.dropKey) }, transaction);
     await audit({ actor, action: "revenda.network.payment.save", entityType: "revenda_network", entityId: networkId, metadata: { method: input.method }, transaction });
   });
-  return networkSettings(networkId);
+  return paymentSettings(networkId);
 }
 
 /* ---------- Pedidos de crédito ---------- */
 
+const OPEN = ["pending", "claimed"];
 const view = (o, extra = {}) => ({
-  id: o.id, method: o.method, status: o.status, credits: o.credits, amountCents: o.amount_cents,
-  qrCode: ["pending", "claimed"].includes(o.status) ? o.qr_code : null,
-  qrCodeBase64: ["pending", "claimed"].includes(o.status) ? o.qr_base64 : null,
-  payUrl: ["pending", "claimed"].includes(o.status) ? o.pay_url : null,
+  id: o.id, kind: o.kind, method: o.method, status: o.status, credits: o.credits, amountCents: o.amount_cents,
+  qrCode: OPEN.includes(o.status) ? o.qr_code : null,
+  qrCodeBase64: OPEN.includes(o.status) ? o.qr_base64 : null,
+  payUrl: OPEN.includes(o.status) ? o.pay_url : null,
   expiresAt: o.expires_at, createdAt: o.created_at, paidAt: o.paid_at, note: o.note, ...extra,
 });
 const orderById = async (id) => (await select(`SELECT * FROM revenda_pro_orders WHERE id=:id`, { id }))[0];
+const receiverOfOrder = (order) => order.seller_partner_id ?? order.network_id;
 
-/** O Master pede N créditos; o valor é sempre preço do painel × N, calculado aqui. */
+/**
+ * Master pede N créditos; revenda pede N meses do próprio painel. O valor é sempre preço do painel × N, calculado aqui,
+ * e o dinheiro vai para quem está logo acima.
+ */
 export async function createOrder({ partner, user, actor, credits }) {
-  if (partner.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "Somente Revenda Master compra créditos.");
   if (["cancelled", "blocked"].includes(partner.status)) throw new AppError(409, "INVALID_STATE", "Este cadastro não pode fazer pagamentos.");
-  const networkId = networkIdOf(partner.ownerAdminId);
-  const { row, method, ready } = await paymentOf(networkId);
-  if (!ready) throw new AppError(422, "PAYMENT_NOT_CONFIGURED", "A compra de créditos ainda não foi configurada na sua rede. Fale com o suporte.");
-  if (method === "platform") return { ...pix.chargeView(await pix.createCreditCharge({ partner, user, actor, credits })), method, credits };
+  const kind = partner.distributionRole === "master" ? "credits" : "renewal";
+  if (kind === "renewal" && !partner.parentPartnerId) throw new AppError(403, "MASTER_REQUIRED", "Fale com o suporte para renovar.");
+  if (kind === "renewal" && credits > 36) throw new AppError(422, "VALIDATION_ERROR", "Renove no máximo 36 meses por vez.");
+  const { row, method, ready, seller, name } = await payeeOf(partner);
+  if (!ready) throw new AppError(422, "PAYMENT_NOT_CONFIGURED", `${seller ? name : "Sua rede"} ainda não recebe por aqui. Fale com quem está acima de você.`);
+  if (method === "platform") return { ...pix.chargeView(await pix.createCreditCharge({ partner, user, actor, credits })), method, kind, credits };
+  if (seller && (await creditBalanceOf(seller.id)) < credits)
+    throw new AppError(422, "SELLER_NO_CREDIT", `${name} não tem créditos suficientes agora. Avise para comprar e tente de novo.`);
 
   const amount = (await getPanelSettings()).priceCents * credits;
   const open = await select(`SELECT * FROM revenda_pro_orders WHERE partner_id=:partner AND status IN ('pending','claimed')
     AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC`, { partner: partner.id });
-  const same = open.find((o) => o.method === method && o.amount_cents === amount && o.credits === credits);
-  if (same) return view(same, payee(row, same)); // duplo clique ou tela reaberta: mesmo Pix
+  const receiver = seller?.id ?? networkIdOf(partner.ownerAdminId);
+  const same = open.find((o) => o.method === method && o.kind === kind && o.amount_cents === amount && o.credits === credits && receiverOfOrder(o) === receiver);
+  if (same) return view(same, payee(row, same)); // duplo clique ou tela reaberta: mesmo pedido
   if (open.length >= MAX_OPEN_ORDERS) throw new AppError(429, "TOO_MANY_PENDING", "Você já tem vários pedidos aguardando pagamento.");
 
   const id = crypto.randomUUID();
-  const order = { id, network: networkId, partner: partner.id, credits, amount, method, qr: null, qrImage: null, ref: null, token: null, expires: null,
-    payUrl: null, handle: null, ipKey: null };
+  const label = `${kind === "renewal" ? `${credits} mês(es) de painel` : `${credits} crédito(s)`} Revenda Pro`;
+  const order = { id, network: networkIdOf(partner.ownerAdminId), seller: seller?.id ?? null, kind, partner: partner.id, credits, amount, method,
+    qr: null, qrImage: null, ref: null, token: null, expires: null, payUrl: null, handle: null, ipKey: null };
   if (method === "pix_key") {
     order.qr = buildPixPayload({ key: row.pix_key, name: row.pix_name, city: row.pix_city, amountCents: amount, txid: txidOf(id) });
   } else if (method === "infinitepay") {
     const apiKey = row.ip_key_enc ? decryptSecret(row.ip_key_enc) : null;
     const expiresAt = new Date(Date.now() + 24 * 3_600_000);
     const { url } = await createInfinitePay({ handle: row.ip_handle, apiKey }).createLink({
-      orderNsu: id, amountCents: amount, description: `${credits} crédito(s) Revenda Pro`, validUntil: expiresAt, singlePayment: true,
+      orderNsu: id, amountCents: amount, description: label, validUntil: expiresAt, singlePayment: true,
       redirectUrl: `${env.revendaProUrl}/?pedido=${id}`,
       webhookUrl: `${env.publicBaseUrl}/api/v1/webhooks/revenda-pro/infinitepay/${id}`,
     });
@@ -178,45 +214,87 @@ export async function createOrder({ partner, user, actor, credits }) {
     const expiresAt = new Date(Date.now() + env.pixExpirationMinutes * 60_000);
     const hook = new URL(env.publicBaseUrl);
     const charge = await createMercadoPago({ accessToken: decryptSecret(row.mp_token_enc) }).createCharge({
-      id, amountCents: amount, description: `${credits} crédito(s) Revenda Pro - ${partner.name}`, expiresAt,
+      id, amountCents: amount, description: `${label} - ${partner.name}`, expiresAt,
       payer: { email, name: partner.name },
       notificationUrl: /^(localhost|127\.|0\.0\.0\.0|\[::1\])/.test(hook.hostname) ? undefined : `${env.publicBaseUrl}/api/v1/webhooks/revenda-pro/mercadopago/${id}`,
     });
     Object.assign(order, { qr: charge.qrCode, qrImage: charge.qrCodeBase64, ref: charge.providerRef, token: row.mp_token_enc, expires: charge.expiresAt ?? expiresAt });
   }
-  await execute(`INSERT INTO revenda_pro_orders(id,network_id,partner_id,credits,amount_cents,method,qr_code,qr_base64,provider_ref,mp_token_enc,expires_at,pay_url,ip_handle,ip_key_enc)
-    VALUES(:id,:network,:partner,:credits,:amount,:method,:qr,:qrImage,:ref,:token,:expires,:payUrl,:handle,:ipKey)`, order);
-  await audit({ actor, action: "revenda.order.create", entityType: "revenda_order", entityId: id, metadata: { credits, amountCents: amount, method } });
+  await execute(`INSERT INTO revenda_pro_orders(id,network_id,seller_partner_id,kind,partner_id,credits,amount_cents,method,qr_code,qr_base64,provider_ref,mp_token_enc,expires_at,pay_url,ip_handle,ip_key_enc)
+    VALUES(:id,:network,:seller,:kind,:partner,:credits,:amount,:method,:qr,:qrImage,:ref,:token,:expires,:payUrl,:handle,:ipKey)`, order);
+  await audit({ actor, action: "revenda.order.create", entityType: "revenda_order", entityId: id, metadata: { credits, kind, sellerId: order.seller, amountCents: amount, method } });
   return view(await orderById(id), payee(row, { method }));
 }
 
 const payee = (row, order) => (order.method === "pix_key" ? { payeeName: row?.pix_name ?? null, pixKey: row?.pix_key ?? null } : {});
 
-/** Libera os créditos uma única vez. */
-async function settle(id, { actor, decidedBy = null, from }) {
-  return sequelize.transaction(async (transaction) => {
+const AUTOMATIC = ["pending", "claimed", "waiting", "expired", "cancelled", "rejected"];
+
+/**
+ * Entrega o que foi pago, uma única vez.
+ * Venda do admin/DeltaTV cria os créditos; venda de um Master tira do saldo dele. Se o dinheiro já entrou sozinho
+ * (`automatic`) e o Master está sem saldo, o pedido fica "waiting" e é entregue quando ele tiver créditos.
+ */
+async function settle(id, { actor, decidedBy = null, from, automatic = false }) {
+  const result = await sequelize.transaction(async (transaction) => {
     const [o] = await select(`SELECT * FROM revenda_pro_orders WHERE id=:id FOR UPDATE`, { id }, transaction);
     if (!o) throw notFound("Pedido");
     if (o.status === "paid") return o;
     if (!from.includes(o.status)) throw new AppError(409, "INVALID_STATE", "Este pedido não pode mais ser confirmado.");
-    await creditMove(transaction, { partnerId: o.partner_id, delta: o.credits, kind: "topup", rateCents: Math.round(o.amount_cents / o.credits),
-      note: `Compra de crédito (pedido ${o.id.slice(0, 8)})`, actor: { id: null, name: actor?.name ?? "Admin" } });
-    await execute(`UPDATE revenda_pro_orders SET status='paid', paid_at=now(), decided_by=:by WHERE id=:id`, { id, by: decidedBy }, transaction);
+    const by = { id: null, name: actor?.name ?? "Admin" };
+    const code = o.id.slice(0, 8);
+    if (!o.seller_partner_id) {
+      await creditMove(transaction, { partnerId: o.partner_id, delta: o.credits, kind: "topup", rateCents: Math.round(o.amount_cents / o.credits),
+        note: `Compra de crédito (pedido ${code})`, actor: by });
+    } else {
+      // Trava as duas contas sempre na mesma ordem.
+      const locked = await Partner.findAll({ where: { id: [o.seller_partner_id, o.partner_id].sort() }, order: [["id", "ASC"]], transaction, lock: transaction.LOCK.UPDATE });
+      const seller = locked.find((p) => p.id === o.seller_partner_id), buyer = locked.find((p) => p.id === o.partner_id);
+      const [wallet] = await select(`SELECT balance FROM credit_wallets WHERE partner_id=:seller FOR UPDATE`, { seller: seller.id }, transaction);
+      if (Number(wallet?.balance ?? 0) < o.credits) {
+        if (!automatic) throw new AppError(409, "INSUFFICIENT_CREDIT", "Você não tem créditos suficientes. Compre com quem está acima e confirme de novo.");
+        await execute(`UPDATE revenda_pro_orders SET status='waiting', paid_at=COALESCE(paid_at,now()) WHERE id=:id`, { id }, transaction);
+        return { ...o, status: "waiting" };
+      }
+      if (o.kind === "renewal") {
+        await creditMove(transaction, { partnerId: seller.id, delta: -o.credits, kind: "panel_renewal", months: o.credits, quantity: 1,
+          note: `Renovação paga de ${buyer.name} (pedido ${code})`, actor: by });
+        const settings = await getPanelSettings(transaction);
+        const endsAt = renewalEnd(buyer, o.credits);
+        await buyer.update({ endsAt, panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null }, { transaction });
+        await execute(`INSERT INTO reseller_panel_renewals(parent_partner_id,child_partner_id,months,ends_at,idempotency_key,actor_user_id)
+          VALUES(:parent,:child,:months,:endsAt,:key,NULL)`, { parent: seller.id, child: buyer.id, months: o.credits, endsAt, key: o.id }, transaction);
+      } else {
+        await creditMove(transaction, { partnerId: seller.id, delta: -o.credits, kind: "transfer_out", quantity: o.credits, note: `Venda para ${buyer.name} (pedido ${code})`, actor: by });
+        await creditMove(transaction, { partnerId: buyer.id, delta: o.credits, kind: "transfer_in", quantity: o.credits, note: `Compra de ${seller.name} (pedido ${code})`, actor: by });
+      }
+    }
+    await execute(`UPDATE revenda_pro_orders SET status='paid', paid_at=COALESCE(paid_at,now()), decided_by=:by WHERE id=:id`, { id, by: decidedBy }, transaction);
     await audit({ actor, action: "revenda.order.paid", entityType: "revenda_order", entityId: id,
-      metadata: { partnerId: o.partner_id, credits: o.credits, amountCents: o.amount_cents, method: o.method }, transaction });
+      metadata: { partnerId: o.partner_id, sellerId: o.seller_partner_id, kind: o.kind, credits: o.credits, amountCents: o.amount_cents, method: o.method }, transaction });
     return { ...o, status: "paid" };
   });
+  if (result.status === "paid") { clearMirrorAuth(); clearContractAccessCache(); } // clientes voltam na hora
+  return result;
 }
 
-/** Mercado Pago: a confirmação vem sempre da consulta à API com o token da rede (nunca do que chega no webhook). */
+/** Pedidos já pagos que esperavam o vendedor ter saldo. */
+async function release(order) {
+  if (order.status !== "waiting") return order;
+  await settle(order.id, { actor: { type: "system", id: null, name: "Sistema" }, from: ["waiting"], automatic: true });
+  return orderById(order.id);
+}
+
+/** Mercado Pago: a confirmação vem sempre da consulta à API com o token do recebedor (nunca do que chega no webhook). */
 export async function refreshOrder(order) {
+  if (order.status === "waiting") return release(order);
   if (order.method !== "mercadopago" || order.status === "paid") return order;
   if (order.checked_at && Date.now() - new Date(order.checked_at).getTime() < CHECK_INTERVAL_MS) return order;
   await execute(`UPDATE revenda_pro_orders SET checked_at=now() WHERE id=:id`, { id: order.id });
   try {
     const info = await createMercadoPago({ accessToken: decryptSecret(order.mp_token_enc) }).getPayment(order.provider_ref);
     if (info.status === "paid" && info.externalReference === order.id && info.amountCents === order.amount_cents) {
-      await settle(order.id, { actor: { type: "system", id: null, name: "Pix" }, from: ["pending", "expired", "cancelled"] });
+      await settle(order.id, { actor: { type: "system", id: null, name: "Pix" }, from: AUTOMATIC, automatic: true });
     } else if (info.status === "cancelled") {
       await execute(`UPDATE revenda_pro_orders SET status='expired' WHERE id=:id AND status='pending'`, { id: order.id });
     }
@@ -233,7 +311,7 @@ export async function webhookOrder(id) {
 
 /**
  * InfinitePay: os identificadores chegam no webhook ou no retorno ao painel (não têm assinatura);
- * quem prova o pagamento é a consulta /payment_check com o handle da rede.
+ * quem prova o pagamento é a consulta /payment_check com o handle do recebedor.
  */
 export async function verifyInfinitePay(id, { transactionNsu, slug }) {
   const order = await orderById(id);
@@ -241,26 +319,26 @@ export async function verifyInfinitePay(id, { transactionNsu, slug }) {
   const check = await createInfinitePay({ handle: order.ip_handle, apiKey: order.ip_key_enc ? decryptSecret(order.ip_key_enc) : null })
     .paymentCheck({ orderNsu: order.id, transactionNsu, slug });
   if (check.paid && check.amountCents === order.amount_cents) {
-    await settle(order.id, { actor: { type: "system", id: null, name: "InfinitePay" }, from: ["pending", "claimed", "expired", "cancelled", "rejected"] });
+    await settle(order.id, { actor: { type: "system", id: null, name: "InfinitePay" }, from: AUTOMATIC, automatic: true });
   }
 }
 
-/** Pedido do próprio Master (ou cobrança do Pix da plataforma). */
+/** Pedido da própria conta (ou cobrança do Pix da plataforma). */
 export async function getCharge(partnerId, id) {
   const order = await orderById(id);
   if (!order) return { ...pix.chargeView(await pix.getChargeFor({ partnerId, id })), method: "platform" };
   if (order.partner_id !== partnerId) throw notFound("Pedido");
   const current = await refreshOrder(order);
-  return view(current, payee(await rowOf(current.network_id), current));
+  return view(current, payee(await rowOf(receiverOfOrder(current)), current));
 }
 
 export async function recentOrders(partnerId) {
   const rows = await select(`SELECT * FROM revenda_pro_orders WHERE partner_id=:partner AND status<>'paid'
     AND created_at > now() - interval '7 days' ORDER BY created_at DESC LIMIT 5`, { partner: partnerId });
-  return rows.filter((o) => o.status === "rejected" || (["pending", "claimed"].includes(o.status) && (!o.expires_at || new Date(o.expires_at) > new Date()))).map((o) => view(o));
+  return rows.filter((o) => ["rejected", "waiting"].includes(o.status) || (OPEN.includes(o.status) && (!o.expires_at || new Date(o.expires_at) > new Date()))).map((o) => view(o));
 }
 
-/** Pix na chave: o Master avisa que pagou e o pedido sobe para o admin conferir. */
+/** Pix na chave: quem pagou avisa e o pedido sobe para o recebedor conferir. */
 export async function claimOrder(partnerId, id) {
   const order = await orderById(id);
   if (!order || order.partner_id !== partnerId || order.method !== "pix_key") throw notFound("Pedido");
@@ -268,31 +346,41 @@ export async function claimOrder(partnerId, id) {
   return getCharge(partnerId, id);
 }
 
-export async function listOrders(networkId, { page, pageSize }) {
-  const where = `FROM revenda_pro_orders o JOIN partners p ON p.id=o.partner_id WHERE o.network_id=:network`;
+/* ---------- Lado de quem recebe: `by` = { networkId } (admin/DeltaTV) ou { sellerId } (Master) ---------- */
+
+const receivedBy = (by) => (by.sellerId
+  ? { where: "o.seller_partner_id=:sellerId", replacements: { sellerId: by.sellerId } }
+  : { where: "o.seller_partner_id IS NULL AND o.network_id=:networkId", replacements: { networkId: by.networkId } });
+
+export async function listOrders(by, { page, pageSize }) {
+  const scope = receivedBy(by);
+  const where = `FROM revenda_pro_orders o JOIN partners p ON p.id=o.partner_id WHERE ${scope.where}`;
+  const pending = await select(`SELECT o.* ${where} AND o.status='waiting' ORDER BY o.created_at LIMIT 20`, scope.replacements);
+  for (const order of pending) await release(order); // o vendedor pode ter comprado créditos
   const [rows, [{ total }], [{ waiting }]] = await Promise.all([
     select(`SELECT o.*, p.name AS partner_name, p.contact_email AS partner_email ${where}
-      ORDER BY (o.status='claimed') DESC, o.created_at DESC LIMIT :limit OFFSET :offset`,
-    { network: networkId, limit: pageSize, offset: (page - 1) * pageSize }),
-    select(`SELECT count(*)::int AS total ${where}`, { network: networkId }),
-    select(`SELECT count(*)::int AS waiting ${where} AND o.status='claimed'`, { network: networkId }),
+      ORDER BY (o.status IN ('claimed','waiting')) DESC, o.created_at DESC LIMIT :limit OFFSET :offset`,
+    { ...scope.replacements, limit: pageSize, offset: (page - 1) * pageSize }),
+    select(`SELECT count(*)::int AS total ${where}`, scope.replacements),
+    select(`SELECT count(*)::int AS waiting ${where} AND o.status IN ('claimed','waiting')`, scope.replacements),
   ]);
-  const result = paged(rows.map((o) => view(o, { partnerName: o.partner_name, partnerEmail: o.partner_email, qrCode: null, qrCodeBase64: null })), total, { page, pageSize });
+  const result = paged(rows.map((o) => view(o, { partnerName: o.partner_name, partnerEmail: o.partner_email, qrCode: null, qrCodeBase64: null, payUrl: null })), total, { page, pageSize });
   return { ...result, meta: { ...result.meta, waiting } };
 }
 
-async function ownOrder(networkId, id) {
+async function ownOrder(by, id) {
   const order = await orderById(id);
-  if (!order || order.network_id !== networkId) throw notFound("Pedido");
-  if (order.method === "mercadopago") throw new AppError(409, "AUTOMATIC_ORDER", "Pedidos do Mercado Pago são confirmados sozinhos.");
+  const mine = order && (by.sellerId ? order.seller_partner_id === by.sellerId : !order.seller_partner_id && order.network_id === by.networkId);
+  if (!mine) throw notFound("Pedido");
   return order;
 }
-export async function confirmOrder(networkId, id, actor) {
-  await ownOrder(networkId, id);
-  return view(await settle(id, { actor, decidedBy: actor?.id ?? null, from: ["pending", "claimed", "rejected"] }));
+export async function confirmOrder(by, id, actor) {
+  const order = await ownOrder(by, id);
+  if (order.method === "mercadopago" && order.status !== "waiting") throw new AppError(409, "AUTOMATIC_ORDER", "Pedidos do Mercado Pago são confirmados sozinhos.");
+  return view(await settle(id, { actor, decidedBy: actor?.id ?? null, from: ["pending", "claimed", "rejected", "waiting"] }));
 }
-export async function rejectOrder(networkId, id, reason, actor) {
-  await ownOrder(networkId, id);
+export async function rejectOrder(by, id, reason, actor) {
+  await ownOrder(by, id);
   const [changed] = await select(`UPDATE revenda_pro_orders SET status='rejected', note=:reason, decided_by=:by
     WHERE id=:id AND status IN ('pending','claimed') RETURNING *`, { id, reason, by: actor?.id ?? null });
   const row = Array.isArray(changed) ? changed[0] : changed;

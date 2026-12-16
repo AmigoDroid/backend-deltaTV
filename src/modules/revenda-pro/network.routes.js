@@ -10,7 +10,7 @@ import * as svc from "./network.service.js";
 
 const id = z.object({ id: z.string().uuid() });
 const contact = z.string().trim().max(200).optional();
-const paymentBody = z.discriminatedUnion("method", [
+export const paymentBody = z.discriminatedUnion("method", [
   z.object({ method: z.literal("platform"), contact }).strict(),
   z.object({ method: z.literal("pix_key"), contact, pixKeyType: z.enum(KEY_TYPES), pixKey: z.string().trim().min(5).max(120),
     pixName: z.string().trim().min(2).max(60), pixCity: z.string().trim().min(2).max(40) }).strict(),
@@ -29,13 +29,16 @@ export function networkRouter({ networkOf, allow }) {
   router.post("/network/invite", allow("invite"), async (req, res) => res.status(201).json(await svc.createInvite(networkOf(req), actorOf(req))));
   router.delete("/network/invite", allow("invite"), async (req, res) => res.json(await svc.removeInvite(networkOf(req), actorOf(req))));
   router.put("/network/payment", allow("payment"), profileSensitiveLimiter, validate({ body: paymentBody }),
-    async (req, res) => res.json(await svc.savePayment(networkOf(req), req.valid.body, actorOf(req))));
+    async (req, res) => {
+      await svc.savePayment(networkOf(req), req.valid.body, actorOf(req));
+      res.json(await svc.networkSettings(networkOf(req)));
+    });
   router.get("/orders", allow("orders"), validate({ query: z.object({ ...pageQuery }) }),
-    async (req, res) => res.json(await svc.listOrders(networkOf(req), req.valid.query)));
+    async (req, res) => res.json(await svc.listOrders({ networkId: networkOf(req) }, req.valid.query)));
   router.post("/orders/:id/confirm", allow("decide"), validate({ params: id }),
-    async (req, res) => res.json(await svc.confirmOrder(networkOf(req), req.valid.params.id, actorOf(req))));
+    async (req, res) => res.json(await svc.confirmOrder({ networkId: networkOf(req) }, req.valid.params.id, actorOf(req))));
   router.post("/orders/:id/reject", allow("decide"), validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(300) }).strict() }),
-    async (req, res) => res.json(await svc.rejectOrder(networkOf(req), req.valid.params.id, req.valid.body.reason, actorOf(req))));
+    async (req, res) => res.json(await svc.rejectOrder({ networkId: networkOf(req) }, req.valid.params.id, req.valid.body.reason, actorOf(req))));
   return router;
 }
 

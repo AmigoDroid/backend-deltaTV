@@ -6,7 +6,7 @@ import { AppError } from "../../shared/errors.js";
 import { actorOf } from "../../shared/audit.js";
 import { env } from "../../config/env.js";
 import { authenticate, requirePartnerRole, portalPermissionGate } from "../../middleware/authenticate.js";
-import { codeCheckLimiter, macWriteLimiter, stockWriteLimiter, pixCreateLimiter, pixReadLimiter } from "../../middleware/security.js";
+import { codeCheckLimiter, macWriteLimiter, stockWriteLimiter, pixCreateLimiter, pixReadLimiter, profileSensitiveLimiter } from "../../middleware/security.js";
 import * as partners from "../partners/partner.service.js";
 import { listProviders, createProvider, updateProvider } from "../providers/provider.service.js";
 import { codeDeletionPreview, deleteCodeOperational, providerDeletionPreview, deleteProviderOperational } from "../providers/operational-deletion.service.js";
@@ -20,6 +20,7 @@ import { partnerNotificationRoutes } from "../notifications/notification.routes.
 import { partnerHelpRoutes } from "../help/help.routes.js";
 import { listLedger } from "../credits/credit.service.js";
 import * as network from "./network.service.js";
+import { paymentBody } from "./network.routes.js";
 import { listDownloads } from "../downloads/download.service.js";
 import { panelState } from "./panel.policy.js";
 import * as svc from "./revenda-pro.service.js";
@@ -51,7 +52,7 @@ const noImpersonation = (req, _res, next) => {
 
 router.get("/me", async (req, res) => noStore(res).json(await svc.overview(req.user.partnerId)));
 // Aplicativos DeltaTV publicados no admin (mesmo catálogo dos outros painéis), só leitura.
-router.get("/apps", validate({ query: z.object({ ...pageQuery, q: z.string().trim().max(60).optional() }) }), async (req, res) =>
+router.get("/app-downloads", validate({ query: z.object({ ...pageQuery, q: z.string().trim().max(60).optional() }) }), async (req, res) =>
   noStore(res).json(await listDownloads(req.valid.query)));
 router.get("/dashboard", async (req, res) => noStore(res).json(await panelDashboard(req.user.partnerId)));
 router.use("/notifications", partnerNotificationRoutes);
@@ -90,17 +91,19 @@ router.post("/renew", stockWriteLimiter, noImpersonation,
   async (req, res) => res.json(await svc.renewPanel(req.user.partnerId, { targetId: req.user.partnerId, ...req.valid.body }, actorOf(req))));
 
 router.get("/credits", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) => {
-  const [overview, ledger, ready, orders] = await Promise.all([
+  const [overview, ledger, payTo, orders] = await Promise.all([
     svc.overview(req.user.partnerId), listLedger({ partnerId: req.user.partnerId, ...req.valid.query }),
-    network.paymentReady(req.panel.ownerAdminId), network.recentOrders(req.user.partnerId),
+    network.payeeOf(req.panel), network.recentOrders(req.user.partnerId),
   ]);
-  const canBuy = overview.canBuyCredits && ready;
+  // Sem Master acima, só uma Master compra (do admin ou da DeltaTV).
+  const canBuy = payTo.ready && (overview.canBuyCredits || Boolean(req.panel.parentPartnerId));
   noStore(res).json({ balance: overview.credits, priceCents: overview.priceCents, rateCents: overview.priceCents,
-    maxRecharge: 1000, canBuy, canRecharge: canBuy, orders, ledger });
+    maxRecharge: overview.canBuyCredits ? 1000 : 36, canBuy, canRecharge: canBuy, orders, ledger,
+    payTo: { name: payTo.name, phone: payTo.phone }, kind: overview.canBuyCredits ? "credits" : "renewal" });
 });
 router.get("/credits/ledger", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) =>
   noStore(res).json(await listLedger({ partnerId: req.user.partnerId, ...req.valid.query })));
-// O front só informa QUANTOS créditos quer; o valor é o preço do painel e o destino é o recebimento da rede.
+// O front só informa QUANTOS créditos (ou meses) quer; o valor é o preço do painel e o destino é quem está acima.
 router.post("/credits", pixCreateLimiter, noImpersonation, validate({ body: z.object({ credits: z.number().int().min(1).max(1000) }).strict() }),
   async (req, res) => noStore(res).status(201).json(await network.createOrder({ partner: req.panel, user: req.user, actor: actorOf(req), credits: req.valid.body.credits })));
 router.get("/credits/charges/:id", pixReadLimiter, validate({ params: id }), async (req, res) =>
@@ -114,6 +117,23 @@ router.post("/credits/charges/:id/verify", stockWriteLimiter, validate({ params:
 });
 router.post("/credits/charges/:id/claim", stockWriteLimiter, noImpersonation, validate({ params: id }),
   async (req, res) => noStore(res).json(await network.claimOrder(req.user.partnerId, req.valid.params.id)));
+
+/* ---------- Recebimento da Master: quem está abaixo dela paga para ela ---------- */
+const masterOnly = (req, _res, next) => {
+  if (req.panel.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "Somente Revenda Master recebe pagamentos.");
+  next();
+};
+const seller = (req) => ({ sellerId: req.user.partnerId });
+router.get("/receiving", masterOnly, async (req, res) => noStore(res).json(await network.paymentSettings(req.user.partnerId)));
+router.put("/receiving", masterOnly, noImpersonation, profileSensitiveLimiter, validate({ body: paymentBody }),
+  async (req, res) => noStore(res).json(await network.savePayment(req.user.partnerId, req.valid.body, actorOf(req))));
+router.get("/sales", masterOnly, validate({ query: z.object({ ...pageQuery }) }),
+  async (req, res) => noStore(res).json(await network.listOrders(seller(req), req.valid.query)));
+router.post("/sales/:id/confirm", masterOnly, stockWriteLimiter, noImpersonation, validate({ params: id }),
+  async (req, res) => noStore(res).json(await network.confirmOrder(seller(req), req.valid.params.id, actorOf(req))));
+router.post("/sales/:id/reject", masterOnly, stockWriteLimiter, noImpersonation,
+  validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(300) }).strict() }),
+  async (req, res) => noStore(res).json(await network.rejectOrder(seller(req), req.valid.params.id, req.valid.body.reason, actorOf(req))));
 
 /* ---------- DNS e códigos (1 DNS por código) ---------- */
 const providerParams = z.object({ providerId: z.string().uuid() });
