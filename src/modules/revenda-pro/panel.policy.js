@@ -1,6 +1,7 @@
 /** Regras puras do Painel de Revenda. Sem banco: usadas pelo serviço, pelas rotas e pelos testes. */
 export const PANEL_DEFAULTS = Object.freeze({
   priceCents: 3000, // R$ 30,00 por mês: mesmo valor para Master, revenda e sub-revenda
+  priceTiers: Object.freeze([]), // faixas: a partir de `min` créditos, cada um custa `priceCents`
   masterFeeCents: 3000, // mensalidade do painel do Master principal, paga à parte dos créditos
   trialDays: 3,
   trialClientLimit: 5,
@@ -10,6 +11,21 @@ export const PANEL_DEFAULTS = Object.freeze({
 
 /** Valor do crédito desta conta: o combinado com ela ou, sem combinação, o padrão do painel. */
 export const priceFor = (partner, settings) => partner.panelPriceCents ?? settings.priceCents;
+
+/**
+ * Tabela de crédito da conta: valor para 1 unidade e as faixas por quantidade. Quem tem algo combinado usa só o
+ * combinado (preço e/ou faixas próprias); as faixas do padrão não passam por cima dele.
+ */
+export function priceTableFor(partner, settings) {
+  const custom = partner.panelPriceCents != null || Boolean(partner.panelPriceTiers?.length);
+  return { base: priceFor(partner, settings), tiers: (custom ? partner.panelPriceTiers : settings.priceTiers) ?? [] };
+}
+
+/** Valor de cada crédito numa compra de `quantity`: vale a maior faixa alcançada. */
+export function unitPriceFor(partner, settings, quantity) {
+  const { base, tiers } = priceTableFor(partner, settings);
+  return tiers.reduce((best, t) => (quantity >= t.min && t.min > best.min ? t : best), { min: 0, priceCents: base }).priceCents;
+}
 
 /** Master principal: está direto abaixo do admin/DeltaTV. Paga mensalidade em dinheiro, não com créditos. */
 export const isTopAccount = (partner) => !partner.parentPartnerId;

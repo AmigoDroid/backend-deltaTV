@@ -98,7 +98,7 @@ router.get("/credits", pixReadLimiter, validate({ query: z.object({ ...pageQuery
   // Sem Master acima, só uma Master compra (do admin ou da DeltaTV).
   const canBuy = payTo.ready && (overview.canBuyCredits || Boolean(req.panel.parentPartnerId) || overview.isTop);
   noStore(res).json({ balance: overview.credits, priceCents: overview.priceCents, rateCents: overview.priceCents,
-    maxRecharge: overview.canBuyCredits ? 1000 : 36, monthlyFeeCents: overview.monthlyFeeCents, canBuy, canRecharge: canBuy, orders, ledger,
+    maxRecharge: overview.canBuyCredits ? 1000 : 36, monthlyFeeCents: overview.monthlyFeeCents, priceTiers: overview.priceTiers, canBuy, canRecharge: canBuy, orders, ledger,
     payTo: { name: payTo.name, phone: payTo.phone }, kind: overview.canBuyCredits ? "credits" : "renewal" });
 });
 router.get("/credits/ledger", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) =>

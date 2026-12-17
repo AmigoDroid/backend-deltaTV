@@ -13,7 +13,7 @@ import { createInfinitePay, normalizeHandle, HANDLE_RE } from "../distribution/g
 import * as pix from "../pix/pix.service.js";
 import { adminHasNetworkPermission, normalizeNetworkLimits, normalizeNetworkPermissions } from "../admin-workspaces/permissions.js";
 import { getPanelSettings } from "./settings.service.js";
-import { canManageNetwork, renewalEnd, priceFor, feeFor, isTopAccount } from "./panel.policy.js";
+import { canManageNetwork, renewalEnd, priceFor, feeFor, isTopAccount, unitPriceFor } from "./panel.policy.js";
 import { creditBalanceOf } from "../credits/credit-ledger.js";
 import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { clearContractAccessCache } from "../access/access.service.js";
@@ -195,7 +195,9 @@ export async function createOrder({ partner, user, actor, credits, kind: wanted 
     throw new AppError(422, "SELLER_NO_CREDIT", `${name} não tem créditos suficientes agora. Avise para comprar e tente de novo.`);
 
   const settings = await getPanelSettings();
-  const amount = (kind === "monthly" ? feeFor(partner, settings) : priceFor(partner, settings)) * credits;
+  // Faixas por quantidade valem só na compra de créditos; mensalidade e renovação têm valor fixo por mês.
+  const unit = kind === "monthly" ? feeFor(partner, settings) : kind === "credits" ? unitPriceFor(partner, settings, credits) : priceFor(partner, settings);
+  const amount = unit * credits;
   const open = await select(`SELECT * FROM revenda_pro_orders WHERE partner_id=:partner AND status IN ('pending','claimed')
     AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC`, { partner: partner.id });
   const receiver = seller?.id ?? networkIdOf(partner.ownerAdminId);
