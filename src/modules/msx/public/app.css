@@ -351,3 +351,4 @@ button,input{font:inherit;color:inherit}
 .compact #live-q{left:12px;width:calc(100% - 24px);top:158px}
 .compact #grid-title{top:214px}.compact #grid-count{top:218px}.compact #grid{top:252px}
 .compact #chans{top:212px}
+.chan .cw{display:block;min-width:0;flex:1;overflow:hidden}.chan .cw>span{display:block}.chan .cn{display:block;font-size:12px;color:#9aa0bd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

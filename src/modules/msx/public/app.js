@@ -657,7 +657,9 @@
   }
   function chanRow(it) {
     var b = h("button", "chan f"), lg = h("span", "lg", initials(it.title)); b.type = "button";
-    logo(lg, it.logo, function () {}); b.appendChild(lg); b.appendChild(h("span", "", it.title));
+    logo(lg, it.logo, function () {}); b.appendChild(lg);
+    var cn = S.searching && it.cat ? S.cats.filter(function (c) { return c.id === it.cat; })[0] : null;
+    if (cn) { var w = h("span", "cw"); w.appendChild(h("span", "", it.title)); w.appendChild(h("small", "cn", cn.name)); b.appendChild(w); } else b.appendChild(h("span", "", it.title));
     b.onfocus = function () { preview(it); }; b.onclick = function () { playLive(it); }; favorable(b, it); return b;
   }
   function preview(it) {
