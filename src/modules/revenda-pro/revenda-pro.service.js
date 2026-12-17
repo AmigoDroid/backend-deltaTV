@@ -65,7 +65,7 @@ export async function overview(partnerId) {
     (async () => (p.parentPartnerId && await receiverContact(p.parentPartnerId)) || receiverContact(networkIdOf(p.ownerAdminId)))(),
   ]);
   return {
-    ...view, credits, priceCents: priceFor(p, settings), priceTiers: canBuyCredits(p) ? priceTableFor(p, settings).tiers : [], monthlyFeeCents: isTopAccount(p) ? feeFor(p, settings) : null, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
+    ...view, credits, priceCents: priceFor(p, settings), priceTiers: canBuyCredits(p) ? priceTableFor(p, settings).tiers : [], monthlyFeeCents: isTopAccount(p) ? feeFor(p, settings) : null, minCredits: settings.minCredits, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
     supportContact: contact || settings.supportContact, parent: parent ? { name: parent.name, phone: parent.contactPhone } : null,
     canCreateResellers: canManageNetwork(p), canBuyCredits: canBuyCredits(p), canRenewSelf: true,
   };
@@ -234,6 +234,9 @@ export async function transferCredits(fromId, { toId, quantity, idempotencyKey }
     if (!to?.panelPlan || to.parentPartnerId !== fromId) throw notFound("Revenda da sua rede");
     if (to.distributionRole !== "master" || to.panelPlan === "trial") throw new AppError(409, "TARGET_NOT_MASTER", "Esta revenda ainda não recebe créditos (em teste ou com a criação de revendas bloqueada).");
     assertRenewable(to);
+    // A compra mínima vale para a rede toda: o repasse (venda por fora) não pode entregar menos que ela.
+    const { minCredits } = await getPanelSettings(from.ownerAdminId, transaction);
+    if (quantity < minCredits) throw new AppError(422, "MIN_CREDITS", `O mínimo por repasse é de ${minCredits} créditos.`);
     const credits = await creditMove(transaction, { partnerId: fromId, delta: -quantity, kind: "transfer_out", quantity, note: `Repasse para ${to.name}`, actor });
     await creditMove(transaction, { partnerId: toId, delta: quantity, kind: "transfer_in", quantity, note: `Repasse de ${from.name}`, actor });
     await execute(`INSERT INTO revenda_credit_transfers(from_partner_id,to_partner_id,quantity,idempotency_key,actor_user_id)

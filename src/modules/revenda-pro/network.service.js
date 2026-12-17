@@ -185,6 +185,9 @@ export async function createOrder({ partner, user, actor, credits, kind: wanted 
   const kind = top ? (wanted === "monthly" || !buys ? "monthly" : "credits") : wanted === "renewal" || !buys ? "renewal" : "credits";
   if (kind === "monthly" && credits > 36) throw new AppError(422, "VALIDATION_ERROR", "Pague no máximo 36 meses por vez.");
   if (kind === "renewal" && credits > 36) throw new AppError(422, "VALIDATION_ERROR", "Renove no máximo 36 meses por vez.");
+  const settings = await getPanelSettings(partner.ownerAdminId);
+  if (kind === "credits" && credits < settings.minCredits)
+    throw new AppError(422, "MIN_CREDITS", `A compra mínima é de ${settings.minCredits} créditos.`);
   const { row, method, ready, seller, name } = await payeeOf(partner);
   if (!ready) throw new AppError(422, "PAYMENT_NOT_CONFIGURED", `${seller ? name : "Sua rede"} ainda não recebe por aqui. Fale com quem está acima de você.`);
   if (method === "platform") {
@@ -196,7 +199,6 @@ export async function createOrder({ partner, user, actor, credits, kind: wanted 
   if (seller && (await creditBalanceOf(seller.id)) < credits)
     throw new AppError(422, "SELLER_NO_CREDIT", `${name} não tem créditos suficientes agora. Avise para comprar e tente de novo.`);
 
-  const settings = await getPanelSettings(partner.ownerAdminId);
   // Faixas por quantidade valem só na compra de créditos; mensalidade e renovação têm valor fixo por mês.
   const unit = kind === "monthly" ? feeFor(partner, settings) : kind === "credits" ? unitPriceFor(partner, settings, credits) : priceFor(partner, settings);
   const amount = unit * credits;

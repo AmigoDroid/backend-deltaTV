@@ -26,6 +26,7 @@ const priceTiers = z.array(z.object({ min: z.number().int().min(2).max(1000), pr
 
 const settingsBody = z.object({
   priceCents: price, masterFeeCents: price, priceTiers,
+  minCredits: z.number().int().min(1).max(1000),
   trialDays: z.number().int().min(1).max(30),
   trialClientLimit: z.number().int().min(1).max(1000),
   graceDays: z.number().int().min(0).max(27),

@@ -2,6 +2,7 @@
 export const PANEL_DEFAULTS = Object.freeze({
   priceCents: 3000, // R$ 30,00 por mês: mesmo valor para Master, revenda e sub-revenda
   priceTiers: Object.freeze([]), // faixas: a partir de `min` créditos, cada um custa `priceCents`
+  minCredits: 1, // compra mínima de créditos (quantidade); não vale para mensalidade nem renovação
   masterFeeCents: 3000, // mensalidade do painel do Master principal, paga à parte dos créditos
   trialDays: 3,
   trialClientLimit: 5,
