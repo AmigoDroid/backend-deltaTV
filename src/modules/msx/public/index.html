@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#090b14">
   <title>DeltaTV MSX</title>
   <link rel="icon" href="/img/delta-icon.png">
-  <link rel="stylesheet" href="/app.css?v=1.17.5">
+  <link rel="stylesheet" href="/app.css?v=1.18.0">
 </head>
 <body>
 <div id="stage">
@@ -61,6 +61,7 @@
   <section id="cat" class="screen hidden">
     <div class="side2 w332"><h2 id="cat-title"></h2><small id="cat-count"></small><div id="cats" class="list"></div></div>
     <button id="cat-home" class="btn f" type="button">← Início</button>
+    <input id="cat-q" class="tabq f" type="search" placeholder="Pesquisar nesta aba..." maxlength="60" autocomplete="off" aria-label="Pesquisar">
     <h1 id="grid-title"></h1><span id="grid-count"></span>
     <div id="grid"></div>
     <p id="cat-empty" class="empty"></p>
@@ -71,6 +72,7 @@
   <section id="live" class="screen hidden">
     <div class="side2 w284"><h2>TV ao vivo</h2><small id="live-count"></small><div id="lcats" class="list"></div></div>
     <button id="live-home" class="btn f" type="button">← Início</button>
+    <input id="live-q" class="tabq f" type="search" placeholder="Pesquisar canais..." maxlength="60" autocomplete="off" aria-label="Pesquisar canais">
     <div id="chans" class="list"></div>
     <div id="pv"><div id="pv-art"></div><div id="pv-name"></div><button id="pv-play" class="btn primary f" type="button">▶ Assistir ao vivo</button><button id="pv-fav" class="btn f" type="button">☆ Favoritar</button></div>
     <p id="live-empty" class="empty"></p>
@@ -112,6 +114,6 @@
 </div>
 <script src="/vendor/hls.min.js"></script>
 <script src="/vendor/mpegts.min.js"></script>
-<script src="/app.js?v=1.17.5"></script>
+<script src="/app.js?v=1.18.0"></script>
 </body>
 </html>

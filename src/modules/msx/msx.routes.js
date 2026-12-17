@@ -10,6 +10,7 @@ import { Device } from "../../db/models/index.js";
 import * as activationService from "../activations/activation.service.js";
 import { xtreamCredentialsOf, probeAccount } from "../xtream/xtream.service.js";
 import { relayXtream } from "./msx-relay.js";
+import { searchCatalog } from "./msx-search.js";
 import { tmdbDetails, tmdbSeason, tmdbImage, allow as tmdbAllow } from "./msx-tmdb.js";
 
 const router = Router();
@@ -113,6 +114,22 @@ router.get("/api", async (req, res) => {
   const cred = await xtreamCredentialsOf(req.device.activation);
   const body = await relayXtream(cred, req.query);
   res.type("application/json").send(body);
+});
+
+// Busca por nome no catálogo, feita aqui (a TV não baixa mais a lista inteira): ?kind=live|movie|series&q=texto[&category_id=12][&limit=60]
+const searchQuery = z.object({
+  kind: z.enum(["live", "movie", "series"]),
+  q: z.string().trim().min(2).max(60),
+  category_id: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/).optional(),
+  limit: z.string().regex(/^\d{1,3}$/).optional(),
+});
+router.get("/search", async (req, res) => {
+  const r = searchQuery.safeParse(req.query);
+  if (!r.success) throw new AppError(400, "MSX_PARAM_INVALID", "Digite pelo menos 2 letras.");
+  tmdbAllow(`s:${req.device.activation.id}`, Date.now(), 120);
+  const cred = await xtreamCredentialsOf(req.device.activation);
+  const items = await searchCatalog(cred, r.data.kind, r.data.q, { categoryId: r.data.category_id || "", limit: Math.min(Number(r.data.limit) || 60, 150) });
+  res.json({ items });
 });
 
 // TMDB (capa, banner, sinopse, nota, elenco e fotos dos episódios). Só metadados; o token fica na VPS (msx-tmdb.js).

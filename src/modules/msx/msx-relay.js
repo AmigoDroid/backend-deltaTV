@@ -65,8 +65,20 @@ async function readBody(res) {
 }
 
 /** Consulta o painel e devolve o corpo JSON (Buffer). */
-export async function relayXtream(cred, query, { fetcher = safeGet } = {}) {
+const inflight = new Map();
+export function relayXtream(cred, query, opts = {}) {
   const url = buildRelayUrl(cred, query);
+  // Pedidos idênticos ao mesmo tempo (vários aparelhos / várias abas) viram UM só download do provedor.
+  const key = createHash("sha256").update(`${cred.baseUrl}\0${cred.username}\0${url.search}`).digest("hex");
+  if (opts.fetcher) return relayOnce(cred, url, opts);
+  let p = inflight.get(key);
+  if (!p) { p = relayOnce(cred, url, opts).finally(() => inflight.delete(key)); inflight.set(key, p); }
+  return p;
+}
+
+async function relayOnce(cred, url, { fetcher = safeGet } = {}) {
+  const wholeList = !url.searchParams.get("category_id") && /^get_(live_streams|vod_streams|series)$/.test(url.searchParams.get("action"));
+  const timeoutMs = wholeList ? 60000 : 15000;
   const key = createHash("sha256").update(`${cred.baseUrl}\0${cred.username}\0${cred.password}\0${url.searchParams.get("action")}\0${url.searchParams.get("category_id") ?? ""}\0${url.searchParams.get("series_id") ?? ""}\0${url.searchParams.get("vod_id") ?? ""}\0${url.searchParams.get("stream_id") ?? ""}`).digest("hex");
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.body;
@@ -75,7 +87,7 @@ export async function relayXtream(cred, query, { fetcher = safeGet } = {}) {
   for (let i = 0; i < TRIES; i++) {
     let res;
     try {
-      res = await fetcher(url.href, { headers: { "user-agent": UA, accept: "application/json" }, timeoutMs: 15000 });
+      res = await fetcher(url.href, { headers: { "user-agent": UA, accept: "application/json" }, timeoutMs });
     } catch (err) {
       if (err instanceof AppError && err.status === 400) throw err; // destino bloqueado (SSRF): não adianta repetir
       lastStatus = 0;

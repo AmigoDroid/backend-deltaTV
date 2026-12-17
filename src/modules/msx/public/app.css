@@ -341,3 +341,13 @@ button,input{font:inherit;color:inherit}
 .compact #ov.info .tmdb{position:relative;left:auto;top:auto;z-index:1;padding:4px 20px 24px}
 .compact #ov.info .recs{position:relative;left:auto;top:auto;right:auto;padding:0 20px 24px}
 #ov.info .rc .poster.na{opacity:.4}#ov.info .rc .poster.na:focus{opacity:.85}
+
+/* caixa de pesquisa de cada aba (Ao vivo, Filmes, Séries) */
+.tabq{position:absolute;height:44px;padding:0 16px;font-size:18px;color:#fff;background:#141830;border:2px solid #252c43;border-radius:12px;outline:0;box-sizing:border-box}
+.tabq:focus{border-color:#6b47e6}
+#cat-q{left:520px;top:18px;width:420px}
+#live-q{left:304px;top:40px;width:390px}
+.compact #cat-q{left:16px;right:auto;width:calc(100% - 130px);top:162px}
+.compact #live-q{left:12px;width:calc(100% - 24px);top:158px}
+.compact #grid-title{top:214px}.compact #grid-count{top:218px}.compact #grid{top:252px}
+.compact #chans{top:212px}

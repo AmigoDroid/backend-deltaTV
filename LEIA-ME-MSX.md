@@ -35,3 +35,10 @@ Extraia este ZIP sobre a raiz do `backend-deltaTV` (preserva `src/`, `nginx/`, `
 ## Testes
 
 `tests/unit/msx-relay.test.js` (4 testes). A suíte unitária existente tem 26 falhas **anteriores** a esta correção (idênticas no projeto original); nenhuma nova.
+
+## v1.18.0 — busca e desempenho
+- Nova rota `GET /api/v1/msx/search?kind=live|movie|series&q=...` (busca no servidor, catálogo enxuto em cache por 10 min). A TV não baixa mais a lista inteira do provedor.
+- Caixa de pesquisa em cada aba (Ao vivo, Filmes, Séries) e busca geral (menu "Buscar") usando a nova rota.
+- Início, recomendados e guia (EPG) deixaram de carregar o catálogo completo (era a causa dos travamentos).
+- Relay: pedidos idênticos simultâneos viram um só download do provedor; lista completa com tempo limite de 60 s.
+- Atualizar: `git pull` e `pm2 restart all` (a interface é servida pelo backend, sem build).
