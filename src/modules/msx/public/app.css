@@ -374,3 +374,13 @@ button,input{font:inherit;color:inherit}
 .compact #st-menu{left:12px;right:12px;width:auto;top:70px;bottom:auto;height:58px;display:flex;overflow-x:auto;padding:4px}
 .compact #st-menu .cat{flex:none;width:auto;height:46px;margin:0 8px 0 0;background:#141830}.compact #st-menu .cat.on{background:#3b2f7a}
 .compact #st-panes{left:12px;right:12px;width:auto;top:140px}
+
+/* barras de rolagem finas e visíveis: com cursor não há setas do controle para rolar */
+#grid,.list,#st-panes,#shelves,#ov,#settings{scrollbar-width:thin;scrollbar-color:#6b47e6 transparent}
+.row,#ov.info .rrow{scrollbar-width:thin;scrollbar-color:#6b47e6 transparent}
+#grid::-webkit-scrollbar,.list::-webkit-scrollbar,#st-panes::-webkit-scrollbar,#shelves::-webkit-scrollbar,#ov::-webkit-scrollbar{display:block;width:8px}
+.row::-webkit-scrollbar,#ov.info .rrow::-webkit-scrollbar{display:block;height:8px}
+#grid::-webkit-scrollbar-thumb,.list::-webkit-scrollbar-thumb,#st-panes::-webkit-scrollbar-thumb,#shelves::-webkit-scrollbar-thumb,#ov::-webkit-scrollbar-thumb,.row::-webkit-scrollbar-thumb,#ov.info .rrow::-webkit-scrollbar-thumb{background:#6b47e6;border-radius:4px}
+#grid::-webkit-scrollbar-track,.list::-webkit-scrollbar-track,#st-panes::-webkit-scrollbar-track,#shelves::-webkit-scrollbar-track,#ov::-webkit-scrollbar-track,.row::-webkit-scrollbar-track{background:transparent}
+.f,.btn,.cat,.chan,.mi,.tile,.wide,.card,.poster{cursor:pointer}
+.compact #cats::-webkit-scrollbar,.compact #lcats::-webkit-scrollbar{display:none}

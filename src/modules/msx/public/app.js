@@ -221,7 +221,7 @@
       b.onclick = function () { if (n[0] === "home") focusSoon(homeFirst()); else if (n[0] === "search") openSearch(); else if (n[0] === "fav") openFavs(); else if (n[0] === "gear") setPane("settings"); else openKind(n[0]); };
       box.appendChild(b);
     });
-    $("side-foot").textContent = "Delta TV v1.19.0 • Não vendemos conteúdo";
+    $("side-foot").textContent = "Delta TV v1.20.0 • Não vendemos conteúdo";
   }
   function setPane(p) {
     var wasMain = S.screen === "main", from = S.homeFocus;
@@ -888,8 +888,11 @@
       var c = S.ep; if (c && c.at > 0 && isFinite(v.duration) && c.at < v.duration - 30) { try { v.currentTime = c.at; notice("Continuando de " + mmss(c.at)); } catch (_) {} } if (c) c.at = 0;
     });
     v.addEventListener("ended", function () { var c = S.ep; if (c && v.duration) progPut(c.ep, c.series, v.duration, v.duration); showOsd(); });
-    ["mousemove", "touchstart"].forEach(function (n) { $("player").addEventListener(n, showOsd); });
-    v.addEventListener("click", function () { if (osdOn()) hideOsd(); else showOsd(); });
+    /* cursor/toque só MOSTRAM o painel (nunca escondem no clique: antes o clique logo após o movimento do cursor apagava o painel); some sozinho após 5s parado */
+    var lastMove = 0;
+    ["mousemove", "pointermove", "touchstart", "mousedown", "click", "wheel"].forEach(function (n) {
+      $("player").addEventListener(n, function () { var t = new Date().getTime(); if (n === "mousemove" || n === "pointermove") { if (t - lastMove < 150) return; lastMove = t; } if (S.screen === "player") showOsd(); }, { passive: true });
+    });
     $("p-play").onclick = function () { toggle(); showOsd(); };
     $("p-rew").onclick = function () { seek(-10); }; $("p-fwd").onclick = function () { seek(10); };
     $("p-prev").onclick = function () { zapBy(-1); }; $("p-next").onclick = function () { zapBy(1); };
@@ -993,7 +996,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.19.0";
+  var APPV = "1.20.0";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
@@ -1013,10 +1016,7 @@
       var cr = parseInt(u.created_at, 10); $("acInfo3").textContent = cr ? "Cliente desde: " + new Date(cr * 1000).toLocaleDateString("pt-BR") : "";
     }).catch(function () { if (stAt === 0) { $("acStatus").textContent = "Sem resposta do provedor"; $("acHint").textContent = "Tente de novo em instantes."; } });
   }
-  function stContent() {
-    var c = S.cfg; $("srcSub").textContent = c ? "Servidor: " + (c.originalBaseUrl || c.baseUrl) + "   •   Usuário: " + c.username : "Sem conexão com o provedor";
-    $("srcFavs").textContent = "Favoritos salvos neste aparelho: " + favs().length; $("del-list").classList.toggle("hidden", !c);
-  }
+  function stContent() { $("del-list").classList.toggle("hidden", !S.cfg); $("actStatus").textContent = ""; }
   function stDevice() {
     var id = deviceId(); $("devId").textContent = id.slice(0, 8).toUpperCase();
     $("devScreen").textContent = "Tela: " + window.innerWidth + " x " + window.innerHeight;
@@ -1111,6 +1111,15 @@
   $("pv-fav").onclick = function () { if (S.previewItem) toggleFav(S.previewItem); };
   $("player-fav").onclick = function () { if (S.item) toggleFav(S.item); };
   $("cat-home").onclick = function () { if (S.series) leaveSeries(); else setPane("home"); };
+  /* cursor (controle com ponteiro): passar o cursor sobre um botão dá o mesmo destaque do foco do controle */
+  document.addEventListener("mouseover", function (e) {
+    if (S.screen === "player") return;
+    var el = e.target; while (el && el !== document.body && !(el.classList && el.classList.contains("f"))) el = el.parentElement;
+    if (!el || el === document.body || el === document.activeElement || el.tagName === "INPUT" || (document.activeElement && document.activeElement.tagName === "INPUT")) return;
+    if (!visible(el)) return;
+    if ($("confirm").classList.contains("hidden") ? (!$("ov").classList.contains("hidden") && !$("ov").contains(el)) : !$("confirm").contains(el)) return;
+    try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); }
+  });
   window.addEventListener("resize", fit); fit();
   guard();
   bindPlayer();
