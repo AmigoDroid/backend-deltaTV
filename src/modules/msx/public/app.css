@@ -137,8 +137,8 @@ button,input{font:inherit;color:inherit}
 /* player */
 #player{background:#000}
 #video{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;background:#000}
-#osd{position:absolute;top:0;right:0;bottom:0;left:0;transition:opacity .25s}
-#osd.off{opacity:0;visibility:hidden;transition:opacity .25s,visibility 0s .25s}
+#osd{position:absolute;top:0;right:0;bottom:0;left:0}
+#osd.off{opacity:0;visibility:hidden}
 .osd-top{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;gap:18px;padding:28px 40px 60px;background:linear-gradient(rgba(5,6,14,.92),transparent)}
 .osd-top>div{flex:1;min-width:0}
 .osd-top h2{margin:0;font-size:30px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -384,3 +384,4 @@ button,input{font:inherit;color:inherit}
 #grid::-webkit-scrollbar-track,.list::-webkit-scrollbar-track,#st-panes::-webkit-scrollbar-track,#shelves::-webkit-scrollbar-track,#ov::-webkit-scrollbar-track,.row::-webkit-scrollbar-track{background:transparent}
 .f,.btn,.cat,.chan,.mi,.tile,.wide,.card,.poster{cursor:pointer}
 .compact #cats::-webkit-scrollbar,.compact #lcats::-webkit-scrollbar{display:none}
+#video:focus{outline:none}

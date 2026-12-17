@@ -192,7 +192,7 @@
 
   /* ---------- telas ---------- */
   var SCREENS = ["login", "main", "cat", "live", "player"];
-  function show(id) { if (S.screen === "main" && id !== "main") S.homeFocus = document.activeElement; S.screen = id; $("confirm").classList.add("hidden"); $("ov").classList.add("hidden"); SCREENS.forEach(function (n) { $(n).classList.toggle("hidden", n !== id); }); }
+  function show(id) { if (S.screen === "main" && id !== "main") S.homeFocus = document.activeElement; S.screen = id; $("confirm").classList.add("hidden"); $("ov").classList.add("hidden"); SCREENS.forEach(function (n) { $(n).classList.toggle("hidden", n !== id); }); fit.w = 0; fit(); }
   /* tela deitada: mesmo desenho 1280x720, esticado para a proporção real (sem faixas pretas).
      Tela em pé ou quase quadrada: layout "compact" com 480 de largura. */
   function fit() {
@@ -201,7 +201,13 @@
     if (fit.w === w && document.activeElement && document.activeElement.tagName === "INPUT") return;
     fit.w = w;
     var s = compact ? Math.min(w / 480, 1.6) : Math.min(w / 1280, hh / 720);
-    st.classList.toggle("compact", compact); st.style.width = w / s + "px"; st.style.height = hh / s + "px"; st.style.transform = "scale(" + s + ")";
+    st.classList.toggle("compact", compact);
+    /* No player o palco NÃO é escalado: vídeo dentro de elemento com transform costuma sumir/travar em TVs (o vídeo usa camada própria).
+       O palco fica em tamanho real e só o painel de controles é ampliado com zoom. */
+    var pl = S.screen === "player";
+    if (pl) { st.style.width = w + "px"; st.style.height = hh + "px"; st.style.transform = "none"; }
+    else { st.style.width = w / s + "px"; st.style.height = hh / s + "px"; st.style.transform = "scale(" + s + ")"; }
+    ["osd", "p-retry", "player-status", "player-error"].forEach(function (id) { var e = $(id); if (e) e.style.zoom = pl ? String(s) : ""; });
   }
 
   var ICON = {
@@ -221,7 +227,7 @@
       b.onclick = function () { if (n[0] === "home") focusSoon(homeFirst()); else if (n[0] === "search") openSearch(); else if (n[0] === "fav") openFavs(); else if (n[0] === "gear") setPane("settings"); else openKind(n[0]); };
       box.appendChild(b);
     });
-    $("side-foot").textContent = "Delta TV v1.20.0 • Não vendemos conteúdo";
+    $("side-foot").textContent = "Delta TV v1.20.2 • Não vendemos conteúdo";
   }
   function setPane(p) {
     var wasMain = S.screen === "main", from = S.homeFocus;
@@ -625,7 +631,7 @@
     var o = openOv("search"), input = h("input", "f"), out = h("div", "results"), run; o.style.backgroundImage = "";
     input.placeholder = "Nome do canal, filme ou série"; input.maxLength = 60;
     run = function () {
-      var q = plain(input.value.trim()); if (q.length < 2) { out.textContent = "Digite pelo menos 2 letras."; return; }
+      var q = plain(input.value.trim()); if (q.length < 2) { out.textContent = input.value.trim() ? "Digite pelo menos 2 letras." : ""; return; }
       out.textContent = "Procurando...";
       var mine = ++run.n;
       Promise.all(["live", "movie", "series"].map(function (kind) { return searchApi(kind, q, "", 14).catch(function () { return null; }); })).then(function (r) {
@@ -645,8 +651,11 @@
         if (!out.firstChild) out.textContent = "Nada encontrado.";
       });
     };
-    run.n = 0; input.onkeydown = function (e) { if (e.keyCode === 13) { e.preventDefault(); run(); } };
-    o.appendChild(h("h1", "", "Buscar")); o.appendChild(input); o.appendChild(button("primary", "Buscar", run)); o.appendChild(button("", "← Voltar", closeOv)); o.appendChild(out); focusSoon(input);
+    run.n = 0; var timer = null;
+    /* pesquisa sozinha enquanto digita (sem botão Buscar: com cursor/ponteiro não dava para chegar nele) */
+    input.addEventListener("input", function () { clearTimeout(timer); if (!input.value.trim()) { run.n++; out.textContent = ""; return; } timer = setTimeout(run, 450); });
+    input.onkeydown = function (e) { if (e.keyCode === 13) { e.preventDefault(); clearTimeout(timer); run(); } };
+    o.appendChild(h("h1", "", "Buscar")); o.appendChild(input); o.appendChild(button("", "← Voltar", closeOv)); o.appendChild(out); focusSoon(input);
   }
   function plain(t) { t = String(t).toLowerCase(); return t.normalize ? t.normalize("NFD").replace(/[\u0300-\u036f]/g, "") : t; }
   function poster(it) {
@@ -853,7 +862,7 @@
   }
   /* painel de informações: some após 5s tocando; qualquer tecla, ponteiro ou toque traz de volta */
   function osdOn() { return !$("osd").classList.contains("off"); }
-  function hideOsd() { clearTimeout(PL.idle); $("osd").classList.add("off"); if (document.activeElement && document.activeElement.id !== "p-retry") document.activeElement.blur(); }
+  function hideOsd() { clearTimeout(PL.idle); $("osd").classList.add("off"); var v = $("video"); try { v.focus(); } catch (_) {} /* mantém o foco no vídeo: sem foco algumas TVs deixam de entregar as teclas */ }
   function showOsd() {
     $("osd").classList.remove("off"); clearTimeout(PL.idle); clock();
     PL.idle = setTimeout(function () { var v = $("video"); if (S.screen === "player" && !v.paused && !$("player-error").textContent) hideOsd(); }, 5000);
@@ -996,7 +1005,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.20.0";
+  var APPV = "1.20.2";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
