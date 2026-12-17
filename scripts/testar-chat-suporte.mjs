@@ -3,7 +3,6 @@ import { env } from "../src/config/env.js";
 import { chatProblem } from "../src/modules/revenda-pro/tickets.service.js";
 
 const fail = (message) => { console.error(`FALHOU: ${message}`); process.exit(1); };
-if (!env.deltaChatSecret) fail("falta DELTACHAT_SECRET (32 caracteres ou mais) no .env do backend.");
 console.log(`Testando ${env.deltaChatUrl} ...`);
 let response, data;
 try {

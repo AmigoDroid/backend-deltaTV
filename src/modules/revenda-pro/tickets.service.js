@@ -98,9 +98,9 @@ export async function update(id, { status, resolution }, actor, scope) {
 
 /** O que o atendente precisa consertar, pela resposta do DeltaChat. */
 export function chatProblem(status, error) {
-  if (!status) return "O DeltaChat não respondeu. Confira DELTACHAT_URL e se ele está no ar.";
-  if (status === 401 && error === "Não autorizado") return "Chave diferente: DELTACHAT_SECRET (backend) e SUPPORT_SECRET (DeltaChat) precisam ser iguais.";
-  if (status === 401 || status === 404) return "O DeltaChat não ligou o suporte: instale o pacote deltachat-suporte, preencha SUPPORT_SECRET e reinicie-o.";
+  if (!status) return "O DeltaChat não respondeu. Veja se ele está no ar: pm2 list.";
+  if (status === 401 && error === "Não autorizado") return "Chave diferente: atualize o DeltaChat e o backend com os pacotes mais novos e reinicie os dois.";
+  if (status === 401 || status === 404) return "O DeltaChat não ligou o suporte: instale o pacote deltachat-suporte e reinicie-o.";
   return `O DeltaChat respondeu com erro ${status}. Veja o log: pm2 logs deltachat.`;
 }
 
