@@ -96,9 +96,19 @@ export async function update(id, { status, resolution }, actor, scope) {
   return ticket;
 }
 
+/** O que o atendente precisa consertar, pela resposta do DeltaChat. */
+export function chatProblem(status, error) {
+  if (!status) return "O DeltaChat não respondeu. Confira DELTACHAT_URL e se ele está no ar.";
+  if (status === 401 && error === "Não autorizado") return "Chave diferente: DELTACHAT_SECRET (backend) e SUPPORT_SECRET (DeltaChat) precisam ser iguais.";
+  if (status === 401 || status === 404) return "O DeltaChat não ligou o suporte: instale o pacote deltachat-suporte, preencha SUPPORT_SECRET e reinicie-o.";
+  return `O DeltaChat respondeu com erro ${status}. Veja o log: pm2 logs deltachat.`;
+}
+
 /** Cria (se preciso) a conversa do chamado no DeltaChat e devolve um link de acesso de uso único para `viewer`. */
-async function chatLink(ticket, viewer) {
-  if (!chatAvailable()) throw new AppError(503, "CHAT_DISABLED", "O chat do suporte ainda não foi configurado. A equipe vai entrar em contato.");
+async function chatLink(ticket, viewer, { staff = false } = {}) {
+  if (!chatAvailable()) throw new AppError(503, "CHAT_DISABLED", staff
+    ? "Chat desligado: falta DELTACHAT_SECRET (32 caracteres ou mais) no .env do backend."
+    : "O chat do suporte ainda não foi configurado. A equipe vai entrar em contato.");
   const partner = await Partner.findByPk(ticket.partnerId, { attributes: ["name"] });
   let response, data;
   try {
@@ -115,7 +125,8 @@ async function chatLink(ticket, viewer) {
   } catch { response = null; }
   if (!response?.ok || typeof data?.url !== "string") {
     console.warn("[revenda-pro] DeltaChat indisponível", response?.status ?? "sem resposta");
-    throw new AppError(502, "CHAT_UNAVAILABLE", "O chat está indisponível agora. Tente novamente em instantes.");
+    throw new AppError(502, "CHAT_UNAVAILABLE", staff ? chatProblem(response?.status, data?.error)
+      : "O chat está indisponível agora. Tente novamente em instantes.");
   }
   await execute(`UPDATE revenda_pro_tickets SET chat_started_at=COALESCE(chat_started_at,now()) WHERE id=:id`, { id: ticket.id });
   return { url: data.url };
@@ -131,5 +142,5 @@ export async function ownerChat(partnerId, id) {
 export async function staffChat(id, scope, user) {
   const ticket = await ticketOf(id, scope);
   const admin = await AdminUser.findByPk(user.id, { attributes: ["name"] });
-  return chatLink(ticket, { id: `admin:${user.id}`, name: `Suporte · ${admin?.name ?? "DeltaTV"}` });
+  return chatLink(ticket, { id: `admin:${user.id}`, name: `Suporte · ${admin?.name ?? "DeltaTV"}` }, { staff: true });
 }
