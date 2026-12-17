@@ -35,8 +35,8 @@ export const rotateInviteLink = (partnerId, actor) => ownLink(partnerId, { rotat
 
 /**
  * Dois tipos de link, mesma página de cadastro:
- *  - de uma Master: a conta nasce como revenda na rede dela;
- *  - de uma rede (admin ou DeltaTV): a conta nasce como Master dessa rede.
+ *  - de uma revenda: a conta nasce na rede dela (um nível abaixo);
+ *  - de uma rede (admin ou DeltaTV): a conta nasce como Revenda Master dessa rede.
  */
 async function inviter(token) {
   const partner = await Partner.findOne({ where: { panelInviteToken: token } });
@@ -60,7 +60,7 @@ export async function registerByInvite({ token, contactName, email, phone, passw
   const actor = { type: "public", id: null, name: "Link de convite", ip: meta?.ip };
   const account = { name: contactName, email, password, phone, months: 0 };
   try {
-    if (parent) await svc.createChild(parent.id, { ...account, role: "reseller" }, actor);
+    if (parent) await svc.createChild(parent.id, account, actor);
     else await svc.createMaster(account, actor, { ownerAdminId: owner.ownerAdminId, limits: owner.limits });
   } catch (error) {
     if (error.code === "RESELLER_QUOTA_EXCEEDED") throw invalidInvite(); // não expõe o contrato da rede ao público

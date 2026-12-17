@@ -13,7 +13,7 @@ import { createInfinitePay, normalizeHandle, HANDLE_RE } from "../distribution/g
 import * as pix from "../pix/pix.service.js";
 import { adminHasNetworkPermission, normalizeNetworkLimits, normalizeNetworkPermissions } from "../admin-workspaces/permissions.js";
 import { getPanelSettings } from "./settings.service.js";
-import { canManageNetwork, renewalEnd, priceFor, feeFor, isTopAccount, unitPriceFor } from "./panel.policy.js";
+import { canManageNetwork, renewalEnd, priceFor, feeFor, isTopAccount, unitPriceFor, canBuyCredits } from "./panel.policy.js";
 import { creditBalanceOf } from "../credits/credit-ledger.js";
 import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { clearContractAccessCache } from "../access/access.service.js";
@@ -177,10 +177,12 @@ const receiverOfOrder = (order) => order.seller_partner_id ?? order.network_id;
  */
 export async function createOrder({ partner, user, actor, credits, kind: wanted }) {
   if (["cancelled", "blocked"].includes(partner.status)) throw new AppError(409, "INVALID_STATE", "Este cadastro não pode fazer pagamentos.");
-  const top = isTopAccount(partner), master = partner.distributionRole === "master";
+  const top = isTopAccount(partner), buys = canBuyCredits(partner);
   if (wanted === "monthly" && !top) throw new AppError(422, "MONTHLY_NOT_AVAILABLE", "A mensalidade é cobrada só do Master principal.");
   // Para o Master principal, `credits` é a quantidade de meses quando o pedido é de mensalidade.
-  const kind = top && (wanted === "monthly" || !master) ? "monthly" : master ? "credits" : "renewal";
+  // Quem está abaixo escolhe: comprar créditos (para a própria rede) ou pagar o próprio painel a quem está acima.
+  if (wanted === "credits" && !buys) throw new AppError(403, "MASTER_REQUIRED", "Esta conta ainda não compra créditos. Pague primeiro o seu painel.");
+  const kind = top ? (wanted === "monthly" || !buys ? "monthly" : "credits") : wanted === "renewal" || !buys ? "renewal" : "credits";
   if (kind === "monthly" && credits > 36) throw new AppError(422, "VALIDATION_ERROR", "Pague no máximo 36 meses por vez.");
   if (kind === "renewal" && credits > 36) throw new AppError(422, "VALIDATION_ERROR", "Renove no máximo 36 meses por vez.");
   const { row, method, ready, seller, name } = await payeeOf(partner);

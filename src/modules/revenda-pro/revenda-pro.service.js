@@ -11,7 +11,7 @@ import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { clearContractAccessCache } from "../access/access.service.js";
 import { enforceLimit } from "../admin-workspaces/permissions.js";
 import { lockNetworkOwner } from "../admin-workspaces/account-provisioning.js";
-import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths, priceFor, feeFor, isTopAccount, priceTableFor } from "./panel.policy.js";
+import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths, canBuyCredits, priceFor, feeFor, isTopAccount, priceTableFor } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
 import { receiverContact, networkIdOf } from "./network.service.js";
 
@@ -31,10 +31,17 @@ export async function loadPanelAccount(partnerId, options = {}) {
 }
 
 export const assertManager = (partner) => {
-  if (partner.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "Somente Revenda Master pode criar, renovar ou repassar créditos.");
+  if (partner.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "A criação de revendas está bloqueada nesta conta. Abra um chamado no Suporte.");
   if (partner.panelPlan === "trial") throw new AppError(403, "TRIAL_NOT_ALLOWED", "Revenda em teste não cria outras revendas. Renove o painel para liberar.");
   if (!canManageNetwork(partner)) throw new AppError(403, "PANEL_DISABLED", "Seu painel está desativado. Renove para continuar.");
 };
+
+/** Nome do degrau na escada: Revenda Master (topo) > Revenda > Sub-revenda (e assim por diante). */
+async function levelOf(p) {
+  if (!p.parentPartnerId) return 0;
+  const parent = await Partner.findByPk(p.parentPartnerId, { attributes: ["parentPartnerId"] });
+  return parent?.parentPartnerId ? 2 : 1;
+}
 
 async function accountView(p) {
   const [usage] = await select(`SELECT
@@ -45,7 +52,7 @@ async function accountView(p) {
     id: p.id, name: p.name, email: p.contactEmail, phone: p.contactPhone, role: p.distributionRole, status: p.status,
     plan: p.panelPlan, state, endsAt: p.endsAt, accessEndsAt: accessEndsAt(p),
     daysLeft: Math.max(0, Math.ceil((new Date(p.endsAt) - Date.now()) / 86_400_000)),
-    customPriceCents: p.panelPriceCents ?? null, customFeeCents: p.panelFeeCents ?? null, customPriceTiers: p.panelPriceTiers ?? null, isTop: isTopAccount(p),
+    customPriceCents: p.panelPriceCents ?? null, customFeeCents: p.panelFeeCents ?? null, customPriceTiers: p.panelPriceTiers ?? null, isTop: isTopAccount(p), level: await levelOf(p),
     clientLimit: p.panelPlan === "trial" ? p.deviceLimit : null, clients: usage.clients, devices: usage.devices,
   };
 }
@@ -57,11 +64,10 @@ export async function overview(partnerId) {
     p.parentPartnerId ? Partner.findByPk(p.parentPartnerId, { attributes: ["name", "contactPhone"] }) : null,
     (async () => (p.parentPartnerId && await receiverContact(p.parentPartnerId)) || receiverContact(networkIdOf(p.ownerAdminId)))(),
   ]);
-  const master = p.distributionRole === "master";
   return {
-    ...view, credits, priceCents: priceFor(p, settings), priceTiers: master ? priceTableFor(p, settings).tiers : [], monthlyFeeCents: isTopAccount(p) ? feeFor(p, settings) : null, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
+    ...view, credits, priceCents: priceFor(p, settings), priceTiers: canBuyCredits(p) ? priceTableFor(p, settings).tiers : [], monthlyFeeCents: isTopAccount(p) ? feeFor(p, settings) : null, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
     supportContact: contact || settings.supportContact, parent: parent ? { name: parent.name, phone: parent.contactPhone } : null,
-    canCreateResellers: canManageNetwork(p), canBuyCredits: master, canRenewSelf: true,
+    canCreateResellers: canManageNetwork(p), canBuyCredits: canBuyCredits(p), canRenewSelf: true,
   };
 }
 
@@ -128,14 +134,17 @@ export async function createMaster({ name, email, password, phone, months }, act
   return accountView(partner);
 }
 
-/** Master cria revenda (ou outro Master) na própria rede: teste grátis, ou já paga com 1 crédito por mês. */
-export async function createChild(parentId, { name, email, password, phone, role, months }, actor) {
+/**
+ * Qualquer revenda paga cria a própria rede, sem limite de níveis: a nova conta já nasce podendo criar as dela
+ * (depois de sair do teste). Teste grátis, ou já paga com 1 crédito por mês.
+ */
+export async function createChild(parentId, { name, email, password, phone, months }, actor) {
   const passwordHash = await hashPassword(password);
   const partner = await sequelize.transaction(async (transaction) => {
     const parent = await loadPanelAccount(parentId, { transaction, lock: transaction.LOCK.UPDATE });
     assertManager(parent);
     const settings = await getPanelSettings(transaction);
-    const created = await insertAccount({ name, email: email.toLowerCase(), passwordHash, phone, role, months, parentId, ownerAdminId: parent.ownerAdminId }, settings, transaction);
+    const created = await insertAccount({ name, email: email.toLowerCase(), passwordHash, phone, role: "master", months, parentId, ownerAdminId: parent.ownerAdminId }, settings, transaction);
     if (months > 0) {
       await creditMove(transaction, { partnerId: parentId, delta: -months, kind: "panel_renewal", months, quantity: 1,
         note: `Criação do painel de ${created.name} (${months} ${months === 1 ? "mês" : "meses"})`, actor });
@@ -143,7 +152,7 @@ export async function createChild(parentId, { name, email, password, phone, role
         VALUES(:parent,:child,:months,:endsAt,gen_random_uuid(),:actor)`,
       { parent: parentId, child: created.id, months, endsAt: created.endsAt, actor: actor?.id ?? null }, transaction);
     }
-    await audit({ actor, action: "revenda.child.create", entityType: "partner", entityId: created.id, metadata: { parentId, role, months }, transaction });
+    await audit({ actor, action: "revenda.child.create", entityType: "partner", entityId: created.id, metadata: { parentId, months }, transaction });
     return created;
   }).catch(emailRace);
   return accountView(partner);
@@ -208,23 +217,6 @@ export async function grantMonths(targetId, months, actor) {
   return accountView(partner);
 }
 
-/** A Master promove uma revenda direta a Master (ela passa a comprar créditos, criar revendas e ter link próprio). */
-export async function makeMaster(parentId, targetId, actor) {
-  const partner = await sequelize.transaction(async (transaction) => {
-    const parent = await loadPanelAccount(parentId, { transaction, lock: transaction.LOCK.UPDATE });
-    assertManager(parent);
-    const target = await loadPanelAccount(targetId, { transaction, lock: transaction.LOCK.UPDATE });
-    if (target.parentPartnerId !== parentId) throw notFound("Revenda da sua rede");
-    assertRenewable(target);
-    if (target.distributionRole !== "master") {
-      await target.update({ distributionRole: "master" }, { transaction });
-      await audit({ actor, action: "revenda.child.make_master", entityType: "partner", entityId: targetId, metadata: { parentId }, transaction });
-    }
-    return target;
-  });
-  return accountView(partner);
-}
-
 /** "Repassar créditos": do Master para um Master diretamente abaixo dele (quem tem rede para renovar). */
 export async function transferCredits(fromId, { toId, quantity, idempotencyKey }, actor) {
   return sequelize.transaction(async (transaction) => {
@@ -240,7 +232,7 @@ export async function transferCredits(fromId, { toId, quantity, idempotencyKey }
     if (!from?.panelPlan) throw notFound("Revenda");
     assertManager(from);
     if (!to?.panelPlan || to.parentPartnerId !== fromId) throw notFound("Revenda da sua rede");
-    if (to.distributionRole !== "master") throw new AppError(409, "TARGET_NOT_MASTER", "Créditos só podem ser repassados a uma Revenda Master da sua rede.");
+    if (to.distributionRole !== "master" || to.panelPlan === "trial") throw new AppError(409, "TARGET_NOT_MASTER", "Esta revenda ainda não recebe créditos (em teste ou com a criação de revendas bloqueada).");
     assertRenewable(to);
     const credits = await creditMove(transaction, { partnerId: fromId, delta: -quantity, kind: "transfer_out", quantity, note: `Repasse para ${to.name}`, actor });
     await creditMove(transaction, { partnerId: toId, delta: quantity, kind: "transfer_in", quantity, note: `Repasse de ${from.name}`, actor });

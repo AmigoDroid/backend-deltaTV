@@ -22,8 +22,9 @@ import { listLedger } from "../credits/credit.service.js";
 import * as network from "./network.service.js";
 import { paymentBody } from "./network.routes.js";
 import { listDownloads } from "../downloads/download.service.js";
-import { panelState } from "./panel.policy.js";
+import { panelState, canBuyCredits } from "./panel.policy.js";
 import * as svc from "./revenda-pro.service.js";
+import * as tickets from "./tickets.service.js";
 import * as invites from "./invite.service.js";
 import * as reseller from "../devices/reseller-devices.service.js";
 
@@ -35,8 +36,8 @@ const router = Router();
 router.use(authenticate, requirePartnerRole, portalPermissionGate);
 router.use(async (req, _res, next) => {
   req.panel = await svc.loadPanelAccount(req.user.partnerId);
-  // Painel desativado: só consulta a própria situação, compra créditos e (Master) renova a si mesmo.
-  if (panelState(req.panel) === "disabled" && !/^\/(me|credits|renew|notifications)(\/|$)/.test(req.path))
+  // Painel desativado: só consulta a própria situação, compra créditos, renova a si mesmo e fala com o suporte.
+  if (panelState(req.panel) === "disabled" && !/^\/(me|credits|renew|notifications|tickets)(\/|$)/.test(req.path))
     throw new AppError(403, "PANEL_DISABLED", "Painel desativado por falta de renovação. Renove para todos os clientes voltarem.");
   next();
 });
@@ -57,6 +58,14 @@ router.get("/app-downloads", validate({ query: z.object({ ...pageQuery, q: z.str
 router.get("/dashboard", async (req, res) => noStore(res).json(await panelDashboard(req.user.partnerId)));
 router.use("/notifications", partnerNotificationRoutes);
 router.use("/help", partnerHelpRoutes);
+
+/* ---------- Chamados de suporte (vão para o admin da rede e para a DeltaTV, nunca para quem está acima) ---------- */
+router.get("/tickets", async (req, res) => noStore(res).json(await tickets.listOwn(req.user.partnerId)));
+router.post("/tickets", stockWriteLimiter, noImpersonation, validate({ body: z.object({
+  subject: z.string().trim().min(3).max(120), description: z.string().trim().min(10).max(4000) }).strict() }),
+  async (req, res) => noStore(res).status(201).json(await tickets.open(req.user.partnerId, req.valid.body, actorOf(req))));
+router.post("/tickets/:id/chat", stockWriteLimiter, noImpersonation, validate({ params: z.object({ id: z.string().uuid() }) }),
+  async (req, res) => noStore(res).json(await tickets.ownerChat(req.user.partnerId, req.valid.params.id)));
 router.use("/clients", clientsRoutes);
 
 /* ---------- Rede de revendas e créditos ---------- */
@@ -69,8 +78,7 @@ export const newAccountBody = z.object({
 }).strict();
 router.get("/resellers", validate({ query: z.object({ ...pageQuery }) }), async (req, res) =>
   noStore(res).json(await svc.listChildren(req.user.partnerId, req.valid.query)));
-router.post("/resellers", stockWriteLimiter, noImpersonation,
-  validate({ body: newAccountBody.extend({ role: z.enum(["reseller", "master"]).default("reseller") }) }),
+router.post("/resellers", stockWriteLimiter, noImpersonation, validate({ body: newAccountBody }),
   async (req, res) => noStore(res).status(201).json(await svc.createChild(req.user.partnerId, req.valid.body, actorOf(req))));
 router.post("/resellers/:id/renew", stockWriteLimiter, noImpersonation,
   validate({ params: id, body: z.object({ months, idempotencyKey: z.string().uuid() }).strict() }),
@@ -78,8 +86,6 @@ router.post("/resellers/:id/renew", stockWriteLimiter, noImpersonation,
     if (req.valid.params.id === req.user.partnerId) throw new AppError(422, "USE_SELF_RENEW", "Para renovar o seu painel use a opção de renovação própria.");
     res.json(await svc.renewPanel(req.user.partnerId, { targetId: req.valid.params.id, ...req.valid.body }, actorOf(req)));
   });
-router.post("/resellers/:id/make-master", stockWriteLimiter, noImpersonation, validate({ params: id }),
-  async (req, res) => res.json(await svc.makeMaster(req.user.partnerId, req.valid.params.id, actorOf(req))));
 router.get("/invite", async (req, res) => noStore(res).json(await invites.inviteLink(req.user.partnerId)));
 router.post("/invite/rotate", stockWriteLimiter, noImpersonation,
   async (req, res) => noStore(res).json(await invites.rotateInviteLink(req.user.partnerId, actorOf(req))));
@@ -104,7 +110,7 @@ router.get("/credits", pixReadLimiter, validate({ query: z.object({ ...pageQuery
 router.get("/credits/ledger", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) =>
   noStore(res).json(await listLedger({ partnerId: req.user.partnerId, ...req.valid.query })));
 // O front só informa QUANTOS créditos (ou meses) quer; o valor é o preço do painel e o destino é quem está acima.
-router.post("/credits", pixCreateLimiter, noImpersonation, validate({ body: z.object({ credits: z.number().int().min(1).max(1000), kind: z.enum(["credits", "monthly"]).optional() }).strict() }),
+router.post("/credits", pixCreateLimiter, noImpersonation, validate({ body: z.object({ credits: z.number().int().min(1).max(1000), kind: z.enum(["credits", "monthly", "renewal"]).optional() }).strict() }),
   async (req, res) => noStore(res).status(201).json(await network.createOrder({ partner: req.panel, user: req.user, actor: actorOf(req), ...req.valid.body })));
 router.get("/credits/charges/:id", pixReadLimiter, validate({ params: id }), async (req, res) =>
   noStore(res).json(await network.getCharge(req.user.partnerId, req.valid.params.id)));
@@ -120,7 +126,7 @@ router.post("/credits/charges/:id/claim", stockWriteLimiter, noImpersonation, va
 
 /* ---------- Recebimento da Master: quem está abaixo dela paga para ela ---------- */
 const masterOnly = (req, _res, next) => {
-  if (req.panel.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "Somente Revenda Master recebe pagamentos.");
+  if (!canBuyCredits(req.panel)) throw new AppError(403, "MASTER_REQUIRED", "Somente Revenda Master recebe pagamentos.");
   next();
 };
 const seller = (req) => ({ sellerId: req.user.partnerId });

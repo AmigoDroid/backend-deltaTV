@@ -48,6 +48,9 @@ export function panelState(partner, now = new Date()) {
 }
 
 /** Só Master com painel pago (em dia ou na carência) cria, renova e repassa. */
+/** Comprar créditos: o Master principal sempre; quem está abaixo, depois de sair do teste (e sem bloqueio de criação). */
+export const canBuyCredits = (partner) => partner.distributionRole === "master" && (isTopAccount(partner) || partner.panelPlan === "paid");
+
 export const canManageNetwork = (partner, now = new Date()) =>
   partner.distributionRole === "master" && partner.panelPlan === "paid" &&
   partner.status === "active" && panelState(partner, now) !== "disabled";

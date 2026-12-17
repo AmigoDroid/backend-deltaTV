@@ -174,6 +174,9 @@ export const env = Object.freeze({
   maxSessionsPerActivation: int("MAX_SESSIONS_PER_ACTIVATION", 3),
   deviceScopedSessionMinutes: int("DEVICE_SCOPED_SESSION_MINUTES", 30),
   // Redefinição de contas de revenda enviadas pelo superadmin.
+  // Chat do suporte (DeltaChat). Sem segredo de 32+ caracteres os chamados funcionam, só sem a conversa.
+  deltaChatUrl: (e.DELTACHAT_URL || "https://deltachat.deltatv.com.br").replace(/\/+$/, ""),
+  deltaChatSecret: (e.DELTACHAT_SECRET || "").length >= 32 ? e.DELTACHAT_SECRET : "",
   // Painel Revenda Pro (serviço próprio): usado no link de convite e na redefinição de senha.
   revendaProUrl: (() => {
     const raw = (e.REVENDA_PRO_URL || (isProd ? "https://revenda.deltatv.com.br" : "http://localhost:5177")).replace(/\/+$/, "");

@@ -176,7 +176,7 @@ export async function moveAccount(id, { parentId, networkId }, actor, scope) {
     if (parentId) {
       if (tree.includes(parentId)) throw new AppError(409, "CYCLE", "Não é possível mover a conta para dentro da própria rede.");
       const parent = await accountOf(parentId, scope, { transaction, lock: transaction.LOCK.UPDATE });
-      if (parent.distributionRole !== "master") throw new AppError(409, "TARGET_NOT_MASTER", "Só uma Revenda Master pode receber contas abaixo dela.");
+      if (parent.distributionRole !== "master") throw new AppError(409, "TARGET_NOT_MASTER", "Esta conta está com a criação de revendas bloqueada e não pode receber contas abaixo dela.");
       if (scope !== undefined && parent.ownerAdminId !== p.ownerAdminId) throw notFound("Revenda");
       owner = parent.ownerAdminId;
     } else if (networkId !== undefined) {
@@ -392,13 +392,12 @@ export async function importLegacy({ ids, months }, actor, scope) {
     const now = new Date();
     for (const p of list) {
       const keepParent = p.parentPartnerId && (converting.has(p.parentPartnerId) || panelParents.has(p.parentPartnerId));
-      const hasNetwork = list.some((child) => child.parentPartnerId === p.id);
       const previous = { parentId: p.parentPartnerId, role: p.distributionRole, endsAt: p.endsAt, deviceLimit: p.deviceLimit,
         billingModel: p.billingModel, monthlyFeeCents: p.monthlyFeeCents, suspendPolicy: p.suspendPolicy };
       await p.update({
         panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null, billingModel: "none", suspendPolicy: "manual",
         parentPartnerId: keepParent ? p.parentPartnerId : null,
-        distributionRole: !keepParent || hasNetwork ? "master" : p.distributionRole,
+        distributionRole: "master",
         ...(months > 0 ? { endsAt: addCalendarMonths(now, months) } : {}),
       }, { transaction });
       // Códigos "de venda" consumiriam estoque de licenças, que não existe no Revenda Pro.

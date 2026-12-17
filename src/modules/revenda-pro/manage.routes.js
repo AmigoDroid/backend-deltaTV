@@ -5,6 +5,8 @@ import { pageQuery } from "../../shared/pagination.js";
 import { actorOf } from "../../shared/audit.js";
 import { profileSensitiveLimiter } from "../../middleware/security.js";
 import * as svc from "./manage.service.js";
+import { noImpersonation } from "./network.routes.js";
+import * as tickets from "./tickets.service.js";
 
 const uuid = z.string().uuid();
 const id = z.object({ id: uuid });
@@ -17,6 +19,14 @@ export function manageRouter({ scopeOf, allow, financeNetworkOf }) {
   const router = Router();
   const act = (handler) => async (req, res) => res.set("Cache-Control", "no-store").json(await handler(req, req.valid ?? {}, scopeOf(req), actorOf(req)));
 
+  router.get("/tickets", allow("view"), validate({ query: z.object({ ...pageQuery, status: z.enum(["open", "in_progress", "resolved", "pending"]).optional() }) }),
+    act((_req, { query }, scope) => tickets.listAll(scope, query)));
+  router.get("/tickets/:id", allow("view"), validate({ params: id }), act((_req, { params }, scope) => tickets.detail(params.id, scope)));
+  router.post("/tickets/:id", allow("manage"), validate({ params: id, body: z.object({
+    status: z.enum(["open", "in_progress", "resolved"]), resolution: z.string().trim().max(2000).optional(),
+  }).strict() }), act((_req, { params, body }, scope, actor) => tickets.update(params.id, body, actor, scope)));
+  router.post("/tickets/:id/chat", allow("manage"), validate({ params: id }),
+    act((req, { params }, scope) => { noImpersonation(req); return tickets.staffChat(params.id, scope, req.user); }));
   router.get("/finance", allow("finance"), validate({ query: z.object({ from: day, to: day, network: uuid.optional() }) }),
     act((req, { query }) => svc.finance(financeNetworkOf(req, query.network), query)));
   router.get("/legacy", allow("legacy"), act((_req, _v, scope) => svc.listLegacy(scope)));
