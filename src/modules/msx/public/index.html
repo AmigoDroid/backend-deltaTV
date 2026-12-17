@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#090b14">
   <title>DeltaTV MSX</title>
   <link rel="icon" href="/img/delta-icon.png">
-  <link rel="stylesheet" href="/app.css?v=1.18.0">
+  <link rel="stylesheet" href="/app.css?v=1.19.0">
 </head>
 <body>
 <div id="stage">
@@ -47,13 +47,40 @@
     </div>
     <div id="settings" class="pane hidden">
       <button id="set-home" class="btn f" type="button">← Início</button>
-      <h1>Configurações</h1>
-      <p class="dim">Lista atual</p><p id="acc" class="acc">Conta conectada</p>
-      <dl id="list-info"></dl>
-      <button id="exit-msx" class="btn f" type="button">Voltar ao MSX</button>
-      <button id="del-list" class="btn danger f" type="button">Apagar lista deste aparelho</button>
-      <button id="logout" class="btn f" type="button">Sair da conta</button>
-      <p class="foot">Delta TV v1.10.0 • Não vendemos conteúdo</p>
+      <h1 id="st-head">Configurações</h1>
+      <div id="st-menu" class="list"></div>
+      <div id="st-panes">
+        <div class="stp" id="stp-0"><div class="card">
+          <p class="tag">STATUS DA CONTA</p><p id="acStatus" class="big">Consultando...</p>
+          <p class="tag">VENCIMENTO</p><p id="acExp" class="huge"></p><p id="acDays" class="dim"></p>
+          <p id="acInfo1" class="line"></p><p id="acInfo2" class="line"></p><p id="acInfo3" class="line"></p>
+        </div><button id="ac-refresh" class="btn f" type="button">Atualizar dados da conta</button><p id="acHint" class="hintp"></p></div>
+        <div class="stp" id="stp-1"><div class="card">
+          <p class="tag">LISTA EM USO</p><p id="acc" class="big">Conta conectada</p><p id="srcSub" class="line"></p><p id="srcFavs" class="line"></p>
+        </div>
+          <button id="refresh-list" class="btn f" type="button">Atualizar listas agora</button>
+          <button id="del-list" class="btn danger f" type="button">Apagar lista deste aparelho</button>
+          <button id="logout" class="btn f" type="button">Sair da conta</button>
+          <p id="actStatus" class="hintp"></p></div>
+        <div class="stp" id="stp-2"><div class="card">
+          <p class="tag">ID DO APARELHO</p><p id="devId" class="huge"></p>
+          <p id="devScreen" class="line"></p><p id="devBrowser" class="line"></p><p id="devNet" class="line"></p><p id="devProto" class="line"></p>
+        </div><p class="hintp">Este identificador é gerado neste aparelho e fica salvo nele. Apagar a lista ou limpar os dados do navegador cria um novo.</p></div>
+        <div class="stp" id="stp-3"><div class="card">
+          <p class="tag">THE MOVIE DATABASE (TMDB)</p><p id="tmdbState" class="big"></p>
+        </div><button id="tmdb-toggle" class="btn f" type="button">Alternar</button>
+          <p class="hintp">Ao ativar, o aplicativo consulta imagens, sinopses e detalhes de filmes e séries em português. Não altera a sua lista nem os links de reprodução.</p></div>
+        <div class="stp" id="stp-4"><div class="card">
+          <p class="tag">DIAGNÓSTICO DE REDE</p><p id="netServer" class="line">Servidor DeltaTV: aguardando teste</p><p id="netProv" class="line">Provedor da lista: aguardando teste</p>
+        </div><button id="net-test" class="btn f" type="button">Testar novamente</button>
+          <p class="hintp">O teste mede o tempo de resposta do servidor e do provedor. A reprodução do vídeo é feita direto do provedor.</p></div>
+        <div class="stp" id="stp-5"><div class="card">
+          <p id="abTitle" class="big">Delta TV</p><p id="abVer" class="line"></p>
+          <p class="line">O Delta TV é apenas um reprodutor. Não fornecemos, não hospedamos e não vendemos conteúdo. Use somente listas que você tem direito de acessar.</p>
+        </div>
+          <p class="tag pad">CRÉDITOS DE METADADOS: TMDB</p><p class="hintp">This product uses the TMDB API but is not endorsed or certified by TMDB. https://www.themoviedb.org</p>
+          <button id="exit-msx" class="btn f" type="button">Voltar ao MSX</button></div>
+      </div>
     </div>
   </section>
 
@@ -114,6 +141,6 @@
 </div>
 <script src="/vendor/hls.min.js"></script>
 <script src="/vendor/mpegts.min.js"></script>
-<script src="/app.js?v=1.18.0"></script>
+<script src="/app.js?v=1.19.0"></script>
 </body>
 </html>

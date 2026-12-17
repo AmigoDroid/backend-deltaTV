@@ -352,3 +352,25 @@ button,input{font:inherit;color:inherit}
 .compact #grid-title{top:214px}.compact #grid-count{top:218px}.compact #grid{top:252px}
 .compact #chans{top:212px}
 .chan .cw{display:block;min-width:0;flex:1;overflow:hidden}.chan .cw>span{display:block}.chan .cn{display:block;font-size:12px;color:#9aa0bd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Configurações no estilo do app Roku: menu à esquerda e cartão à direita */
+#settings{padding:0;overflow:hidden}
+#set-home{position:absolute;left:36px;top:84px;height:0;padding:0;border:0;overflow:hidden;opacity:0;pointer-events:none}
+#st-head{position:absolute;left:36px;top:28px;margin:0;font-size:26px}
+#st-menu{position:absolute;left:24px;top:100px;width:230px;bottom:14px}
+#st-menu .cat{height:50px;margin-bottom:6px}
+#st-panes{position:absolute;left:290px;top:100px;width:700px;bottom:14px;overflow-y:auto;scrollbar-width:none}
+#st-panes::-webkit-scrollbar{display:none}
+.stp{display:none}.stp.on{display:block}
+.stp .card{position:relative;margin:0 0 16px;padding:18px 28px 14px;border-radius:14px;background:#141830;box-shadow:inset 4px 0 0 #6b47e6}
+.stp .tag{margin:0 0 4px;font-size:12px;font-weight:800;letter-spacing:.06em;color:#a99cff}.stp .tag.pad{margin-top:20px}
+.stp .big{margin:0 0 14px;font-size:26px;font-weight:700}.stp .huge{margin:0 0 6px;font-size:34px;font-weight:800;word-break:break-all}
+.stp .line{margin:0 0 8px;font-size:16px;color:#c3c7d8;line-height:22px}.stp .dim{margin:0 0 12px;font-size:19px;font-weight:700;color:#c3c7d8}
+.stp .hintp{margin:6px 4px 14px;font-size:14px;line-height:20px;color:#9aa0bd}
+.stp .btn{display:block;width:100%;margin:0 0 10px;text-align:left}
+.compact #settings{overflow-y:auto;padding:0}
+.compact #set-home{left:auto;right:12px;top:12px;width:auto;height:44px;padding:0 18px;border:0;opacity:1;overflow:visible;pointer-events:auto}
+.compact #st-head{left:16px;top:18px}
+.compact #st-menu{left:12px;right:12px;width:auto;top:70px;bottom:auto;height:58px;display:flex;overflow-x:auto;padding:4px}
+.compact #st-menu .cat{flex:none;width:auto;height:46px;margin:0 8px 0 0;background:#141830}.compact #st-menu .cat.on{background:#3b2f7a}
+.compact #st-panes{left:12px;right:12px;width:auto;top:140px}

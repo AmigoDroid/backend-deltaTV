@@ -221,7 +221,7 @@
       b.onclick = function () { if (n[0] === "home") focusSoon(homeFirst()); else if (n[0] === "search") openSearch(); else if (n[0] === "fav") openFavs(); else if (n[0] === "gear") setPane("settings"); else openKind(n[0]); };
       box.appendChild(b);
     });
-    $("side-foot").textContent = "Delta TV v1.7.0 • Não vendemos conteúdo";
+    $("side-foot").textContent = "Delta TV v1.19.0 • Não vendemos conteúdo";
   }
   function setPane(p) {
     var wasMain = S.screen === "main", from = S.homeFocus;
@@ -229,7 +229,7 @@
     S.req++; S.pane = p; if (p === "settings") listInfo(); if (!wasMain) show("main"); $("confirm").classList.add("hidden");
     $("home").classList.toggle("hidden", p !== "home"); $("settings").classList.toggle("hidden", p !== "settings");
     if (p === "home") { paintCont(); paintShelves(); }
-    focusSoon(p === "home" ? (from && $("home").contains(from) ? from : homeFirst()) : $("exit-msx"));
+    focusSoon(p === "home" ? (from && $("home").contains(from) ? from : homeFirst()) : $("st-menu").querySelector(".on") || $("st-menu").firstChild);
   }
 
   /* início: banner rotativo (botão Assistir/Continuar) + prateleiras "Continuar assistindo" e "Explorar" (igual ao Roku) */
@@ -437,7 +437,7 @@
   function button(cls, txt, on) { var b = h("button", "btn f " + cls, txt); b.type = "button"; b.onclick = on; return b; }
 
   /* ---------- TMDB: capa, banner, sinopse, nota, elenco (o servidor faz a busca; o token do TMDB nunca vem para a TV) ---------- */
-  var TM = { off: false, mem: {}, season: {} };
+  var TM = { off: false, mem: {}, season: {} }; try { TM.off = localStorage.getItem("deltatv-msx-tmdb-off") === "1"; } catch (_) {}
   /* imagens do TMDB: http:// no app só-HTTP do MSX (igual ao resto das imagens); https:// se a própria página foi aberta por HTTPS */
   /* imagens do TMDB passam pelo servidor do app (mesmo endereço/protocolo da página): a TV não precisa falar HTTPS com image.tmdb.org */
   function imgSrc(u) {
@@ -976,17 +976,63 @@
     $("confirm").classList.remove("hidden"); focusSoon($("stay"));
   }
   function askExit() { ask("Sair do DeltaTV?", "", "Continuar assistindo", "Sair", exitToMsx); }
-  /* lista atual: mostra os dados (nunca a senha) */
-  function listInfo() {
-    var box = $("list-info"), c = S.cfg; box.innerHTML = ""; $("del-list").classList.toggle("hidden", !c); if (!c) return;
-    var until = c.expiresAt ? new Date(c.expiresAt) : null;
-    [["Servidor", c.originalBaseUrl || c.baseUrl], ["Usuário", c.username], ["Acesso válido até", until && !isNaN(until) ? until.toLocaleDateString("pt-BR") : "Não informado"], ["Favoritos salvos", favs().length]]
-      .forEach(function (r) { box.appendChild(h("dt", "", r[0])); box.appendChild(h("dd", "", String(r[1]))); });
+  /* Configurações (mesmo formato do app Roku): menu à esquerda, cartão à direita. Nunca mostra a senha. */
+  var ST = ["Minha conta", "Conteúdo", "Dispositivo", "TMDB", "Rede", "Sobre"], stAt = 0, stBuilt = false;
+  function stShow(i) {
+    stAt = i; Array.prototype.forEach.call($("st-menu").children, function (b, n) { b.classList.toggle("on", n === i); });
+    ST.forEach(function (_t, n) { $("stp-" + n).classList.toggle("on", n === i); });
+    if (i === 0) stAccount(); if (i === 1) stContent(); if (i === 2) stDevice(); if (i === 3) stTmdb();
+  }
+  function stBuild() {
+    if (stBuilt) return; stBuilt = true; var box = $("st-menu"); box.innerHTML = "";
+    ST.forEach(function (t, i) {
+      var b = h("button", "cat f", t); b.type = "button";
+      b.addEventListener("focus", function () { stShow(i); });
+      b.onclick = function () { stShow(i); if (i === 4) stNet(); var f = $("stp-" + i).querySelector("button"); if (f) f.focus(); };
+      box.appendChild(b);
+    });
+    $("abVer").textContent = "Versão " + APPV;
+  }
+  var APPV = "1.19.0";
+  function listInfo() { stBuild(); stShow(stAt); }
+  function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
+  function stAccount() {
+    var c = S.cfg, until = c && c.expiresAt ? new Date(c.expiresAt) : null;
+    $("acStatus").textContent = "Consultando..."; $("acExp").textContent = ""; $("acDays").textContent = "";
+    ["acInfo1", "acInfo2", "acInfo3"].forEach(function (id) { $(id).textContent = ""; });
+    $("acHint").textContent = until && !isNaN(until) ? "Acesso ao app válido até " + until.toLocaleDateString("pt-BR") + "." : "";
+    if (!c) { $("acStatus").textContent = "Sem conexão com o provedor"; return; }
     px("get_account_info").then(function (d) {
-      var u = d && d.user_info; if (!u || S.pane !== "settings") return; var exp = parseInt(u.exp_date, 10);
-      [["Status da conta", u.status || "Não informado"], ["Vencimento da lista", exp ? new Date(exp * 1000).toLocaleDateString("pt-BR") : "Não informado"], ["Conexões", (u.active_cons || 0) + " de " + (u.max_connections || "?")]]
-        .forEach(function (r) { box.appendChild(h("dt", "", r[0])); box.appendChild(h("dd", "", String(r[1]))); });
-    }).catch(function () {});
+      var u = d && d.user_info; if (!u || S.pane !== "settings" || stAt !== 0) return;
+      var exp = parseInt(u.exp_date, 10), days = exp ? Math.ceil((exp * 1000 - new Date().getTime()) / 86400000) : null, st = String(u.status || "");
+      $("acStatus").textContent = /^active$/i.test(st) ? "Ativa" : dash(st);
+      $("acExp").textContent = exp ? new Date(exp * 1000).toLocaleDateString("pt-BR") : "Sem vencimento";
+      $("acDays").textContent = days == null ? "" : days < 0 ? "Vencida há " + (-days) + (days === -1 ? " dia" : " dias") : days === 0 ? "Vence hoje" : "Faltam " + days + (days === 1 ? " dia" : " dias");
+      $("acInfo1").textContent = String(u.is_trial) === "1" ? "Tipo: período de teste" : "";
+      $("acInfo2").textContent = "Telas ao mesmo tempo: " + dash(u.max_connections) + "  (em uso agora: " + (u.active_cons || 0) + ")";
+      var cr = parseInt(u.created_at, 10); $("acInfo3").textContent = cr ? "Cliente desde: " + new Date(cr * 1000).toLocaleDateString("pt-BR") : "";
+    }).catch(function () { if (stAt === 0) { $("acStatus").textContent = "Sem resposta do provedor"; $("acHint").textContent = "Tente de novo em instantes."; } });
+  }
+  function stContent() {
+    var c = S.cfg; $("srcSub").textContent = c ? "Servidor: " + (c.originalBaseUrl || c.baseUrl) + "   •   Usuário: " + c.username : "Sem conexão com o provedor";
+    $("srcFavs").textContent = "Favoritos salvos neste aparelho: " + favs().length; $("del-list").classList.toggle("hidden", !c);
+  }
+  function stDevice() {
+    var id = deviceId(); $("devId").textContent = id.slice(0, 8).toUpperCase();
+    $("devScreen").textContent = "Tela: " + window.innerWidth + " x " + window.innerHeight;
+    $("devBrowser").textContent = "Navegador: " + String(navigator.userAgent || "").slice(0, 90);
+    var cn = navigator.connection; $("devNet").textContent = "Rede: " + (cn && cn.effectiveType ? cn.effectiveType + (cn.downlink ? " • ~" + cn.downlink + " Mbps" : "") : (navigator.onLine === false ? "Desconectado" : "Conectado"));
+    $("devProto").textContent = "Endereço do app: " + location.protocol + "//" + location.host;
+  }
+  function stTmdb() { $("tmdbState").textContent = TM.off ? "Desativado" : "Ativado"; $("tmdb-toggle").textContent = TM.off ? "Ativar TMDB" : "Desativar TMDB"; }
+  function stNet() {
+    var t0 = new Date().getTime(); $("netServer").textContent = "Servidor DeltaTV: testando..."; $("netProv").textContent = "Provedor da lista: testando...";
+    authed("/me").then(function () { $("netServer").textContent = "Servidor DeltaTV: OK (" + (new Date().getTime() - t0) + " ms)"; }, function (e) { $("netServer").textContent = "Servidor DeltaTV: falhou (" + e.message + ")"; });
+    var t1 = new Date().getTime();
+    px("get_account_info", "", 1).then(function () { $("netProv").textContent = "Provedor da lista: OK (" + (new Date().getTime() - t1) + " ms)"; }, function (e) { $("netProv").textContent = "Provedor da lista: sem resposta (" + e.message + ")"; });
+  }
+  function refreshLists() {
+    S.mem = {}; paintShelves.key = null; $("actStatus").textContent = "Listas atualizadas. O catálogo será recarregado ao abrir cada aba."; notice("Listas atualizadas");
   }
   /* remove deste aparelho: favoritos, cache do catálogo e sessão. A conta no provedor não é alterada. */
   function deleteList() {
@@ -1055,6 +1101,8 @@
   });
 
   $("login-form").addEventListener("submit", function (e) { e.preventDefault(); doLogin(); });
+  $("ac-refresh").onclick = stAccount; $("refresh-list").onclick = refreshLists; $("net-test").onclick = stNet;
+  $("tmdb-toggle").onclick = function () { TM.off = !TM.off; try { localStorage.setItem("deltatv-msx-tmdb-off", TM.off ? "1" : "0"); } catch (_) {} stTmdb(); };
   $("logout").onclick = logout; $("back-player").onclick = backPlayer; $("exit-msx").onclick = exitToMsx; $("exit-login").onclick = exitToMsx;
   $("live-home").onclick = function () { setPane("home"); };
   $("set-home").onclick = function () { setPane("home"); };
