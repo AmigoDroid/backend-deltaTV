@@ -73,8 +73,10 @@ export async function accountDetail(id, scope) {
       FROM credit_ledger WHERE partner_id=:id ORDER BY created_at DESC, id DESC LIMIT 50`, { id }),
     select(`SELECT
         (SELECT COALESCE(sum(price_cents),0)::bigint FROM reseller_clients WHERE partner_id=:id) AS monthly,
-        (SELECT COALESCE(sum(amount_cents),0)::bigint FROM revenda_pro_orders WHERE partner_id=:id AND status='paid') AS orders,
-        (SELECT COALESCE(sum(amount_cents),0)::bigint FROM pix_charges WHERE partner_id=:id AND status='paid' AND purpose='credits') AS pix`, { id }),
+        (SELECT COALESCE(sum(amount_cents),0)::bigint FROM revenda_pro_orders WHERE partner_id=:id AND status='paid' AND kind<>'monthly') AS orders,
+        (SELECT COALESCE(sum(amount_cents),0)::bigint FROM revenda_pro_orders WHERE partner_id=:id AND status='paid' AND kind='monthly')
+          + (SELECT COALESCE(sum(amount_cents),0)::bigint FROM pix_charges WHERE partner_id=:id AND status='paid' AND purpose='panel') AS fees,
+        (SELECT COALESCE(sum(amount_cents),0)::bigint FROM pix_charges WHERE partner_id=:id AND status='paid' AND purpose='credit') AS pix`, { id }),
     p.parentPartnerId ? Partner.findByPk(p.parentPartnerId, { attributes: ["id", "name"] }) : null,
     select(`SELECT o.id, o.created_at AS at, o.kind, o.method, o.status, o.credits, o.amount_cents AS "amountCents",
         buyer.name AS buyer, seller.name AS seller, (o.seller_partner_id=:id) AS sale
@@ -83,7 +85,7 @@ export async function accountDetail(id, scope) {
   ]);
   return {
     account: { ...overview, credits, parent: parent ? { id: parent.id, name: parent.name } : null, networkId: p.ownerAdminId },
-    finance: { clientsMonthlyCents: Number(money.monthly), creditsBoughtCents: Number(money.orders) + Number(money.pix) },
+    finance: { clientsMonthlyCents: Number(money.monthly), creditsBoughtCents: Number(money.orders) + Number(money.pix), feesPaidCents: Number(money.fees) },
     children, providers, codes, devices, ledger, payments,
   };
 }
@@ -421,14 +423,15 @@ export async function finance(networkId, { from, to }) {
   const period = (column) => `(${column} AT TIME ZONE 'America/Sao_Paulo')::date BETWEEN :from AND :to`;
   // Vendas = pedidos da rede + (na rede DeltaTV) o Pix da plataforma das contas do Revenda Pro.
   const sales = `
-    SELECT o.paid_at AS at, o.partner_id, o.credits, o.amount_cents, o.method FROM revenda_pro_orders o
+    SELECT o.paid_at AS at, o.partner_id, CASE WHEN o.kind='monthly' THEN 0 ELSE o.credits END AS credits, o.amount_cents, o.method, o.kind FROM revenda_pro_orders o
       WHERE o.status='paid' AND o.network_id=:networkId AND o.seller_partner_id IS NULL
-    ${owner ? "" : `UNION ALL SELECT c.paid_at, c.partner_id, c.quantity, c.amount_cents, 'platform' FROM pix_charges c
+    ${owner ? "" : `UNION ALL SELECT c.paid_at, c.partner_id, CASE WHEN c.purpose='panel' THEN 0 ELSE c.quantity END, c.amount_cents, 'platform',
+        CASE WHEN c.purpose='panel' THEN 'monthly' ELSE 'credits' END FROM pix_charges c
       JOIN partners p ON p.id=c.partner_id AND p.panel_plan IS NOT NULL AND p.owner_admin_id IS NULL
-      WHERE c.status='paid' AND c.purpose='credits'`}`;
+      WHERE c.status='paid' AND c.purpose IN ('credit','panel')`}`;
   const mine = `p.panel_plan IS NOT NULL AND p.status<>'deleted' AND p.owner_admin_id IS NOT DISTINCT FROM :owner`;
   const [statement, months, [open], [ledger], [now]] = await Promise.all([
-    select(`SELECT s.at, p.name AS account, s.credits, s.amount_cents::bigint AS "amountCents", s.method FROM (${sales}) s
+    select(`SELECT s.at, p.name AS account, s.credits, s.amount_cents::bigint AS "amountCents", s.method, s.kind FROM (${sales}) s
       JOIN partners p ON p.id=s.partner_id WHERE ${period("s.at")} ORDER BY s.at DESC LIMIT 2000`, params),
     select(`SELECT to_char(date_trunc('month', s.at AT TIME ZONE 'America/Sao_Paulo'),'YYYY-MM') AS month,
         sum(s.amount_cents)::bigint AS "amountCents", sum(s.credits)::int AS credits FROM (${sales}) s

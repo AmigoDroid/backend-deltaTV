@@ -1,6 +1,7 @@
 /** Regras puras do Painel de Revenda. Sem banco: usadas pelo serviço, pelas rotas e pelos testes. */
 export const PANEL_DEFAULTS = Object.freeze({
   priceCents: 3000, // R$ 30,00 por mês: mesmo valor para Master, revenda e sub-revenda
+  masterFeeCents: 3000, // mensalidade do painel do Master principal, paga à parte dos créditos
   trialDays: 3,
   trialClientLimit: 5,
   graceDays: 3,
@@ -9,6 +10,10 @@ export const PANEL_DEFAULTS = Object.freeze({
 
 /** Valor do crédito desta conta: o combinado com ela ou, sem combinação, o padrão do painel. */
 export const priceFor = (partner, settings) => partner.panelPriceCents ?? settings.priceCents;
+
+/** Master principal: está direto abaixo do admin/DeltaTV. Paga mensalidade em dinheiro, não com créditos. */
+export const isTopAccount = (partner) => !partner.parentPartnerId;
+export const feeFor = (partner, settings) => partner.panelFeeCents ?? settings.masterFeeCents;
 
 const DAY = 86_400_000;
 

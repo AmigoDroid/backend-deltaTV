@@ -26,6 +26,7 @@ superadminRevenda.use(requirePermission("override"), (_req, res, next) => { res.
 superadminRevenda.get("/settings", async (_req, res) => res.json(await getPanelSettings()));
 superadminRevenda.put("/settings", validate({ body: z.object({
   priceCents: z.number().int().min(100).max(1_000_000),
+  masterFeeCents: z.number().int().min(100).max(1_000_000),
   trialDays: z.number().int().min(1).max(30),
   trialClientLimit: z.number().int().min(1).max(1000),
   graceDays: z.number().int().min(0).max(27),
@@ -39,8 +40,9 @@ superadminRevenda.post("/accounts/:id/grant-months", validate({ params: id, body
 
 // Preço combinado é decisão só da DeltaTV; null volta ao valor padrão do painel.
 superadminRevenda.put("/accounts/:id/price", noImpersonationRoute, validate({ params: id,
-  body: z.object({ priceCents: z.number().int().min(100).max(1_000_000).nullable() }).strict() }),
-async (req, res) => res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body.priceCents, actorOf(req))));
+  body: z.object({ priceCents: z.number().int().min(100).max(1_000_000).nullable(), feeCents: z.number().int().min(100).max(1_000_000).nullable() })
+    .partial().strict().refine((b) => Object.keys(b).length > 0, "Informe o valor.") }),
+async (req, res) => res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body, actorOf(req))));
 
 superadminRevenda.use(networkRouter({
   networkOf: () => DELTATV_NETWORK,

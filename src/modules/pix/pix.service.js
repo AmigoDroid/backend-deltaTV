@@ -17,7 +17,7 @@ import { activateLicenseById } from "../activations/activation.service.js";
 import { isLiveLicense } from "../stock/stock-license.js";
 import { creditMove } from "../credits/credit-ledger.js";
 import { getPanelSettings } from "../revenda-pro/settings.service.js";
-import { priceFor } from "../revenda-pro/panel.policy.js";
+import { priceFor, feeFor, isTopAccount, renewalEnd } from "../revenda-pro/panel.policy.js";
 import { rateFor, MAX_CREDIT_RECHARGE } from "../credits/credit.service.js";
 
 /**
@@ -184,6 +184,22 @@ export async function createCreditCharge({ partner, user, actor, credits }) {
   });
 }
 
+/** Mensalidade do painel Revenda Pro do Master principal, paga no Pix da plataforma. `quantity` = meses. */
+export async function createPanelCharge({ partner, user, actor, months }) {
+  const provider = await getProvider();
+  assertCanPay(partner);
+  if (!partner.panelPlan || !isTopAccount(partner)) throw new AppError(422, "MONTHLY_NOT_AVAILABLE", "A mensalidade é cobrada só do Master principal.");
+  if (!Number.isInteger(months) || months < 1 || months > 36) throw new AppError(422, "INVALID_QUANTITY", "Informe de 1 a 36 meses.");
+  const rateCents = feeFor(partner, await getPanelSettings());
+  const amountCents = rateCents * months;
+  if (amountCents > MAX_CHARGE_CENTS) throw new AppError(422, "AMOUNT_TOO_HIGH", "Valor acima do limite por Pix. Pague menos meses por vez.");
+  const fields = { purpose: "panel", quantity: months, unitPriceCents: rateCents };
+  return openCharge({
+    provider, partner, user, actor, description: `Mensalidade Revenda Pro (${months} mês(es)) - ${partner.name}`,
+    fields: { ...fields, amountCents }, reuseWhere: fields,
+  });
+}
+
 /* ---------- Estado e entrega ---------- */
 
 // O provedor da cobrança precisa ser o que está configurado agora (trocar PIX_PROVIDER não pode confundir cobranças antigas).
@@ -242,6 +258,14 @@ async function fulfil(chargeId, info, actor) {
           actor, action: "credit.topup", entityType: "partner", entityId: c.partnerId,
           metadata: { source: "pix", chargeId: c.id, credits: c.quantity, rateCents: c.unitPriceCents, balance }, transaction: t,
         });
+      } else if (c.purpose === "panel") {
+        const partner = await Partner.findByPk(c.partnerId, { transaction: t, lock: t.LOCK.UPDATE });
+        if (!partner?.panelPlan || ["cancelled", "blocked", "deleted"].includes(partner.status)) {
+          throw new AppError(409, "INVALID_STATE", "O cadastro não pode renovar o painel no estado atual.");
+        }
+        const settings = await getPanelSettings(t);
+        await partner.update({ endsAt: renewalEnd(partner, c.quantity), panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null }, { transaction: t });
+        reactivated = true; // os clientes voltam na hora
       } else {
         const partner = await Partner.findByPk(c.partnerId, { transaction: t, lock: t.LOCK.UPDATE });
         // A provider may confirm a formerly expired/cancelled Pix after this account joined a Master.
@@ -320,6 +344,8 @@ async function applyRefund(chargeId, actor) {
         await move(t, { partnerId: c.partnerId, months: c.months, delta: -c.quantity, kind: "adjust", actor, note: `Estorno Pix ${c.id}` });
         compensated = true;
       } else unresolved = "Estoque já utilizado: cobrança devolvida; ajuste financeiro/recuperação de dívida obrigatório.";
+    } else if (c.purpose === "panel") {
+      unresolved = "Mensalidade já aplicada ao painel: ajuste o vencimento da conta manualmente.";
     } else if (c.purpose === "license") {
       unresolved = "Licença já entregue: decisão administrativa necessária sobre manutenção, bloqueio ou cobrança do benefício.";
     } else {

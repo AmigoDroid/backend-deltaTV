@@ -13,7 +13,7 @@ import { createInfinitePay, normalizeHandle, HANDLE_RE } from "../distribution/g
 import * as pix from "../pix/pix.service.js";
 import { adminHasNetworkPermission, normalizeNetworkLimits, normalizeNetworkPermissions } from "../admin-workspaces/permissions.js";
 import { getPanelSettings } from "./settings.service.js";
-import { canManageNetwork, renewalEnd, priceFor } from "./panel.policy.js";
+import { canManageNetwork, renewalEnd, priceFor, feeFor, isTopAccount } from "./panel.policy.js";
 import { creditBalanceOf } from "../credits/credit-ledger.js";
 import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { clearContractAccessCache } from "../access/access.service.js";
@@ -110,7 +110,7 @@ export async function paymentSettings(receiverId) {
 export async function networkSettings(networkId) {
   const [row, payment, settings, platformPix] = await Promise.all([rowOf(networkId), paymentSettings(networkId), getPanelSettings(), pix.pixEnabled()]);
   return {
-    inviteUrl: linkFor(row?.invite_token), trialDays: settings.trialDays, trialLimit: settings.trialClientLimit, priceCents: settings.priceCents,
+    inviteUrl: linkFor(row?.invite_token), trialDays: settings.trialDays, trialLimit: settings.trialClientLimit, priceCents: settings.priceCents, masterFeeCents: settings.masterFeeCents,
     platformAvailable: networkId === DELTATV_NETWORK && platformPix, payment,
   };
 }
@@ -175,18 +175,27 @@ const receiverOfOrder = (order) => order.seller_partner_id ?? order.network_id;
  * Master pede N créditos; revenda pede N meses do próprio painel. O valor é sempre preço do painel × N, calculado aqui,
  * e o dinheiro vai para quem está logo acima.
  */
-export async function createOrder({ partner, user, actor, credits }) {
+export async function createOrder({ partner, user, actor, credits, kind: wanted }) {
   if (["cancelled", "blocked"].includes(partner.status)) throw new AppError(409, "INVALID_STATE", "Este cadastro não pode fazer pagamentos.");
-  const kind = partner.distributionRole === "master" ? "credits" : "renewal";
-  if (kind === "renewal" && !partner.parentPartnerId) throw new AppError(403, "MASTER_REQUIRED", "Fale com o suporte para renovar.");
+  const top = isTopAccount(partner), master = partner.distributionRole === "master";
+  if (wanted === "monthly" && !top) throw new AppError(422, "MONTHLY_NOT_AVAILABLE", "A mensalidade é cobrada só do Master principal.");
+  // Para o Master principal, `credits` é a quantidade de meses quando o pedido é de mensalidade.
+  const kind = top && (wanted === "monthly" || !master) ? "monthly" : master ? "credits" : "renewal";
+  if (kind === "monthly" && credits > 36) throw new AppError(422, "VALIDATION_ERROR", "Pague no máximo 36 meses por vez.");
   if (kind === "renewal" && credits > 36) throw new AppError(422, "VALIDATION_ERROR", "Renove no máximo 36 meses por vez.");
   const { row, method, ready, seller, name } = await payeeOf(partner);
   if (!ready) throw new AppError(422, "PAYMENT_NOT_CONFIGURED", `${seller ? name : "Sua rede"} ainda não recebe por aqui. Fale com quem está acima de você.`);
-  if (method === "platform") return { ...pix.chargeView(await pix.createCreditCharge({ partner, user, actor, credits })), method, kind, credits };
+  if (method === "platform") {
+    const charge = kind === "monthly"
+      ? await pix.createPanelCharge({ partner, user, actor, months: credits })
+      : await pix.createCreditCharge({ partner, user, actor, credits });
+    return { ...pix.chargeView(charge), method, kind, credits };
+  }
   if (seller && (await creditBalanceOf(seller.id)) < credits)
     throw new AppError(422, "SELLER_NO_CREDIT", `${name} não tem créditos suficientes agora. Avise para comprar e tente de novo.`);
 
-  const amount = priceFor(partner, await getPanelSettings()) * credits;
+  const settings = await getPanelSettings();
+  const amount = (kind === "monthly" ? feeFor(partner, settings) : priceFor(partner, settings)) * credits;
   const open = await select(`SELECT * FROM revenda_pro_orders WHERE partner_id=:partner AND status IN ('pending','claimed')
     AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC`, { partner: partner.id });
   const receiver = seller?.id ?? networkIdOf(partner.ownerAdminId);
@@ -195,7 +204,7 @@ export async function createOrder({ partner, user, actor, credits }) {
   if (open.length >= MAX_OPEN_ORDERS) throw new AppError(429, "TOO_MANY_PENDING", "Você já tem vários pedidos aguardando pagamento.");
 
   const id = crypto.randomUUID();
-  const label = `${kind === "renewal" ? `${credits} mês(es) de painel` : `${credits} crédito(s)`} Revenda Pro`;
+  const label = `${kind === "credits" ? `${credits} crédito(s)` : kind === "monthly" ? `Mensalidade (${credits} mês(es))` : `${credits} mês(es) de painel`} Revenda Pro`;
   const order = { id, network: networkIdOf(partner.ownerAdminId), seller: seller?.id ?? null, kind, partner: partner.id, credits, amount, method,
     qr: null, qrImage: null, ref: null, token: null, expires: null, payUrl: null, handle: null, ipKey: null };
   if (method === "pix_key") {
@@ -243,7 +252,11 @@ async function settle(id, { actor, decidedBy = null, from, automatic = false }) 
     if (!from.includes(o.status)) throw new AppError(409, "INVALID_STATE", "Este pedido não pode mais ser confirmado.");
     const by = { id: null, name: actor?.name ?? "Admin" };
     const code = o.id.slice(0, 8);
-    if (!o.seller_partner_id) {
+    if (o.kind === "monthly") {
+      const buyer = await Partner.findByPk(o.partner_id, { transaction, lock: transaction.LOCK.UPDATE });
+      const settings = await getPanelSettings(transaction);
+      await buyer.update({ endsAt: renewalEnd(buyer, o.credits), panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null }, { transaction });
+    } else if (!o.seller_partner_id) {
       await creditMove(transaction, { partnerId: o.partner_id, delta: o.credits, kind: "topup", rateCents: Math.round(o.amount_cents / o.credits),
         note: `Compra de crédito (pedido ${code})`, actor: by });
     } else {
@@ -326,7 +339,10 @@ export async function verifyInfinitePay(id, { transactionNsu, slug }) {
 /** Pedido da própria conta (ou cobrança do Pix da plataforma). */
 export async function getCharge(partnerId, id) {
   const order = await orderById(id);
-  if (!order) return { ...pix.chargeView(await pix.getChargeFor({ partnerId, id })), method: "platform" };
+  if (!order) {
+    const charge = pix.chargeView(await pix.getChargeFor({ partnerId, id }));
+    return { ...charge, method: "platform", kind: charge.purpose === "panel" ? "monthly" : "credits", credits: charge.quantity };
+  }
   if (order.partner_id !== partnerId) throw notFound("Pedido");
   const current = await refreshOrder(order);
   return view(current, payee(await rowOf(receiverOfOrder(current)), current));

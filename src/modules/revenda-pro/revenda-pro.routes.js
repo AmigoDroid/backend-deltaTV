@@ -96,16 +96,16 @@ router.get("/credits", pixReadLimiter, validate({ query: z.object({ ...pageQuery
     network.payeeOf(req.panel), network.recentOrders(req.user.partnerId),
   ]);
   // Sem Master acima, só uma Master compra (do admin ou da DeltaTV).
-  const canBuy = payTo.ready && (overview.canBuyCredits || Boolean(req.panel.parentPartnerId));
+  const canBuy = payTo.ready && (overview.canBuyCredits || Boolean(req.panel.parentPartnerId) || overview.isTop);
   noStore(res).json({ balance: overview.credits, priceCents: overview.priceCents, rateCents: overview.priceCents,
-    maxRecharge: overview.canBuyCredits ? 1000 : 36, canBuy, canRecharge: canBuy, orders, ledger,
+    maxRecharge: overview.canBuyCredits ? 1000 : 36, monthlyFeeCents: overview.monthlyFeeCents, canBuy, canRecharge: canBuy, orders, ledger,
     payTo: { name: payTo.name, phone: payTo.phone }, kind: overview.canBuyCredits ? "credits" : "renewal" });
 });
 router.get("/credits/ledger", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) =>
   noStore(res).json(await listLedger({ partnerId: req.user.partnerId, ...req.valid.query })));
 // O front só informa QUANTOS créditos (ou meses) quer; o valor é o preço do painel e o destino é quem está acima.
-router.post("/credits", pixCreateLimiter, noImpersonation, validate({ body: z.object({ credits: z.number().int().min(1).max(1000) }).strict() }),
-  async (req, res) => noStore(res).status(201).json(await network.createOrder({ partner: req.panel, user: req.user, actor: actorOf(req), credits: req.valid.body.credits })));
+router.post("/credits", pixCreateLimiter, noImpersonation, validate({ body: z.object({ credits: z.number().int().min(1).max(1000), kind: z.enum(["credits", "monthly"]).optional() }).strict() }),
+  async (req, res) => noStore(res).status(201).json(await network.createOrder({ partner: req.panel, user: req.user, actor: actorOf(req), ...req.valid.body })));
 router.get("/credits/charges/:id", pixReadLimiter, validate({ params: id }), async (req, res) =>
   noStore(res).json(await network.getCharge(req.user.partnerId, req.valid.params.id)));
 // Retorno da InfinitePay ao painel: os identificadores vêm na URL e são conferidos na API dela.

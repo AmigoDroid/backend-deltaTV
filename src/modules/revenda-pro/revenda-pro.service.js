@@ -11,7 +11,7 @@ import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { clearContractAccessCache } from "../access/access.service.js";
 import { enforceLimit } from "../admin-workspaces/permissions.js";
 import { lockNetworkOwner } from "../admin-workspaces/account-provisioning.js";
-import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths, priceFor } from "./panel.policy.js";
+import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths, priceFor, feeFor, isTopAccount } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
 import { receiverContact, networkIdOf } from "./network.service.js";
 
@@ -45,7 +45,7 @@ async function accountView(p) {
     id: p.id, name: p.name, email: p.contactEmail, phone: p.contactPhone, role: p.distributionRole, status: p.status,
     plan: p.panelPlan, state, endsAt: p.endsAt, accessEndsAt: accessEndsAt(p),
     daysLeft: Math.max(0, Math.ceil((new Date(p.endsAt) - Date.now()) / 86_400_000)),
-    customPriceCents: p.panelPriceCents ?? null,
+    customPriceCents: p.panelPriceCents ?? null, customFeeCents: p.panelFeeCents ?? null, isTop: isTopAccount(p),
     clientLimit: p.panelPlan === "trial" ? p.deviceLimit : null, clients: usage.clients, devices: usage.devices,
   };
 }
@@ -59,9 +59,9 @@ export async function overview(partnerId) {
   ]);
   const master = p.distributionRole === "master";
   return {
-    ...view, credits, priceCents: priceFor(p, settings), graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
+    ...view, credits, priceCents: priceFor(p, settings), monthlyFeeCents: isTopAccount(p) ? feeFor(p, settings) : null, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
     supportContact: contact || settings.supportContact, parent: parent ? { name: parent.name, phone: parent.contactPhone } : null,
-    canCreateResellers: canManageNetwork(p), canBuyCredits: master, canRenewSelf: master || Boolean(p.parentPartnerId),
+    canCreateResellers: canManageNetwork(p), canBuyCredits: master, canRenewSelf: true,
   };
 }
 
@@ -174,6 +174,7 @@ export async function renewPanel(payerId, { targetId, months, idempotencyKey }, 
     const payer = locked.find((p) => p.id === payerId), target = locked.find((p) => p.id === targetId);
     if (!payer?.panelPlan) throw notFound("Revenda");
     if (targetId === payerId) {
+      if (isTopAccount(payer)) throw new AppError(403, "MONTHLY_REQUIRED", "O seu painel é renovado pela mensalidade, não por créditos.");
       if (payer.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "Peça a renovação a quem criou a sua revenda.");
     } else {
       assertManager(payer);
@@ -250,13 +251,14 @@ export async function transferCredits(fromId, { toId, quantity, idempotencyKey }
   });
 }
 
-/** Superadmin combina o valor do crédito com uma conta; null volta ao padrão. Pedidos já gerados mantêm o valor deles. */
-export async function setAccountPrice(id, priceCents, actor) {
+/** Superadmin combina valor do crédito e/ou mensalidade com uma conta; null volta ao padrão. Pedidos já gerados mantêm o valor. */
+export async function setAccountPrice(id, { priceCents, feeCents }, actor) {
   await sequelize.transaction(async (transaction) => {
     const p = await loadPanelAccount(id, { transaction, lock: transaction.LOCK.UPDATE });
-    const previous = p.panelPriceCents ?? null;
-    await p.update({ panelPriceCents: priceCents }, { transaction });
-    await audit({ actor, action: "revenda.account.price", entityType: "partner", entityId: id, metadata: { previous, priceCents }, transaction });
+    const patch = { ...(priceCents === undefined ? {} : { panelPriceCents: priceCents }), ...(feeCents === undefined ? {} : { panelFeeCents: feeCents }) };
+    const previous = { priceCents: p.panelPriceCents ?? null, feeCents: p.panelFeeCents ?? null };
+    await p.update(patch, { transaction });
+    await audit({ actor, action: "revenda.account.price", entityType: "partner", entityId: id, metadata: { previous, priceCents, feeCents }, transaction });
   });
   return overview(id);
 }
