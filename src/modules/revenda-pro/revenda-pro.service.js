@@ -11,7 +11,7 @@ import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { clearContractAccessCache } from "../access/access.service.js";
 import { enforceLimit } from "../admin-workspaces/permissions.js";
 import { lockNetworkOwner } from "../admin-workspaces/account-provisioning.js";
-import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths } from "./panel.policy.js";
+import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths, priceFor } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
 import { receiverContact, networkIdOf } from "./network.service.js";
 
@@ -45,6 +45,7 @@ async function accountView(p) {
     id: p.id, name: p.name, email: p.contactEmail, phone: p.contactPhone, role: p.distributionRole, status: p.status,
     plan: p.panelPlan, state, endsAt: p.endsAt, accessEndsAt: accessEndsAt(p),
     daysLeft: Math.max(0, Math.ceil((new Date(p.endsAt) - Date.now()) / 86_400_000)),
+    customPriceCents: p.panelPriceCents ?? null,
     clientLimit: p.panelPlan === "trial" ? p.deviceLimit : null, clients: usage.clients, devices: usage.devices,
   };
 }
@@ -58,7 +59,7 @@ export async function overview(partnerId) {
   ]);
   const master = p.distributionRole === "master";
   return {
-    ...view, credits, priceCents: settings.priceCents, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
+    ...view, credits, priceCents: priceFor(p, settings), graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
     supportContact: contact || settings.supportContact, parent: parent ? { name: parent.name, phone: parent.contactPhone } : null,
     canCreateResellers: canManageNetwork(p), canBuyCredits: master, canRenewSelf: master || Boolean(p.parentPartnerId),
   };
@@ -247,4 +248,15 @@ export async function transferCredits(fromId, { toId, quantity, idempotencyKey }
     await audit({ actor, action: "revenda.credits.transfer", entityType: "partner", entityId: toId, metadata: { fromId, quantity }, transaction });
     return { toId, quantity, credits, replayed: false };
   });
+}
+
+/** Superadmin combina o valor do crédito com uma conta; null volta ao padrão. Pedidos já gerados mantêm o valor deles. */
+export async function setAccountPrice(id, priceCents, actor) {
+  await sequelize.transaction(async (transaction) => {
+    const p = await loadPanelAccount(id, { transaction, lock: transaction.LOCK.UPDATE });
+    const previous = p.panelPriceCents ?? null;
+    await p.update({ panelPriceCents: priceCents }, { transaction });
+    await audit({ actor, action: "revenda.account.price", entityType: "partner", entityId: id, metadata: { previous, priceCents }, transaction });
+  });
+  return overview(id);
 }

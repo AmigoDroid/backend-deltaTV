@@ -7,6 +7,9 @@ export const PANEL_DEFAULTS = Object.freeze({
   supportContact: "",
 });
 
+/** Valor do crédito desta conta: o combinado com ela ou, sem combinação, o padrão do painel. */
+export const priceFor = (partner, settings) => partner.panelPriceCents ?? settings.priceCents;
+
 const DAY = 86_400_000;
 
 /** Último instante em que o painel e os clientes funcionam. O teste não tem carência. */

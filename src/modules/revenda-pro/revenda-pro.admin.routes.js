@@ -18,6 +18,8 @@ const id = z.object({ id: z.string().uuid() });
 const pageInput = z.object({ ...pageQuery, q: z.string().max(100).optional() });
 const accountsInput = pageInput.extend({ role: z.enum(["master", "reseller"]).optional() });
 
+const noImpersonationRoute = (req, _res, next) => { noImpersonation(req); next(); };
+
 /* ---------- Superadmin: /api/v1/admin/revenda-pro ---------- */
 export const superadminRevenda = Router();
 superadminRevenda.use(requirePermission("override"), (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
@@ -34,6 +36,11 @@ superadminRevenda.post("/masters", validate({ body: newAccountBody }), async (re
   res.status(201).json(await svc.createMaster(req.valid.body, actorOf(req))));
 superadminRevenda.post("/accounts/:id/grant-months", validate({ params: id, body: z.object({ months: z.number().int().min(1).max(36) }).strict() }),
   async (req, res) => res.json(await svc.grantMonths(req.valid.params.id, req.valid.body.months, actorOf(req))));
+
+// Preço combinado é decisão só da DeltaTV; null volta ao valor padrão do painel.
+superadminRevenda.put("/accounts/:id/price", noImpersonationRoute, validate({ params: id,
+  body: z.object({ priceCents: z.number().int().min(100).max(1_000_000).nullable() }).strict() }),
+async (req, res) => res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body.priceCents, actorOf(req))));
 
 superadminRevenda.use(networkRouter({
   networkOf: () => DELTATV_NETWORK,
