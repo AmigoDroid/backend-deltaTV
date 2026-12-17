@@ -4,6 +4,7 @@ import { env } from "../../config/env.js";
 import { AppError, notFound } from "../../shared/errors.js";
 import { hashPassword, randomToken, sha256 } from "../../shared/crypto.js";
 import { audit } from "../../shared/audit.js";
+import { assertPasswordLength } from "../../shared/password-policy.js";
 import { assertConfigured, sendMail } from "../mail/mail.transport.js";
 import { revokeAllSessions } from "./auth.service.js";
 import { disconnectAdminUser } from "../../realtime/socket.js";
@@ -109,6 +110,7 @@ export async function completePasswordReset(token, newPassword, meta = {}) {
       transaction, lock: transaction.LOCK.UPDATE,
     });
     if (!user) throw new AppError(400, "INVALID_RESET_TOKEN", "Link inválido, já utilizado ou expirado. Solicite um novo.");
+    await assertPasswordLength(user, newPassword, transaction);
     await user.update({ passwordHash, passwordResetHash: null, passwordResetExpiresAt: null, passwordResetIssuedAt: null, failedLogins: 0, lockedUntil: null }, { transaction });
     await revokeAllSessions(user.id, transaction);
     await audit({ actor: { type: "anonymous", ip: meta.ip }, action: "auth.password_reset_completed", entityType: "admin_user", entityId: user.id, transaction });

@@ -1,3 +1,4 @@
+import { resolvePairing } from "../devices/registration.service.js";
 import { Router } from "express";
 import { z } from "zod";
 import { validate, partialInput } from "../../shared/validate.js";
@@ -6,7 +7,7 @@ import { AppError } from "../../shared/errors.js";
 import { actorOf } from "../../shared/audit.js";
 import { env } from "../../config/env.js";
 import { authenticate, requirePartnerRole, portalPermissionGate } from "../../middleware/authenticate.js";
-import { codeCheckLimiter, macWriteLimiter, stockWriteLimiter, pixCreateLimiter, pixReadLimiter, profileSensitiveLimiter } from "../../middleware/security.js";
+import { codeCheckLimiter, macWriteLimiter, stockWriteLimiter, pixCreateLimiter, pixReadLimiter, profileSensitiveLimiter, pairingResolveLimiter } from "../../middleware/security.js";
 import * as partners from "../partners/partner.service.js";
 import { listProviders, createProvider, updateProvider } from "../providers/provider.service.js";
 import { codeDeletionPreview, deleteCodeOperational, providerDeletionPreview, deleteProviderOperational } from "../providers/operational-deletion.service.js";
@@ -72,7 +73,7 @@ router.use("/clients", clientsRoutes);
 export const newAccountBody = z.object({
   name: z.string().trim().min(2).max(160),
   email: z.string().trim().email().max(200),
-  password: z.string().min(12).max(128),
+  password: z.string().min(8).max(128),
   phone: z.string().trim().min(8).max(40).optional(),
   months: z.number().int().min(0).max(36).default(0), // 0 = teste grátis
 }).strict();
@@ -195,6 +196,10 @@ router.post("/mac/configure", macWriteLimiter, validate({ body: z.object({
   reseller.assertReseller(partner);
   res.json(await reseller.configureByMac({ partner, actor: actorOf(req), mac: req.valid.body.mac, input: req.valid.body.configuration }));
 });
+
+// Botão "Ler QR Code da TV": o QR traz um código temporário do aparelho; aqui ele vira o MAC (não concede nada).
+router.post("/pair/resolve", pairingResolveLimiter, validate({ body: z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{20,200}$/) }).strict() }),
+  async (req, res) => noStore(res).json(await resolvePairing(req.valid.body.token)));
 
 /* ---------- Aparelhos ativados ---------- */
 router.get("/devices/presence", async (req, res) =>

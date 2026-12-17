@@ -9,6 +9,7 @@ import { authenticate } from "../../middleware/authenticate.js";
 import { sequelize, AdminUser } from "../../db/models/index.js";
 import { AppError } from "../../shared/errors.js";
 import { hashPassword, verifyPassword } from "../../shared/crypto.js";
+import { assertPasswordLength } from "../../shared/password-policy.js";
 import * as svc from "./auth.service.js";
 import history from "./login-history.routes.js";
 import profileRoutes from "../profile/profile.routes.js";
@@ -62,7 +63,7 @@ router.post("/revenda-pro/invite/verify", inviteVerifyLimiter, validate({ body: 
 router.post("/revenda-pro/invite/register", inviteCompleteLimiter,
   validate({ body: z.object({
     token: revendaToken, contactName: z.string().trim().min(2).max(160), email: z.string().trim().email().max(200),
-    phone: z.string().trim().min(8).max(40), password: z.string().min(12).max(128),
+    phone: z.string().trim().min(8).max(40), password: z.string().min(8).max(128),
     website: z.string().max(200).optional(), // isca anti-robô
   }).strict() }),
   async (req, res) => {
@@ -100,7 +101,7 @@ router.post("/password-reset/request", passwordResetRequestLimiter,
   async (req, res) => res.set("Cache-Control", "no-store").status(202).json(await resetSvc.requestPasswordReset(req.valid.body.email, meta(req), req.valid.body.audience)));
 
 router.post("/password-reset/complete", passwordResetCompleteLimiter,
-  validate({ body: z.object({ token: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/), newPassword: z.string().min(12).max(128) }).strict() }),
+  validate({ body: z.object({ token: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/), newPassword: z.string().min(8).max(128) }).strict() }),
   async (req, res) => res.set("Cache-Control", "no-store").json(await resetSvc.completePasswordReset(req.valid.body.token, req.valid.body.newPassword, meta(req))));
 
 router.post("/password-reset/send-self", authenticate, passwordResetSendLimiter,
@@ -133,11 +134,12 @@ router.get("/me", authenticate, async (req, res) => res.json({ user: req.user })
 
 router.post(
   "/change-password", authenticate, profileSensitiveLimiter,
-  validate({ body: z.object({ currentPassword: z.string().max(128), newPassword: z.string().min(12).max(128) }) }),
+  validate({ body: z.object({ currentPassword: z.string().max(128), newPassword: z.string().min(8).max(128) }) }),
   async (req, res) => {
     const passwordHash = await hashPassword(req.valid.body.newPassword);
     await sequelize.transaction(async transaction => {
       const user = await AdminUser.findByPk(req.user.id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (user) await assertPasswordLength(user, req.valid.body.newPassword, transaction);
       if (!user || !(await verifyPassword(req.valid.body.currentPassword, user.passwordHash))) {
         throw new AppError(400, "INVALID_CREDENTIALS", "Senha atual incorreta.");
       }

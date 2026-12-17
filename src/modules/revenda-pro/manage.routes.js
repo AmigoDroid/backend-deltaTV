@@ -41,7 +41,7 @@ export function manageRouter({ scopeOf, allow, financeNetworkOf }) {
   router.patch("/accounts/:id", allow("manage"), validate({ params: id, body: z.object({
     name: z.string().trim().min(2).max(160).optional(), email: z.string().trim().email().max(200).optional(), phone: z.string().trim().max(40).optional(),
   }).strict() }), act((_req, { params, body }, scope, actor) => svc.updateAccount(params.id, body, actor, scope)));
-  router.post("/accounts/:id/password", allow("sensitive"), profileSensitiveLimiter, validate({ params: id, body: z.object({ password: z.string().min(12).max(128) }).strict() }),
+  router.post("/accounts/:id/password", allow("sensitive"), profileSensitiveLimiter, validate({ params: id, body: z.object({ password: z.string().min(8).max(128) }).strict() }),
     act((_req, { params, body }, scope, actor) => svc.setPassword(params.id, body.password, actor, scope)));
   router.post("/accounts/:id/role", allow("manage"), validate({ params: id, body: z.object({ role: z.enum(["master", "reseller"]) }).strict() }),
     act((_req, { params, body }, scope, actor) => svc.setRole(params.id, body.role, actor, scope)));
