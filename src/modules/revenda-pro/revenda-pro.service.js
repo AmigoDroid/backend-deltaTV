@@ -60,7 +60,7 @@ async function accountView(p) {
 export async function overview(partnerId) {
   const p = await loadPanelAccount(partnerId);
   const [view, settings, credits, parent, contact] = await Promise.all([
-    accountView(p), getPanelSettings(), creditBalanceOf(p.id),
+    accountView(p), getPanelSettings(p.ownerAdminId), creditBalanceOf(p.id),
     p.parentPartnerId ? Partner.findByPk(p.parentPartnerId, { attributes: ["name", "contactPhone"] }) : null,
     (async () => (p.parentPartnerId && await receiverContact(p.parentPartnerId)) || receiverContact(networkIdOf(p.ownerAdminId)))(),
   ]);
@@ -119,7 +119,7 @@ const emailRace = (e) => {
 export async function createMaster({ name, email, password, phone, months }, actor, { ownerAdminId = null, limits = {} } = {}) {
   const passwordHash = await hashPassword(password);
   const partner = await sequelize.transaction(async (transaction) => {
-    const settings = await getPanelSettings(transaction);
+    const settings = await getPanelSettings(ownerAdminId, transaction);
     if (ownerAdminId) {
       await lockNetworkOwner(ownerAdminId, transaction);
       const used = (await select(`SELECT count(*)::int AS n FROM partners WHERE owner_admin_id=:owner AND kind IN ('reseller','both') AND status<>'deleted'`,
@@ -143,7 +143,7 @@ export async function createChild(parentId, { name, email, password, phone, mont
   const partner = await sequelize.transaction(async (transaction) => {
     const parent = await loadPanelAccount(parentId, { transaction, lock: transaction.LOCK.UPDATE });
     assertManager(parent);
-    const settings = await getPanelSettings(transaction);
+    const settings = await getPanelSettings(parent.ownerAdminId, transaction);
     const created = await insertAccount({ name, email: email.toLowerCase(), passwordHash, phone, role: "master", months, parentId, ownerAdminId: parent.ownerAdminId }, settings, transaction);
     if (months > 0) {
       await creditMove(transaction, { partnerId: parentId, delta: -months, kind: "panel_renewal", months, quantity: 1,
@@ -193,7 +193,7 @@ export async function renewPanel(payerId, { targetId, months, idempotencyKey }, 
     assertRenewable(target);
     const credits = await creditMove(transaction, { partnerId: payerId, delta: -months, kind: "panel_renewal", months, quantity: 1,
       note: `Renovação do painel de ${target.name} (${months} ${months === 1 ? "mês" : "meses"})`, actor });
-    await applyRenewal(target, months, await getPanelSettings(transaction), transaction);
+    await applyRenewal(target, months, await getPanelSettings(target.ownerAdminId, transaction), transaction);
     await execute(`INSERT INTO reseller_panel_renewals(parent_partner_id,child_partner_id,months,ends_at,idempotency_key,actor_user_id)
       VALUES(:parent,:child,:months,:endsAt,:key,:actor)`,
     { parent: payerId, child: targetId, months, endsAt: target.endsAt, key: idempotencyKey, actor: actor?.id ?? null }, transaction);
@@ -209,7 +209,7 @@ export async function grantMonths(targetId, months, actor) {
   const partner = await sequelize.transaction(async (transaction) => {
     const target = await loadPanelAccount(targetId, { transaction, lock: transaction.LOCK.UPDATE });
     assertRenewable(target);
-    await applyRenewal(target, months, await getPanelSettings(transaction), transaction);
+    await applyRenewal(target, months, await getPanelSettings(target.ownerAdminId, transaction), transaction);
     await audit({ actor, action: "revenda.panel.grant", entityType: "partner", entityId: targetId, metadata: { months, endsAt: target.endsAt }, transaction });
     return target;
   });
@@ -244,9 +244,10 @@ export async function transferCredits(fromId, { toId, quantity, idempotencyKey }
 }
 
 /** Superadmin combina valor do crédito e/ou mensalidade com uma conta; null volta ao padrão. Pedidos já gerados mantêm o valor. */
-export async function setAccountPrice(id, { priceCents, feeCents, priceTiers }, actor) {
+export async function setAccountPrice(id, { priceCents, feeCents, priceTiers }, actor, scope) {
   await sequelize.transaction(async (transaction) => {
     const p = await loadPanelAccount(id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (scope !== undefined && p.ownerAdminId !== scope) throw notFound("Revenda");
     const patch = { ...(priceCents === undefined ? {} : { panelPriceCents: priceCents }), ...(feeCents === undefined ? {} : { panelFeeCents: feeCents }),
       ...(priceTiers === undefined ? {} : { panelPriceTiers: priceTiers?.length ? priceTiers : null }) };
     const previous = { priceCents: p.panelPriceCents ?? null, feeCents: p.panelFeeCents ?? null, priceTiers: p.panelPriceTiers ?? null };

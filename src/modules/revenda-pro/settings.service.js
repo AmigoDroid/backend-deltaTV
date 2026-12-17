@@ -6,21 +6,41 @@ import { PANEL_DEFAULTS } from "./panel.policy.js";
 
 const KEY = "revenda_panel";
 
-export async function getPanelSettings(transaction) {
+/**
+ * Regras em vigor numa rede. `ownerAdminId` é o Admin dono da rede; null = rede principal da DeltaTV.
+ * A rede de um Admin segue a principal só até ele salvar as próprias regras; depois são independentes.
+ */
+export async function getPanelSettings(ownerAdminId, transaction) {
   const row = await PlatformSetting.findByPk(KEY, { transaction });
-  return { ...PANEL_DEFAULTS, ...(row?.value || {}) };
+  const main = { ...PANEL_DEFAULTS, ...(row?.value || {}) };
+  if (!ownerAdminId) return main;
+  const [own] = await sequelize.query(`SELECT settings FROM revenda_pro_networks WHERE network_id=:id`,
+    { replacements: { id: ownerAdminId }, type: QueryTypes.SELECT, transaction });
+  return { ...main, ...(own?.settings || {}) };
 }
 
-/** Só o Superadmin chama. Limite do teste e carência valem na hora também para as contas já existentes. */
-export async function savePanelSettings(patch, actor) {
+/** Salva as regras de UMA rede. Limite do teste e carência valem na hora também para as contas dela. */
+export async function savePanelSettings(patch, actor, ownerAdminId = null) {
   const saved = await sequelize.transaction(async (transaction) => {
-    const value = { ...(await getPanelSettings(transaction)), ...patch };
-    await PlatformSetting.upsert({ key: KEY, value }, { transaction });
-    await sequelize.query(`UPDATE partners SET device_limit=:limit, updated_at=now() WHERE panel_plan='trial'`,
-      { replacements: { limit: value.trialClientLimit }, transaction, type: QueryTypes.RAW });
-    await sequelize.query(`UPDATE partners SET panel_grace_days=:grace, updated_at=now() WHERE panel_plan='paid'`,
-      { replacements: { grace: value.graceDays }, transaction, type: QueryTypes.RAW });
-    await audit({ actor, action: "revenda.settings.update", entityType: "platform_settings", entityId: KEY, metadata: value, transaction });
+    const value = { ...(await getPanelSettings(ownerAdminId, transaction)), ...patch };
+    let scope;
+    if (ownerAdminId) {
+      await sequelize.query(`INSERT INTO revenda_pro_networks(network_id, settings) VALUES(:id, CAST(:value AS jsonb))
+        ON CONFLICT (network_id) DO UPDATE SET settings=EXCLUDED.settings, updated_at=now()`,
+      { replacements: { id: ownerAdminId, value: JSON.stringify(value) }, transaction, type: QueryTypes.RAW });
+      scope = "owner_admin_id=:owner";
+    } else {
+      await PlatformSetting.upsert({ key: KEY, value }, { transaction });
+      // A rede principal e as que ainda não têm regras próprias.
+      scope = "(owner_admin_id IS NULL OR owner_admin_id NOT IN (SELECT network_id FROM revenda_pro_networks WHERE settings IS NOT NULL))";
+    }
+    const replacements = { owner: ownerAdminId, limit: value.trialClientLimit, grace: value.graceDays };
+    await sequelize.query(`UPDATE partners SET device_limit=:limit, updated_at=now() WHERE panel_plan='trial' AND ${scope}`,
+      { replacements, transaction, type: QueryTypes.RAW });
+    await sequelize.query(`UPDATE partners SET panel_grace_days=:grace, updated_at=now() WHERE panel_plan='paid' AND ${scope}`,
+      { replacements, transaction, type: QueryTypes.RAW });
+    await audit({ actor, action: "revenda.settings.update", entityType: ownerAdminId ? "revenda_network" : "platform_settings",
+      entityId: ownerAdminId || KEY, metadata: value, transaction });
     return value;
   });
   clearMirrorAuth();

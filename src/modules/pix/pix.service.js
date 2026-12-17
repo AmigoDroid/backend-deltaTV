@@ -172,7 +172,7 @@ export async function createCreditCharge({ partner, user, actor, credits }) {
   }
   // Painel de Revenda: só Master compra, e sempre pelo valor do crédito da conta (combinado ou padrão).
   if (partner.panelPlan && partner.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "Somente Revenda Master compra créditos.");
-  const rateCents = partner.panelPlan ? unitPriceFor(partner, await getPanelSettings(), credits) : await rateFor(partner.id);
+  const rateCents = partner.panelPlan ? unitPriceFor(partner, await getPanelSettings(partner.ownerAdminId), credits) : await rateFor(partner.id);
   if (!rateCents) throw new AppError(422, "CREDIT_NOT_AVAILABLE", "A recarga de créditos não está disponível no momento. Fale com a plataforma.");
   const amountCents = rateCents * credits;
   if (amountCents < MIN_CREDIT_CHARGE_CENTS) throw new AppError(422, "AMOUNT_TOO_LOW", "Valor abaixo do mínimo de R$ 1,00 por Pix. Recarregue mais créditos.");
@@ -190,7 +190,7 @@ export async function createPanelCharge({ partner, user, actor, months }) {
   assertCanPay(partner);
   if (!partner.panelPlan || !isTopAccount(partner)) throw new AppError(422, "MONTHLY_NOT_AVAILABLE", "A mensalidade é cobrada só do Master principal.");
   if (!Number.isInteger(months) || months < 1 || months > 36) throw new AppError(422, "INVALID_QUANTITY", "Informe de 1 a 36 meses.");
-  const rateCents = feeFor(partner, await getPanelSettings());
+  const rateCents = feeFor(partner, await getPanelSettings(partner.ownerAdminId));
   const amountCents = rateCents * months;
   if (amountCents > MAX_CHARGE_CENTS) throw new AppError(422, "AMOUNT_TOO_HIGH", "Valor acima do limite por Pix. Pague menos meses por vez.");
   const fields = { purpose: "panel", quantity: months, unitPriceCents: rateCents };
@@ -263,7 +263,7 @@ async function fulfil(chargeId, info, actor) {
         if (!partner?.panelPlan || ["cancelled", "blocked", "deleted"].includes(partner.status)) {
           throw new AppError(409, "INVALID_STATE", "O cadastro não pode renovar o painel no estado atual.");
         }
-        const settings = await getPanelSettings(t);
+        const settings = await getPanelSettings(partner.ownerAdminId, t);
         await partner.update({ endsAt: renewalEnd(partner, c.quantity), panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null }, { transaction: t });
         reactivated = true; // os clientes voltam na hora
       } else {

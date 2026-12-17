@@ -5,7 +5,6 @@ import { pageQuery } from "../../shared/pagination.js";
 import { AppError } from "../../shared/errors.js";
 import { actorOf } from "../../shared/audit.js";
 import { requirePermission } from "../../middleware/authenticate.js";
-import { adminHasNetworkPermission } from "../admin-workspaces/permissions.js";
 import { newAccountBody } from "./revenda-pro.routes.js";
 import { getPanelSettings, savePanelSettings } from "./settings.service.js";
 import * as svc from "./revenda-pro.service.js";
@@ -25,30 +24,30 @@ const priceTiers = z.array(z.object({ min: z.number().int().min(2).max(1000), pr
   .refine((tiers) => new Set(tiers.map((t) => t.min)).size === tiers.length, "Há duas faixas com a mesma quantidade.")
   .transform((tiers) => [...tiers].sort((x, y) => x.min - y.min));
 
-/* ---------- Superadmin: /api/v1/admin/revenda-pro ---------- */
-export const superadminRevenda = Router();
-superadminRevenda.use(requirePermission("override"), (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
-superadminRevenda.get("/settings", async (_req, res) => res.json(await getPanelSettings()));
-superadminRevenda.put("/settings", validate({ body: z.object({
-  priceCents: z.number().int().min(100).max(1_000_000),
-  masterFeeCents: z.number().int().min(100).max(1_000_000),
-  priceTiers,
+const settingsBody = z.object({
+  priceCents: price, masterFeeCents: price, priceTiers,
   trialDays: z.number().int().min(1).max(30),
   trialClientLimit: z.number().int().min(1).max(1000),
   graceDays: z.number().int().min(0).max(27),
   supportContact: z.string().trim().max(200),
-}).partial().strict() }), async (req, res) => res.json(await savePanelSettings(req.valid.body, actorOf(req))));
+}).partial().strict();
+const priceBody = z.object({ priceCents: price.nullable(), feeCents: price.nullable(), priceTiers: priceTiers.nullable() })
+  .partial().strict().refine((b) => Object.keys(b).length > 0, "Informe o valor.");
+
+/* ---------- Superadmin: /api/v1/admin/revenda-pro ---------- */
+export const superadminRevenda = Router();
+superadminRevenda.use(requirePermission("override"), (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
+superadminRevenda.get("/settings", async (_req, res) => res.json(await getPanelSettings(null)));
+superadminRevenda.put("/settings", validate({ body: settingsBody }), async (req, res) => res.json(await savePanelSettings(req.valid.body, actorOf(req))));
 superadminRevenda.get("/accounts", validate({ query: accountsInput }), async (req, res) => res.json(await svc.listAccounts(req.valid.query)));
 superadminRevenda.post("/masters", validate({ body: newAccountBody }), async (req, res) =>
   res.status(201).json(await svc.createMaster(req.valid.body, actorOf(req))));
 superadminRevenda.post("/accounts/:id/grant-months", validate({ params: id, body: z.object({ months: z.number().int().min(1).max(36) }).strict() }),
   async (req, res) => res.json(await svc.grantMonths(req.valid.params.id, req.valid.body.months, actorOf(req))));
 
-// Preço combinado é decisão só da DeltaTV; null volta ao valor padrão do painel.
-superadminRevenda.put("/accounts/:id/price", noImpersonationRoute, validate({ params: id,
-  body: z.object({ priceCents: z.number().int().min(100).max(1_000_000).nullable(), feeCents: z.number().int().min(100).max(1_000_000).nullable(), priceTiers: priceTiers.nullable() })
-    .partial().strict().refine((b) => Object.keys(b).length > 0, "Informe o valor.") }),
-async (req, res) => res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body, actorOf(req))));
+// Preço combinado com uma conta; null volta ao valor padrão da rede dela.
+superadminRevenda.put("/accounts/:id/price", noImpersonationRoute, validate({ params: id, body: priceBody }),
+  async (req, res) => res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body, actorOf(req))));
 
 superadminRevenda.use(networkRouter({
   networkOf: () => DELTATV_NETWORK,
@@ -63,54 +62,42 @@ superadminRevenda.use(manageRouter({
 }));
 
 /* ---------- Admin de rede: /api/v1/admin/workspace/revenda-pro (montado depois do escopo do workspace) ---------- */
+/**
+ * O Admin tem no Revenda Pro as mesmas funções da DeltaTV, sempre limitado à própria rede (o escopo vem do workspace).
+ * Recebimento, dinheiro, senha e exclusão são só do titular (nunca por impersonação).
+ */
 export const workspaceRevenda = Router();
-const need = (permission) => (req, _res, next) => {
-  if (!adminHasNetworkPermission(req.user, permission))
-    throw new AppError(403, "NETWORK_PERMISSION_DENIED", "A DeltaTV não autorizou esta função para sua conta.");
-  next();
+const titular = (req) => {
+  noImpersonation(req);
+  if (req.user.role !== "admin") throw new AppError(403, "ADMIN_WORKSPACE_ONLY", "Operação reservada ao titular da rede.");
 };
-workspaceRevenda.get("/accounts", need("network:resellers:read"), validate({ query: accountsInput }), async (req, res) =>
+const ownNetwork = (req) => {
+  if (!req.networkOwnerId) throw new AppError(422, "ADMIN_TARGET_REQUIRED", "Na rede DeltaTV use a área do Superadmin.");
+  return req.networkOwnerId;
+};
+workspaceRevenda.get("/settings", async (req, res) => res.json(await getPanelSettings(ownNetwork(req))));
+workspaceRevenda.put("/settings", validate({ body: settingsBody }), async (req, res) => {
+  titular(req);
+  res.json(await savePanelSettings(req.valid.body, actorOf(req), ownNetwork(req)));
+});
+workspaceRevenda.get("/accounts", validate({ query: accountsInput }), async (req, res) =>
   res.json(await svc.listAccounts({ ...req.valid.query, ownerAdminId: req.networkOwnerId })));
-// Admin de rede cria o Master em teste grátis; meses sem pagamento são concessão exclusiva do Superadmin.
-workspaceRevenda.post("/masters", need("network:resellers:write"), validate({ body: newAccountBody }), async (req, res) => {
-  if (req.valid.body.months > 0 && req.user.role !== "superadmin")
-    throw new AppError(403, "DELTATV_ONLY", "Somente a DeltaTV libera meses pagos. Crie o Master em teste.");
+workspaceRevenda.post("/masters", validate({ body: newAccountBody }), async (req, res) => {
+  if (req.valid.body.months > 0) titular(req);
   res.status(201).json(await svc.createMaster(req.valid.body, actorOf(req),
     { ownerAdminId: req.networkOwnerId, limits: req.user.role === "admin" ? req.user.networkLimits : {} }));
 });
+workspaceRevenda.put("/accounts/:id/price", validate({ params: id, body: priceBody }), async (req, res) => {
+  titular(req);
+  res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body, actorOf(req), ownNetwork(req)));
+});
 
-// Convite e pedidos seguem as permissões delegadas; dinheiro (recebimento e confirmação) é só do titular da rede.
-const RULES = {
-  view: ["network:resellers:read"], invite: ["network:resellers:write"], orders: ["network:billing:read"],
-  payment: ["network:gateways:write", "owner"], decide: ["network:billing:write", "owner"],
-};
 workspaceRevenda.use(networkRouter({
   networkOf: (req) => req.networkOwnerId,
-  allow: (action) => (req, _res, next) => {
-    const [permission, owner] = RULES[action];
-    if (owner) {
-      noImpersonation(req);
-      if (req.user.role !== "admin") throw new AppError(403, "ADMIN_WORKSPACE_ONLY", "Configuração reservada ao titular da rede.");
-    }
-    need(permission)(req, _res, next);
-  },
+  allow: (action) => (req, _res, next) => { if (action === "payment" || action === "decide") titular(req); next(); },
 }));
-
-// Controle das contas: ver e administrar seguem as permissões delegadas; dinheiro, senha, exclusão e migração do painel
-// antigo são só do titular da rede.
-const MANAGE_RULES = {
-  view: ["network:resellers:read"], manage: ["network:resellers:write"], finance: ["network:billing:read"],
-  money: ["network:billing:write", "owner"], sensitive: ["network:resellers:write", "owner"], legacy: ["network:resellers:write", "owner"],
-};
 workspaceRevenda.use(manageRouter({
   scopeOf: (req) => req.networkOwnerId,
   financeNetworkOf: (req) => req.networkOwnerId,
-  allow: (action) => (req, res, next) => {
-    const [permission, owner] = MANAGE_RULES[action];
-    if (owner) {
-      noImpersonation(req);
-      if (req.user.role !== "admin") throw new AppError(403, "ADMIN_WORKSPACE_ONLY", "Operação reservada ao titular da rede.");
-    }
-    need(permission)(req, res, next);
-  },
+  allow: (action) => (req, _res, next) => { if (["money", "sensitive", "legacy"].includes(action)) titular(req); next(); },
 }));

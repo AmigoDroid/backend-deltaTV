@@ -11,7 +11,7 @@ import { createMercadoPago } from "../pix/providers/mercadopago.js";
 import { buildPixPayload, normalizePixKey, txidOf } from "../distribution/gateways/brcode.js";
 import { createInfinitePay, normalizeHandle, HANDLE_RE } from "../distribution/gateways/infinitepay.js";
 import * as pix from "../pix/pix.service.js";
-import { adminHasNetworkPermission, normalizeNetworkLimits, normalizeNetworkPermissions } from "../admin-workspaces/permissions.js";
+import { normalizeNetworkLimits } from "../admin-workspaces/permissions.js";
 import { getPanelSettings } from "./settings.service.js";
 import { canManageNetwork, renewalEnd, priceFor, feeFor, isTopAccount, unitPriceFor, canBuyCredits } from "./panel.policy.js";
 import { creditBalanceOf } from "../credits/credit-ledger.js";
@@ -40,8 +40,8 @@ const ensureRow = (networkId, transaction) => execute(`INSERT INTO revenda_pro_n
 export async function networkOwner(networkId) {
   if (networkId === DELTATV_NETWORK) return { name: "DeltaTV", ownerAdminId: null, limits: {} };
   const admin = await AdminUser.findByPk(networkId);
-  const allowed = admin?.role === "admin" && admin.status === "active" && !admin.deletedAt &&
-    adminHasNetworkPermission({ role: "admin", delegatedPermissions: normalizeNetworkPermissions(admin.delegatedPermissions) }, "network:resellers:write");
+  // Todo Admin ativo tem a própria rede no Revenda Pro.
+  const allowed = admin?.role === "admin" && admin.status === "active" && !admin.deletedAt;
   return allowed ? { name: admin.name, ownerAdminId: admin.id, limits: normalizeNetworkLimits(admin.networkLimits) } : null;
 }
 
@@ -108,7 +108,7 @@ export async function paymentSettings(receiverId) {
 
 /** Dados da tela "Convite e recebimento" do admin. */
 export async function networkSettings(networkId) {
-  const [row, payment, settings, platformPix] = await Promise.all([rowOf(networkId), paymentSettings(networkId), getPanelSettings(), pix.pixEnabled()]);
+  const [row, payment, settings, platformPix] = await Promise.all([rowOf(networkId), paymentSettings(networkId), getPanelSettings(networkId === DELTATV_NETWORK ? null : networkId), pix.pixEnabled()]);
   return {
     inviteUrl: linkFor(row?.invite_token), trialDays: settings.trialDays, trialLimit: settings.trialClientLimit, priceCents: settings.priceCents, masterFeeCents: settings.masterFeeCents,
     platformAvailable: networkId === DELTATV_NETWORK && platformPix, payment,
@@ -196,7 +196,7 @@ export async function createOrder({ partner, user, actor, credits, kind: wanted 
   if (seller && (await creditBalanceOf(seller.id)) < credits)
     throw new AppError(422, "SELLER_NO_CREDIT", `${name} não tem créditos suficientes agora. Avise para comprar e tente de novo.`);
 
-  const settings = await getPanelSettings();
+  const settings = await getPanelSettings(partner.ownerAdminId);
   // Faixas por quantidade valem só na compra de créditos; mensalidade e renovação têm valor fixo por mês.
   const unit = kind === "monthly" ? feeFor(partner, settings) : kind === "credits" ? unitPriceFor(partner, settings, credits) : priceFor(partner, settings);
   const amount = unit * credits;
@@ -258,7 +258,7 @@ async function settle(id, { actor, decidedBy = null, from, automatic = false }) 
     const code = o.id.slice(0, 8);
     if (o.kind === "monthly") {
       const buyer = await Partner.findByPk(o.partner_id, { transaction, lock: transaction.LOCK.UPDATE });
-      const settings = await getPanelSettings(transaction);
+      const settings = await getPanelSettings(buyer.ownerAdminId, transaction);
       await buyer.update({ endsAt: renewalEnd(buyer, o.credits), panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null }, { transaction });
     } else if (!o.seller_partner_id) {
       await creditMove(transaction, { partnerId: o.partner_id, delta: o.credits, kind: "topup", rateCents: Math.round(o.amount_cents / o.credits),
@@ -276,7 +276,7 @@ async function settle(id, { actor, decidedBy = null, from, automatic = false }) 
       if (o.kind === "renewal") {
         await creditMove(transaction, { partnerId: seller.id, delta: -o.credits, kind: "panel_renewal", months: o.credits, quantity: 1,
           note: `Renovação paga de ${buyer.name} (pedido ${code})`, actor: by });
-        const settings = await getPanelSettings(transaction);
+        const settings = await getPanelSettings(buyer.ownerAdminId, transaction);
         const endsAt = renewalEnd(buyer, o.credits);
         await buyer.update({ endsAt, panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null }, { transaction });
         await execute(`INSERT INTO reseller_panel_renewals(parent_partner_id,child_partner_id,months,ends_at,idempotency_key,actor_user_id)

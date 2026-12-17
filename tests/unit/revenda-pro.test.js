@@ -41,7 +41,10 @@ test("renovação soma ao vencimento; painel desativado conta a partir de agora"
 test("convite e recebimento: dinheiro exige o titular da rede; webhook não confia no corpo", async () => {
   const { readFileSync } = await import("node:fs");
   const read = (file) => readFileSync(new URL(`../../src/modules/revenda-pro/${file}`, import.meta.url), "utf8");
-  assert.match(read("revenda-pro.admin.routes.js"), /payment: \["network:gateways:write", "owner"\], decide: \["network:billing:write", "owner"\]/);
+  const admin = read("revenda-pro.admin.routes.js");
+  assert.match(admin, /action === "payment" \|\| action === "decide"\) titular\(req\)/);
+  assert.match(admin, /\["money", "sensitive", "legacy"\]\.includes\(action\)\) titular\(req\)/);
+  assert.match(admin, /scopeOf: \(req\) => req\.networkOwnerId/); // o Admin nunca sai da própria rede
   assert.match(read("network.routes.js"), /svc\.webhookOrder\(req\.valid\.params\.id\)/);
   assert.match(read("network.service.js"), /info\.externalReference === order\.id && info\.amountCents === order\.amount_cents/);
 });

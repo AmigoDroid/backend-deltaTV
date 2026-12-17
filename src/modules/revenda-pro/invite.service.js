@@ -50,7 +50,8 @@ async function inviter(token) {
   return { owner, name: owner.name };
 }
 export async function verifyInvite(token) {
-  const [{ name, owner }, settings] = await Promise.all([inviter(token), getPanelSettings()]);
+  const { name, owner, parent } = await inviter(token);
+  const settings = await getPanelSettings((parent ?? owner).ownerAdminId);
   return { masterName: name, role: owner ? "master" : "reseller", trialDays: settings.trialDays, trialLimit: settings.trialClientLimit };
 }
 

@@ -186,7 +186,12 @@ export async function moveAccount(id, { parentId, networkId }, actor, scope) {
     const changedNetwork = owner !== p.ownerAdminId;
     const previousParent = p.parentPartnerId ?? null;
     await p.update({ parentPartnerId: parentId ?? null, ...(parentId ? {} : { distributionRole: "master" }) }, { transaction });
-    if (changedNetwork) await Partner.update({ ownerAdminId: owner }, { where: { id: tree }, transaction });
+    if (changedNetwork) {
+      await Partner.update({ ownerAdminId: owner }, { where: { id: tree }, transaction });
+      const rules = await getPanelSettings(owner, transaction);
+      await Partner.update({ deviceLimit: rules.trialClientLimit }, { where: { id: tree, panelPlan: "trial" }, transaction });
+      await Partner.update({ panelGraceDays: rules.graceDays }, { where: { id: tree, panelPlan: "paid" }, transaction });
+    }
     // Pedidos em aberto apontam para quem recebia antes: não valem no lugar novo.
     if (changedNetwork || (parentId ?? null) !== previousParent) await cancelOpenOrders(id, transaction);
     await audit({ actor, action: "revenda.account.move", entityType: "partner", entityId: id,
@@ -226,7 +231,7 @@ export async function setExpiry(id, endsAt, actor, scope) {
   await sequelize.transaction(async (transaction) => {
     const p = await accountOf(id, scope, { transaction, lock: transaction.LOCK.UPDATE });
     const end = new Date(endsAt);
-    const settings = await getPanelSettings(transaction);
+    const settings = await getPanelSettings(p.ownerAdminId, transaction);
     const previous = p.endsAt;
     await p.update({
       endsAt: end, panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null,
@@ -388,9 +393,9 @@ export async function importLegacy({ ids, months }, actor, scope) {
     const converting = new Set(list.map((p) => p.id));
     const panelParents = new Set((await Partner.findAll({ where: { id: list.map((p) => p.parentPartnerId).filter(Boolean), panelPlan: ["trial", "paid"] },
       attributes: ["id"], transaction })).map((p) => p.id));
-    const settings = await getPanelSettings(transaction);
     const now = new Date();
     for (const p of list) {
+      const settings = await getPanelSettings(p.ownerAdminId, transaction);
       const keepParent = p.parentPartnerId && (converting.has(p.parentPartnerId) || panelParents.has(p.parentPartnerId));
       const previous = { parentId: p.parentPartnerId, role: p.distributionRole, endsAt: p.endsAt, deviceLimit: p.deviceLimit,
         billingModel: p.billingModel, monthlyFeeCents: p.monthlyFeeCents, suspendPolicy: p.suspendPolicy };
