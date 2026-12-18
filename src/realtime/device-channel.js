@@ -18,6 +18,7 @@ import { isIP as checkIp } from 'node:net';
 import { claimRemoteCommandsForDevice, acknowledgeRemoteCommand } from './remote-control.service.js';
 import { Device } from '../db/models/index.js';
 import { normalizeDeviceAction, validDeviceAction, syncDeviceLists, executeDeviceAction } from './device-actions.service.js';
+import { parseVirtualInstallationId, sameInstallation } from '../modules/devices/device-identity.js';
 
 // Cabeçalho de IP somente é confiável quando a conexão vem do Nginx local.
 function clientIp(req) {
@@ -611,10 +612,18 @@ const MAC_RE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
 async function authorizeDeviceByMac(msg) {
   const mac = String(msg.mac || '').trim().toUpperCase();
   if (!MAC_RE.test(mac)) throw new Error('MAC inválido');
-  const device = await Device.findOne({ where: { mac }, attributes: ['id', 'mac', 'lastInstallationId'] });
+  const device = await Device.findOne({ where: { mac }, attributes: ['id', 'mac', 'platform', 'appId', 'clientAppId', 'lastInstallationId'] });
   if (!device) throw new Error('Aparelho desconhecido');
   const inst = typeof msg.installationId === 'string' ? msg.installationId.slice(0, 100) : '';
-  if (device.lastInstallationId && inst && device.lastInstallationId !== inst) throw new Error('Instalação diferente');
+  // Vale o MAC (o prefixo roku-/androidtv-/... é só o rótulo do app): a troca de roku- para androidtv- não pode derrubar o aparelho.
+  if (device.lastInstallationId && inst && !sameInstallation(device.lastInstallationId, inst)) throw new Error('Instalação diferente');
+  // O app informa quem ele é pelo prefixo; aparelhos antigos (registrados como roku-) passam a aparecer com a plataforma certa.
+  const parsed = parseVirtualInstallationId(inst);
+  if (parsed && parsed.compact === mac.replaceAll(':', '') && !device.clientAppId && device.platform !== parsed.platform) {
+    await device.update({ platform: parsed.platform, appId: `delta-tv-${parsed.platform}`, deviceKey: `${parsed.platform}:${mac}`, lastInstallationId: inst });
+  } else if (inst && parsed && device.lastInstallationId !== inst && !device.clientAppId) {
+    await device.update({ lastInstallationId: inst });
+  }
   return device;
 }
 
