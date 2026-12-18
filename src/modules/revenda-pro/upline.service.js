@@ -195,3 +195,61 @@ export async function resetResellerPassword(masterId, childId, password, actor) 
   await audit({ actor, action: "revenda.child.password-reset", entityType: "partner", entityId: child.id });
   return { ok: true };
 }
+
+/* ---------- Chat da rede: quem escreveu e ainda não foi lido ---------- */
+const unreadCache = new Map(); // viewerId -> { at, data }; o painel consulta a cada ~20 s, o DeltaChat não precisa ser perguntado mais que isso
+
+/** Mensagens não lidas por conversa (`upline-<idDaRevendaDeBaixo>`), lidas do DeltaChat. Sem chat configurado ou fora do ar: vazio. */
+async function unreadOf(viewer, childIds) {
+  if (!chatAvailable() || !childIds.length) return { available: chatAvailable(), unread: {} };
+  const hit = unreadCache.get(viewer.id);
+  if (hit && Date.now() - hit.at < 4000 && hit.ids === childIds.length) return hit.data;
+  let data;
+  try {
+    const response = await globalThis.fetch(`${env.deltaChatUrl}/api/integration/support/unread`, {
+      method: "POST", signal: AbortSignal.timeout(6000),
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.deltaChatSecret}` },
+      body: JSON.stringify({ viewer: { id: `partner:${viewer.id}`, name: viewer.name }, tickets: childIds.map((id) => `upline-${id}`) }),
+    });
+    const json = await response.json();
+    data = response.ok && json?.unread ? { available: true, unread: json.unread } : { available: false, unread: {} };
+  } catch { data = { available: false, unread: {} }; }
+  unreadCache.set(viewer.id, { at: Date.now(), data, ids: childIds.length });
+  if (unreadCache.size > 2000) unreadCache.delete(unreadCache.keys().next().value);
+  return data;
+}
+const directChildren = (masterId, term = "") => {
+  const where = { parentPartnerId: masterId, panelPlan: ["trial", "paid"], status: { [Op.ne]: "deleted" } };
+  if (term) where.name = { [Op.iLike]: `%${term.replace(/[\\%_]/g, "\\$&")}%` };
+  return Partner.findAll({ where, attributes: ["id", "name", "status"], order: [["name", "ASC"]], limit: 1000 });
+};
+const asItem = (id, name, u) => ({ id, name, unread: u?.unread ?? 0, preview: u?.preview ?? "", lastAt: u?.lastAt ?? null, from: u?.from ?? null });
+
+/** Lista do "Chat da rede": as revendas diretas, com as que escreveram primeiro. */
+export async function networkChat(masterId, { q = "" } = {}) {
+  const master = await loadPanelAccount(masterId);
+  const kids = await directChildren(masterId, q.trim());
+  const all = await directChildren(masterId);
+  const { available, unread } = await unreadOf(master, all.map((k) => k.id));
+  const data = kids.map((k) => asItem(k.id, k.name, unread[`upline-${k.id}`]))
+    .sort((a, b) => (b.unread > 0) - (a.unread > 0) || (b.lastAt ?? 0) - (a.lastAt ?? 0) || a.name.localeCompare(b.name, "pt-BR"));
+  return { data, chatAvailable: available, total: all.length, unread: Object.values(unread).reduce((n, u) => n + u.unread, 0) };
+}
+
+/** Para a bolinha do menu e o aviso do navegador: não lidas da rede (quem está abaixo) e da revenda de cima. */
+export async function chatSummary(partnerId) {
+  const me = await loadPanelAccount(partnerId);
+  const kids = await directChildren(partnerId);
+  const names = new Map(kids.map((k) => [k.id, k.name]));
+  const [net, up] = await Promise.all([
+    unreadOf(me, kids.map((k) => k.id)),
+    me.parentPartnerId ? unreadOf({ id: me.id, name: me.name }, [me.id]) : { unread: {} },
+  ]);
+  const items = Object.entries(net.unread).filter(([t]) => names.has(t.slice(7)))
+    .map(([t, u]) => ({ ...asItem(t.slice(7), names.get(t.slice(7)), u), lastSeq: u.lastSeq }));
+  const upItem = up.unread[`upline-${me.id}`];
+  return {
+    network: { unread: items.reduce((n, i) => n + i.unread, 0), items },
+    upline: upItem ? { unread: upItem.unread, preview: upItem.preview, lastAt: upItem.lastAt, lastSeq: upItem.lastSeq } : { unread: 0 },
+  };
+}

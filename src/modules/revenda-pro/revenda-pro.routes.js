@@ -124,6 +124,9 @@ router.post("/resellers/:id/password", profileSensitiveLimiter, noImpersonation,
 router.post("/resellers/:id/chat", stockWriteLimiter, noImpersonation, validate({ params: id }),
   async (req, res) => noStore(res).json(await upline.childChat(req.user.partnerId, req.valid.params.id)));
 /* ---------- Suporte com a revenda de cima (chat, WhatsApp, Telegram) ---------- */
+router.get("/support/network", validate({ query: z.object({ q: z.string().trim().max(60).default("") }) }),
+  async (req, res) => noStore(res).json(await upline.networkChat(req.user.partnerId, req.valid.query)));
+router.get("/support/chat-summary", async (req, res) => noStore(res).json(await upline.chatSummary(req.user.partnerId)));
 router.get("/support/upline", async (req, res) => noStore(res).json(await upline.uplineInfo(req.user.partnerId)));
 router.post("/support/upline/chat", stockWriteLimiter, noImpersonation, async (req, res) => noStore(res).json(await upline.uplineChat(req.user.partnerId)));
 router.post("/support/upline/:channel", stockWriteLimiter, noImpersonation, validate({ params: z.object({ channel: z.enum(["whatsapp", "telegram"]) }) }),
