@@ -143,6 +143,23 @@ export function broadcastDeviceHint({ topic = 'devices', activationId = null, de
     else safeSend(peer.ws, hintPacket(hint));
   }
   if (propagate) publishDeviceChange(hint);
+  // Sessão revogada (lista removida/bloqueada): derruba AGORA a conexão da lista, sem esperar a conferência periódica.
+  // A TV cai para o canal por MAC e já recebe o aviso de "session" para limpar a lista localmente.
+  if (topicKey === 'session' && activationId) void kickRevokedSessions(activationId);
+}
+
+async function kickRevokedSessions(activationId) {
+  try {
+    const targets = [...peers].filter(p => !isDevicePeer(p) && !isWhiteLabelPeer(p) && String(p.activationId) === String(activationId));
+    if (!targets.length) return;
+    const rows = await DeviceSession.findAll({
+      where: { id: { [Op.in]: targets.map(p => p.sessionId) }, revokedAt: null, expiresAt: { [Op.gt]: new Date() } },
+      attributes: ['id'], raw: true });
+    const valid = new Set(rows.map(r => String(r.id)));
+    for (const p of targets) if (!valid.has(String(p.sessionId))) {
+      setTimeout(() => { try { p.ws.close(1008, 'Session revoked'); } catch { /* já fechado */ } }, 400);
+    }
+  } catch (e) { console.warn('[device-ws] kick:', e.message); }
 }
 
 async function deliverCommands(peer) {
