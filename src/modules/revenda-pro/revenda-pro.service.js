@@ -85,8 +85,10 @@ export async function listAccounts({ ownerAdminId, role, q, page, pageSize }) {
   if (q) where[Op.or] = ["name", "contactEmail"].map((field) => ({ [field]: { [Op.iLike]: `%${q.replace(/[%_\\]/g, "")}%` } }));
   const { rows, count } = await Partner.findAndCountAll({ where, order: [["createdAt", "DESC"], ["id", "ASC"]], limit: pageSize, offset: (page - 1) * pageSize });
   const parents = new Map((await Partner.findAll({ where: { id: rows.map((p) => p.parentPartnerId).filter(Boolean) }, attributes: ["id", "name"] })).map((p) => [p.id, p.name]));
+  const owners = rows.map((p) => p.ownerAdminId).filter(Boolean);
+  const networks = new Map((owners.length ? await AdminUser.findAll({ where: { id: [...new Set(owners)] }, attributes: ["id", "name", "email"] }) : []).map((u) => [u.id, u.name || u.email]));
   const result = paged(await Promise.all(rows.map(async (p) => ({ ...(await accountView(p)), credits: await creditBalanceOf(p.id),
-    parentName: parents.get(p.parentPartnerId) ?? null }))), count, { page, pageSize });
+    parentName: parents.get(p.parentPartnerId) ?? null, networkName: networks.get(p.ownerAdminId ?? null) ?? 'DeltaTV' }))), count, { page, pageSize });
   return { ...result, meta: { ...result.meta, panelUrl: env.revendaProUrl } };
 }
 

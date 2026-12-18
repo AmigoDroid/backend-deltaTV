@@ -307,7 +307,7 @@ async function codeFor(targetId, provider, cache, transaction) {
 }
 
 /**
- * Passa clientes e aparelhos para outra conta da mesma rede sem tocar na TV: o aparelho continua no mesmo DNS e com o
+ * Passa clientes e aparelhos para outra conta (da mesma rede; entre redes, só o Superadmin) sem tocar na TV: o aparelho continua no mesmo DNS e com o
  * mesmo usuário. `macs` vazio = todos.
  */
 export async function migrateClients(sourceId, { targetId, macs }, actor, scope, { legacy = false, dryRun = false } = {}) {
@@ -316,7 +316,9 @@ export async function migrateClients(sourceId, { targetId, macs }, actor, scope,
     await execute(`SELECT pg_advisory_xact_lock(hashtext('revenda-pro:clients'))`, {}, transaction);
     const source = legacy ? await partnerSourceOf(sourceId, scope, transaction) : await accountOf(sourceId, scope, { transaction, lock: transaction.LOCK.UPDATE });
     const target = await accountOf(targetId, scope, { transaction, lock: transaction.LOCK.UPDATE });
-    if (source.ownerAdminId !== target.ownerAdminId) throw new AppError(409, "OTHER_NETWORK", "O destino precisa ser da mesma rede.");
+    // Entre redes diferentes só o Superadmin (scope indefinido) migra: um admin de rede nunca puxa clientes de outra rede.
+    const crossNetwork = (source.ownerAdminId ?? null) !== (target.ownerAdminId ?? null);
+    if (crossNetwork && scope !== undefined) throw new AppError(409, "OTHER_NETWORK", "O destino precisa ser da mesma rede. Só o Superadmin migra entre redes.");
     if (target.status !== "active") throw new AppError(409, "INVALID_STATE", "A conta de destino está bloqueada.");
 
     const wanted = macs?.length ? new Set(macs.map((m) => m.toUpperCase())) : null;
@@ -338,7 +340,7 @@ export async function migrateClients(sourceId, { targetId, macs }, actor, scope,
 
     if (dryRun) {
       const set = new Set(moving);
-      return { clients: clients.filter((c) => set.has(c.mac.trim())).length, devices: live.filter((a) => set.has(a.mac)).length, skipped: all.length - moving.length, macs: [], dryRun: true };
+      return { clients: clients.filter((c) => set.has(c.mac.trim())).length, devices: live.filter((a) => set.has(a.mac)).length, skipped: all.length - moving.length, crossNetwork, macs: [], dryRun: true };
     }
     const providers = new Map(), codes = new Map(), movingSet = new Set(moving);
     const sources = new Map((await PartnerProvider.findAll({ where: { partnerId: sourceId }, transaction })).map((p) => [p.id, p]));
@@ -353,8 +355,8 @@ export async function migrateClients(sourceId, { targetId, macs }, actor, scope,
       await client.update({ partnerId: targetId }, { transaction });
       moved++;
     }
-    const summary = { clients: moved, devices, skipped: all.length - moving.length };
-    await audit({ actor, action: legacy ? "revenda.partner.migrate" : "revenda.clients.migrate", entityType: "partner", entityId: sourceId, metadata: { targetId, ...summary, macs: moving.slice(0, 500) }, transaction });
+    const summary = { clients: moved, devices, skipped: all.length - moving.length, crossNetwork };
+    await audit({ actor, action: legacy ? "revenda.partner.migrate" : "revenda.clients.migrate", entityType: "partner", entityId: sourceId, metadata: { targetId, ...summary, fromNetwork: source.ownerAdminId ?? null, toNetwork: target.ownerAdminId ?? null, macs: moving.slice(0, 500) }, transaction });
     return { ...summary, macs: moving };
   });
   invalidate([sourceId]);
