@@ -28,6 +28,7 @@ import * as svc from "./revenda-pro.service.js";
 import * as tickets from "./tickets.service.js";
 import * as invites from "./invite.service.js";
 import * as reseller from "../devices/reseller-devices.service.js";
+import { broadcastRouter } from "../broadcast/broadcast.routes.js";
 import { queueRemoteCommand, remoteControlOverview } from "../../realtime/remote-control.service.js";
 import { overview as dnsOverview } from "../provider-monitor/monitor.service.js";
 import { providerQuality, recentQualityAlerts } from "../provider-monitor/quality.service.js";
@@ -238,6 +239,8 @@ router.post("/devices/:id/remove-list", macWriteLimiter,
     targetActivationId: req.valid.body.activationId, reason: req.valid.body.reason, actor: actorOf(req) })));
 // Controle remoto da TV (tudo pelo WebSocket da TV; sem WebSocket cai no long-poll HTTPS automaticamente).
 // Atualizar catálogo, limpar cache e enviar mensagem. "Apagar lista" é POST /devices/:id/remove-list (acima).
+// Comunicado em massa: SOMENTE as TVs da própria conta (o id vem do token; revendas abaixo não são afetadas).
+router.use("/broadcast", broadcastRouter(req => ({ global: false, partner: req.user.partnerId })));
 router.get("/devices/:id/remote", validate({ params: id }), async (req, res) =>
   noStore(res).json(await remoteControlOverview(req.valid.params.id, req.user.partnerId)));
 router.post("/devices/:id/remote", macWriteLimiter,

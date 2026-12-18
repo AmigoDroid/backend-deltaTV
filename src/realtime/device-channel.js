@@ -226,6 +226,16 @@ async function kickRevokedSessions(activationId) {
   } catch (e) { console.warn('[device-ws] kick:', e.message); }
 }
 
+/** Acorda as TVs conectadas que têm comando novo (envio em massa): escalonado para não sobrecarregar a VPS. */
+export function wakeDevices(deviceIds) {
+  const set = new Set(deviceIds.map(String)); let n = 0;
+  for (const peer of peers) {
+    if (isWhiteLabelPeer(peer) || !set.has(String(peer.deviceId))) continue;
+    const t = setTimeout(() => { if (peer.ws.readyState === WebSocket.OPEN) void deliverCommands(peer); }, Math.floor(n++ / 20) * 150);
+    t.unref?.();
+  }
+  return n;
+}
 async function deliverCommands(peer) {
   if (peer.fetchingCommands || peer.ws.readyState !== WebSocket.OPEN) return;
   peer.fetchingCommands = true;

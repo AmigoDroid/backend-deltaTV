@@ -17,6 +17,7 @@ import { adminHelpRoutes } from "./help/help.routes.js";
 import { adminRouter as whiteLabelApps } from "./white-label/white-label.routes.js";
 import platformSettings from "./settings/platform-settings.routes.js";
 import { Router } from "express";
+import { broadcastRouter } from "./broadcast/broadcast.routes.js";
 import { systemRoutes } from "./system/system.routes.js";
 import { adminServerMonitor } from "./provider-monitor/visibility.routes.js";
 import { adminNotificationRoutes } from "./notifications/notification.routes.js";
@@ -60,6 +61,9 @@ router.use('/partners/:id/emergency-dns',requirePermission('partners:write'),
     if(!p||p.status==='deleted')throw new AppError(404,'NOT_FOUND','Parceiro não encontrado.');
     return p.id;
   }));
+// Comunicado geral: só o superadmin envia para TODAS as TVs de TODAS as redes.
+router.use("/broadcast", (req, _res, next) => { if (req.user?.role !== "superadmin") throw new AppError(403, "FORBIDDEN", "Exclusivo do superadmin."); next(); },
+  broadcastRouter(() => ({ global: true, partner: null })));
 router.use("/finance-networks",superadminFinance);
 router.use("/revenda-pro",superadminRevenda);
 router.use("/payment-gateways",adminPaymentGateways);
