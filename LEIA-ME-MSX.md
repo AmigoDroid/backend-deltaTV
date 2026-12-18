@@ -48,3 +48,9 @@ Extraia este ZIP sobre a raiz do `backend-deltaTV` (preserva `src/`, `nginx/`, `
 - Novo comando remoto `clear-cache` (exige app Roku build 155 / realtime build 70).
 - Editar um DNS agora: limpa o cache do catálogo Xtream, esquece rotas fixadas daquele provedor e envia o aviso `dns-changed` às TVs da conta.
 - WebSocket: queda só após ~2 min sem nenhum quadro da TV (antes: 1 ping sem pong em 30 s).
+
+## v1.22.0 — Canal WebSocket por MAC
+- A TV conecta em `/ws/device` com `{type:"auth",mode:"device",mac,installationId}` mesmo sem lista, expirada ou cancelada (só aparelhos já registrados). Recebe avisos `devices`/`reconnect`/`session` e comandos de aparelho (`show-message`, `reset-app`, `clear-cache`, `refresh-catalog`) e confirma (ack) pelo mesmo canal.
+- Salvar/alterar uma ativação dispara o aviso `devices` ao aparelho (a TV sem lista busca a lista na hora).
+- Novo comando `reset-app` (Revenda Pro e demais painéis): apaga os dados do app na TV.
+- Proxy TMDB passou a aceitar `trending/*`, `movie|tv/popular|top_rated` (corrige VALIDATION_ERROR no /tmdb).

@@ -19,10 +19,10 @@ import { getSettings } from '../modules/clients/expiry-notice.service.js';
 import { previewExpiryNotice } from '../modules/clients/expiry-notice.rules.js';
 
 const read = (sql, replacements) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
-const commands = new Set(['refresh-catalog', 'switch-list', 'disconnect', 'sync-access', 'ping', 'diagnose', 'show-message', 'set-telemetry', 'failover', 'test-expiry-notice', 'clear-cache']);
+const commands = new Set(['refresh-catalog', 'switch-list', 'disconnect', 'sync-access', 'ping', 'diagnose', 'show-message', 'set-telemetry', 'failover', 'test-expiry-notice', 'clear-cache', 'reset-app']);
 const v51Commands = new Set(['diagnose','show-message','set-telemetry','failover']);
 const v55Commands = new Set(['test-expiry-notice']);
-const v70Commands = new Set(['clear-cache']);
+const v70Commands = new Set(['clear-cache', 'reset-app']);
 const resultStatuses = new Set(['executed', 'failed', 'refused']);
 const maxMinutes = 3;
 
@@ -100,11 +100,11 @@ export async function queueRemoteCommand({ activationId, type, targetActivationI
   } });
   await audit({ actor, action: 'device.remote.command', entityType: 'activation', entityId: activationId,
     metadata: { commandId: id, type, targetActivationId: type === 'switch-list' ? targetActivationId : null, ...(type === 'test-expiry-notice' ? { testDaysLeft: payload.daysLeft } : {}) } });
-  broadcastDeviceHint({ topic: 'remote-command', activationId });
+  broadcastDeviceHint({ topic: 'remote-command', activationId, deviceId: source.device_id });
   // Reentrega o AVISO, não o comando: o ACK continua idempotente no banco.
   // Ajuda quando uma notificação WSS ou long-poll se perde durante reconexão.
   for (const delay of [25000, 60000, 115000]) {
-    const t = setTimeout(() => broadcastDeviceHint({ topic: 'remote-command', activationId }), delay);
+    const t = setTimeout(() => broadcastDeviceHint({ topic: 'remote-command', activationId, deviceId: source.device_id }), delay);
     t.unref?.();
   }
   return { id, type, status: 'pending', expiresAt: new Date(Date.now() + maxMinutes * 60_000) };
@@ -126,6 +126,20 @@ export async function claimRemoteCommands(activationId, transport = 'https') {
     { activationId, transport: String(transport).slice(0, 24) });
 }
 
+/** Fila por APARELHO: usada pela conexão por MAC (TV sem lista). Só comandos que não dependem de sessão. */
+export async function claimRemoteCommandsForDevice(deviceId, transport = 'wss') {
+  return read(`WITH chosen AS (
+      SELECT id FROM device_remote_commands
+      WHERE device_id=:deviceId AND expires_at>now() AND type IN ('show-message','reset-app','clear-cache','refresh-catalog')
+        AND (status='pending' OR (status='delivered' AND delivered_at<now()-interval '20 seconds'))
+      ORDER BY created_at ASC LIMIT 4 FOR UPDATE SKIP LOCKED
+    ) UPDATE device_remote_commands d
+      SET status='delivered', delivered_at=now(), updated_at=now(), delivery_count=delivery_count+1, transport=:transport
+      FROM chosen WHERE d.id=chosen.id
+      RETURNING d.id, d.type, d.payload, d.target_activation_id AS "targetActivationId", d.expires_at AS "expiresAt"`,
+    { deviceId, transport: String(transport).slice(0, 24) });
+}
+
 const safeResult = input => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const allowed = ['rttMs','networkUp','osMajor','transport','failoverAccepted','originRttMs','originHttpStatus'];
@@ -138,19 +152,20 @@ const safeResult = input => {
   }
   return output;
 };
-export async function acknowledgeRemoteCommand({ id, activationId, status, errorCode = null, result = null }) {
+export async function acknowledgeRemoteCommand({ id, activationId = null, deviceId = null, status, errorCode = null, result = null }) {
+  const scopeSql = activationId ? 'activation_id=:activationId' : 'device_id=:deviceId';
   if (!resultStatuses.has(status)) throw new AppError(422, 'INVALID_ACK', 'Resultado de comando inválido.');
   const [updated] = await read(`UPDATE device_remote_commands SET
       status=:status, error_code=:errorCode, result=CAST(:result AS jsonb), executed_at=now(), updated_at=now()
-    WHERE id=:id AND activation_id=:activationId AND expires_at>now()
+    WHERE id=:id AND ${scopeSql} AND expires_at>now()
       AND status='delivered'
-    RETURNING id,type,status`, { id, activationId, status, errorCode, result: result ? JSON.stringify(safeResult(result)) : null });
+    RETURNING id,type,status`, { id, activationId, deviceId, status, errorCode, result: result ? JSON.stringify(safeResult(result)) : null });
   if (!updated) {
-    const [existing] = await read(`SELECT status FROM device_remote_commands WHERE id=:id AND activation_id=:activationId`, { id, activationId });
+    const [existing] = await read(`SELECT status FROM device_remote_commands WHERE id=:id AND ${scopeSql}`, { id, activationId, deviceId });
     if (existing?.status === status) return { ok: true, duplicate: true };
     throw new AppError(409, 'COMMAND_NOT_DELIVERED', 'Comando inexistente, expirado ou não entregue.');
   }
-  if (updated.type === 'disconnect' && status === 'executed') {
+  if (updated.type === 'disconnect' && status === 'executed' && activationId) {
     // O ACK é enviado ANTES de a TV apagar seus tokens. Impede reuso após o logout.
     await DeviceSession.update({ revokedAt: new Date() }, { where: { activationId, revokedAt: null } });
     broadcastDeviceHint({ topic: 'session', activationId });

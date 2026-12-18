@@ -32,13 +32,14 @@ async function connect() {
       if (msg.origin === origin || typeof msg.topic !== 'string' || msg.topic.length > 32) return;
       if (msg.activationId != null && !/^[0-9a-f-]{36}$/i.test(msg.activationId)) return;
       if (msg.partnerId != null && !/^[0-9a-f-]{36}$/i.test(msg.partnerId)) return;
+      if (msg.deviceId != null && !/^[0-9a-f-]{36}$/i.test(msg.deviceId)) return;
       if (msg.providerId != null && (msg.topic !== 'dns-failover' || !/^[0-9a-f-]{36}$/i.test(msg.providerId))) return;
       if (msg.codeId != null && (!['dns-emergency','dns-emergency-end'].includes(msg.topic) || !/^[0-9a-f-]{36}$/i.test(msg.codeId))) return;
       if (msg.message != null && (typeof msg.message !== 'string' || msg.message.length > 300)) return;
       if (msg.expiresAt != null && (typeof msg.expiresAt !== 'string' || !Number.isFinite(Date.parse(msg.expiresAt)))) return;
       onEvent?.({ providerId: msg.topic === 'dns-failover' ? msg.providerId ?? null : null, topic: msg.topic, activationId: msg.activationId ?? null,
         codeId: msg.codeId ?? null, message:msg.message ?? null, expiresAt:msg.expiresAt ?? null,
-        partnerId: msg.partnerId ?? null,
+        partnerId: msg.partnerId ?? null, deviceId: msg.deviceId ?? null,
         priority: msg.priority === 'targeted' ? 'targeted' : 'global' });
     } catch { /* malformed notifications ignored */ }
   });
@@ -57,10 +58,10 @@ async function connect() {
   try { await client.connect(); await client.query(`LISTEN ${CHANNEL}`); retryMs = 3000; }
   catch (err) { console.warn('[device-change-bus] LISTEN unavailable:', err.message); lost(); }
 }
-export function publishDeviceChange({ topic, activationId = null, partnerId = null, providerId = null, codeId = null, message = null, expiresAt = null, priority = 'global' }) {
+export function publishDeviceChange({ topic, activationId = null, deviceId = null, partnerId = null, providerId = null, codeId = null, message = null, expiresAt = null, priority = 'global' }) {
   if (closed) return;
   const payload = JSON.stringify({ origin, topic: String(topic).slice(0, 32),
-    activationId, partnerId, providerId: topic === 'dns-failover' ? providerId : null,
+    activationId, partnerId, deviceId, providerId: topic === 'dns-failover' ? providerId : null,
     codeId: ['dns-emergency','dns-emergency-end'].includes(topic) ? codeId : null,
     message: ['dns-emergency','dns-device'].includes(topic) ? String(message || '').slice(0,300) : null,
     expiresAt: ['dns-emergency','dns-device'].includes(topic) ? expiresAt : null,

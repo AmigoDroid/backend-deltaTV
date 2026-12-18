@@ -242,7 +242,7 @@ router.get("/devices/:id/remote", validate({ params: id }), async (req, res) =>
   noStore(res).json(await remoteControlOverview(req.valid.params.id, req.user.partnerId)));
 router.post("/devices/:id/remote", macWriteLimiter,
   validate({ params: id, body: z.object({
-    type: z.enum(["refresh-catalog", "clear-cache", "show-message", "sync-access", "ping"]),
+    type: z.enum(["refresh-catalog", "clear-cache", "reset-app", "show-message", "sync-access", "ping"]),
     note: z.string().trim().max(180).optional(), targetActivationId: z.string().uuid().optional() }).strict() }),
   async (req, res) => noStore(res).status(202).json(await queueRemoteCommand({ activationId: req.valid.params.id,
     ...req.valid.body, actor: actorOf(req), partnerId: req.user.partnerId })));

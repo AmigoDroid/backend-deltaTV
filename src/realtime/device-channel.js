@@ -15,6 +15,8 @@ import { env } from '../config/env.js';
 import { publishDeviceChange } from './change-bus.js';
 import { deviceOnline, livePlayback } from './live-snapshot.js';
 import { isIP as checkIp } from 'node:net';
+import { claimRemoteCommandsForDevice, acknowledgeRemoteCommand } from './remote-control.service.js';
+import { Device } from '../db/models/index.js';
 import { normalizeDeviceAction, validDeviceAction, syncDeviceLists, executeDeviceAction } from './device-actions.service.js';
 
 // Cabeçalho de IP somente é confiável quando a conexão vem do Nginx local.
@@ -73,7 +75,9 @@ function safeSend(ws, payload) {
   ws.send(JSON.stringify(payload));
   return true;
 }
-function isRelevant(hint, activationId, partnerId, codeId) {
+function isRelevant(hint, activationId, partnerId, codeId, deviceId = null) {
+  // Aviso dirigido a UMA TV (pelo aparelho): vale para qualquer conexão dela, com ou sem lista.
+  if (hint.deviceId) return !!deviceId && String(hint.deviceId) === String(deviceId);
   if (hint.codeId && String(hint.codeId) !== String(codeId)) return false;
   if (hint.activationId && String(hint.activationId) !== String(activationId)) return false;
   if (hint.partnerId && String(hint.partnerId) !== String(partnerId)) return false;
@@ -84,6 +88,9 @@ function isRelevant(hint, activationId, partnerId, codeId) {
 const WL_HINT_TOPICS = new Set(['dns-failover', 'dns-emergency', 'dns-emergency-end', 'reconnect']);
 const whiteLabelChannel = () => import('./white-label-channel.js');
 const isWhiteLabelPeer = peer => peer?.kind === 'wl';
+const isDevicePeer = peer => peer?.kind === 'dev';
+// Avisos aceitos pela conexão por MAC (nunca DNS/telemetria/listas de outra rede).
+const DEVICE_TOPICS = new Set(['reconnect', 'devices', 'session', 'remote-command', 'activations']);
 function hintPacket(hint) {
   return { type: hint.topic === 'remote-command' ? 'command-ready' : 'check-status',
     topic: hint.topic, scope: hint.priority === 'targeted' ? 'targeted' : 'global',
@@ -102,7 +109,7 @@ function readHints(since, aid, partnerId, codeId) {
 const COALESCE_MS = 2500;
 const lastBroadcast = new Map();
 function coalesced(hint) {
-  if (hint.activationId || hint.topic === 'remote-command') return false;
+  if (hint.activationId || hint.deviceId || hint.topic === 'remote-command') return false;
   const key = [hint.topic, hint.partnerId, hint.codeId, hint.providerId].join('|');
   const now = Date.now();
   if (lastBroadcast.size > 500) for (const [k, t] of lastBroadcast) if (now - t > COALESCE_MS) lastBroadcast.delete(k);
@@ -111,20 +118,26 @@ function coalesced(hint) {
   return false;
 }
 
-export function broadcastDeviceHint({ topic = 'devices', activationId = null, partnerId = null, providerId = null, codeId = null, message = null, expiresAt = null, priority = null } = {}, propagate = true) {
+export function broadcastDeviceHint({ topic = 'devices', activationId = null, deviceId = null, partnerId = null, providerId = null, codeId = null, message = null, expiresAt = null, priority = null } = {}, propagate = true) {
   // The notification is a hint, never an authorization or a copy of a list.
   const topicKey = String(topic).slice(0, 32);
   if (coalesced({ topic: topicKey, activationId, partnerId, codeId, providerId })) return;
   sequence++;
-  const hint = { seq: sequence, topic: String(topic).slice(0, 32), activationId, partnerId,
+  const hint = { seq: sequence, topic: String(topic).slice(0, 32), activationId, deviceId, partnerId,
     providerId: topic === 'dns-failover' ? providerId : null,
     codeId: ['dns-emergency','dns-emergency-end'].includes(topic) ? codeId : null,
     message: ['dns-emergency','dns-device'].includes(topic) ? String(message || '').slice(0,300) : null,
     expiresAt: ['dns-emergency','dns-device'].includes(topic) ? expiresAt : null,
-    priority: priority || (activationId ? 'targeted' : 'global') };
+    priority: priority || (activationId || deviceId ? 'targeted' : 'global') };
   recent.push(hint);
   if (recent.length > 256) recent.shift();
-  for (const peer of peers) if (isRelevant(hint, peer.activationId, peer.partnerId, peer.codeId)) {
+  for (const peer of peers) if (isRelevant(hint, peer.activationId, peer.partnerId, peer.codeId, peer.deviceId)) {
+    if (isDevicePeer(peer)) {
+      // Conexão só por MAC (sem lista): recebe apenas avisos que não dependem de sessão.
+      if (!DEVICE_TOPICS.has(hint.topic)) continue;
+      if (hint.topic === 'remote-command') void deliverCommands(peer); else safeSend(peer.ws, hintPacket(hint));
+      continue;
+    }
     if (isWhiteLabelPeer(peer)) { if (WL_HINT_TOPICS.has(hint.topic)) safeSend(peer.ws, hintPacket(hint)); continue; }
     if (hint.topic === 'remote-command' && Number(peer.build) >= 66) void deliverCommands(peer);
     else safeSend(peer.ws, hintPacket(hint));
@@ -136,7 +149,9 @@ async function deliverCommands(peer) {
   if (peer.fetchingCommands || peer.ws.readyState !== WebSocket.OPEN) return;
   peer.fetchingCommands = true;
   try {
-    const result = await executeDeviceAction(peer, {type:'commands-get'});
+    const result = isDevicePeer(peer)
+      ? { type: 'remote-commands', commands: await claimRemoteCommandsForDevice(peer.deviceId, 'wss') }
+      : await executeDeviceAction(peer, {type:'commands-get'});
     if (result.commands?.length) safeSend(peer.ws, result);
   } catch (e) { console.warn('[device-ws] command delivery:', e.message); }
   finally { peer.fetchingCommands = false; }
@@ -219,6 +234,22 @@ export function createDeviceWebSocketServer() {
             safeSend(ws, { type: 'check-status', topic: 'reconnect', scope: 'global' });
             return;
           }
+          if (msg.mode === 'device') {
+            // Conexão pelo MAC: funciona sem lista, com lista expirada ou cancelada. Só recebe avisos/comandos de aparelho.
+            const dev = await authorizeDeviceByMac(msg);
+            if (ws.readyState !== WebSocket.OPEN) return;
+            peer = { kind: 'dev', deviceId: dev.id, activationId: null, partnerId: null, codeId: null, tokenExp: Infinity, sessionId: null,
+              ws, alive: true, lastSeen: Date.now(), build: String(msg.build || '').slice(0, 16), lastProbe: Date.now(), pendingProbe: null,
+              pendingActions: 0, rateWindowAt: Date.now(), rateCount: 0, fetchingCommands: false };
+            peers.add(peer);
+            if (pending) { pendingAuth--; pending = false; }
+            touchDevice(peer.deviceId);
+            clearTimeout(timeout);
+            safeSend(ws, { type: 'ready', transport: 'websocket', mode: 'device', heartbeatSeconds: 45, sequence });
+            void deliverCommands(peer);
+            safeSend(ws, { type: 'check-status', topic: 'reconnect', scope: 'global' });
+            return;
+          }
           const auth = await authorizeDevice(msg.token);
           if (ws.readyState !== WebSocket.OPEN) return;
           peer = { ...auth, ws, alive: true, lastSeen: Date.now(), build: String(msg.build || '').slice(0,16),
@@ -239,6 +270,24 @@ export function createDeviceWebSocketServer() {
       }
       peer.alive = true; peer.missed = 0; // qualquer quadro recebido prova que a TV está viva (nem todo Roku responde ao ping do protocolo)
       if (Date.now() >= peer.tokenExp) { ws.close(1008, 'Token expired'); return; }
+      if (isDevicePeer(peer)) {
+        if (msg?.type === 'heartbeat') {
+          if (Date.now() - peer.lastSeen > 15000) { peer.lastSeen = Date.now(); touchDevice(peer.deviceId); }
+          safeSend(ws, { type: 'heartbeat-ack' });
+        } else if (msg?.type === 'ping') safeSend(ws, { type: 'pong' });
+        else if (msg?.type === 'latency-reply' || msg?.type === 'expiry-get') { /* sem medição/aviso por MAC */ }
+        else if (msg?.type === 'commands-get') void deliverCommands(peer);
+        else if (msg?.type === 'action' && msg.action === 'ack' && validDeviceAction(msg)) {
+          const now = Date.now();
+          if (now - peer.rateWindowAt > 10000) { peer.rateWindowAt = now; peer.rateCount = 0; }
+          if (++peer.rateCount > 30) { ws.close(1008, 'Rate limit'); return; }
+          try {
+            const r = await acknowledgeRemoteCommand({ id: msg.commandId, deviceId: peer.deviceId, status: msg.status, errorCode: msg.errorCode || null, result: msg.result || null });
+            safeSend(ws, { type: 'action-result', action: 'ack', commandId: msg.commandId, result: r });
+          } catch (e) { safeSend(ws, { type: 'action-error', action: 'ack', commandId: msg.commandId || null, code: String(e.code || 'DENIED') }); }
+        } else ws.close(1008, 'Unsupported action');
+        return;
+      }
       if (isWhiteLabelPeer(peer)) {
         // Somente-avisos: nada de presença, telemetria, ações ou listas.
         if (msg?.type === 'heartbeat') safeSend(ws, { type: 'heartbeat-ack' });
@@ -303,7 +352,7 @@ export function createDeviceWebSocketServer() {
       p.alive = false;
       try {
         p.ws.ping();
-        if (Date.now() - p.lastProbe >= 120000) {
+        if (!isDevicePeer(p) && Date.now() - p.lastProbe >= 120000) {
           const nonce = String(Date.now()) + ':' + Math.random().toString(36).slice(2, 12);
           p.pendingProbe = { nonce, sentAt: Date.now() };
           p.lastProbe = Date.now();
@@ -315,7 +364,7 @@ export function createDeviceWebSocketServer() {
     rechecking = true;
     try {
       const open = [...peers].filter(p => p.ws.readyState === WebSocket.OPEN);
-      const active = open.filter(p => !isWhiteLabelPeer(p));
+      const active = open.filter(p => !isWhiteLabelPeer(p) && !isDevicePeer(p));
       const wlPeers = open.filter(isWhiteLabelPeer);
       if (wlPeers.length) {
         try {
@@ -455,3 +504,26 @@ export async function legacyPoll(req, res) {
   }
   return res.json({ ok: true, sequence, hints });
 }
+
+
+const MAC_RE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
+/** Autoriza a conexão por MAC. O MAC identifica a TV (mesma confiança do /register); se o servidor já conhece a instalação, ela precisa coincidir. */
+async function authorizeDeviceByMac(msg) {
+  const mac = String(msg.mac || '').trim().toUpperCase();
+  if (!MAC_RE.test(mac)) throw new Error('MAC inválido');
+  const device = await Device.findOne({ where: { mac }, attributes: ['id', 'mac', 'lastInstallationId'] });
+  if (!device) throw new Error('Aparelho desconhecido');
+  const inst = typeof msg.installationId === 'string' ? msg.installationId.slice(0, 100) : '';
+  if (device.lastInstallationId && inst && device.lastInstallationId !== inst) throw new Error('Instalação diferente');
+  return device;
+}
+
+// Lista nova / lista alterada para um aparelho: a TV (mesmo sem lista) busca na hora, sem esperar o polling.
+Activation.addHook('afterSave', (a) => {
+  try {
+    if (!a?.deviceId || a.status === 'revoked') return;
+    if (a.isNewRecord || a.changed?.('status') || a.changed?.('credentialsEnc') || a.changed?.('playlistUrlEnc') || a.changed?.('licenseId') || a.changed?.('grantedLicenseId')) {
+      broadcastDeviceHint({ topic: 'devices', deviceId: a.deviceId });
+    }
+  } catch { /* aviso é opcional */ }
+});
