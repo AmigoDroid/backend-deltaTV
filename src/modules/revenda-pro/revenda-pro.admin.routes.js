@@ -92,6 +92,10 @@ workspaceRevenda.post("/masters", validate({ body: newAccountBody }), async (req
   res.status(201).json(await svc.createMaster(req.valid.body, actorOf(req),
     { ownerAdminId: req.networkOwnerId, limits: req.user.role === "admin" ? req.user.networkLimits : {} }));
 });
+workspaceRevenda.put("/accounts/:id/house", validate({ params: id, body: z.object({ enabled: z.boolean() }).strict() }), async (req, res) => {
+  titular(req);
+  res.json(await svc.setHouseAccount(req.valid.params.id, req.valid.body.enabled, actorOf(req), ownNetwork(req)));
+});
 workspaceRevenda.put("/accounts/:id/price", validate({ params: id, body: priceBody }), async (req, res) => {
   titular(req);
   res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body, actorOf(req), ownNetwork(req)));

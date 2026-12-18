@@ -266,9 +266,10 @@ export async function setAccountPrice(id, { priceCents, feeCents, priceTiers }, 
 
 /** Superadmin marca (ou desmarca) uma conta do topo como "minha conta": painel sempre ativo, sem mensalidade nem créditos,
  *  e a rede dela paga pelos meios de pagamento da DeltaTV. */
-export async function setHouseAccount(id, enabled, actor) {
+export async function setHouseAccount(id, enabled, actor, scope) {
   const out = await sequelize.transaction(async (transaction) => {
     const p = await loadPanelAccount(id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (scope !== undefined && p.ownerAdminId !== scope) throw notFound("Revenda"); // admin de rede só marca contas da própria rede
     if (p.parentPartnerId) throw new AppError(422, "HOUSE_TOP_ONLY", "Só uma conta do topo da rede (sem revenda acima) pode ser sua conta própria.");
     if (p.distributionRole !== "master") throw new AppError(422, "MASTER_REQUIRED", "A conta própria precisa ser Master.");
     if (Boolean(p.revendaHouse) === Boolean(enabled)) return p;
