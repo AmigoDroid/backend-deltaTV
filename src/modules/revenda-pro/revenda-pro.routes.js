@@ -32,6 +32,8 @@ import { queueRemoteCommand, remoteControlOverview } from "../../realtime/remote
 import { overview as dnsOverview } from "../provider-monitor/monitor.service.js";
 import { providerQuality, recentQualityAlerts } from "../provider-monitor/quality.service.js";
 import { PartnerProvider, ProviderHealthEvent } from "../../db/models/index.js";
+import { sequelize } from "../../db/sequelize.js";
+import { QueryTypes } from "sequelize";
 
 /**
  * Painel de Revenda (/api/v1/revenda-pro). O ID da conta vem SEMPRE do token. Sem os recursos avançados do painel do
@@ -210,7 +212,18 @@ router.get("/devices/presence", async (req, res) =>
   noStore(res).json({ online: await countOnlineForPartner(req.user.partnerId), windowSeconds: env.presenceWindowSeconds }));
 router.get("/devices", validate({ query: z.object({ ...pageQuery, q: z.string().max(40).optional(), online: z.enum(["true", "false"]).optional(),
   status: z.enum(["active", "blocked", "revoked"]).optional(), showRemoved: z.enum(["true", "false"]).transform((v) => v === "true").optional() }) }),
-async (req, res) => res.json(await devices.listActivations(req.valid.query, scope(req))));
+async (req, res) => {
+  const out = await devices.listActivations(req.valid.query, scope(req));
+  // Nome do cliente (cadastro da revenda) ao lado do MAC.
+  const macs = [...new Set((out.data || []).map((a) => String(a.mac || "").trim().toUpperCase()).filter(Boolean))];
+  if (macs.length) {
+    const rows = await sequelize.query(`SELECT upper(trim(mac)) AS mac, name FROM reseller_clients WHERE partner_id=:p AND upper(trim(mac)) IN (:macs)`,
+      { replacements: { p: req.user.partnerId, macs }, type: QueryTypes.SELECT });
+    const names = new Map(rows.map((r) => [r.mac, r.name]));
+    for (const a of out.data) a.clientName = names.get(String(a.mac || "").trim().toUpperCase()) || null;
+  }
+  res.json(out);
+});
 const bulkIds = z.array(z.string().uuid()).min(1).max(100).refine((v) => new Set(v).size === v.length, "IDs duplicados");
 for (const action of ["revoke", "delete"]) {
   router.post(`/devices/bulk-${action}`, macWriteLimiter, validate({ body: z.object({ ids: bulkIds, reason: z.string().trim().min(3).max(500),
