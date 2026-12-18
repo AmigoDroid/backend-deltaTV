@@ -13,7 +13,7 @@ import { createInfinitePay, normalizeHandle, HANDLE_RE } from "../distribution/g
 import * as pix from "../pix/pix.service.js";
 import { normalizeNetworkLimits } from "../admin-workspaces/permissions.js";
 import { getPanelSettings } from "./settings.service.js";
-import { canManageNetwork, renewalEnd, priceFor, feeFor, isTopAccount, unitPriceFor, canBuyCredits } from "./panel.policy.js";
+import { isHouse, canManageNetwork, renewalEnd, priceFor, feeFor, isTopAccount, unitPriceFor, canBuyCredits } from "./panel.policy.js";
 import { creditBalanceOf } from "../credits/credit-ledger.js";
 import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { clearContractAccessCache } from "../access/access.service.js";
@@ -91,6 +91,12 @@ export async function payeeOf(partner) {
     return { ...payment, seller: null, name: owner?.name ?? "DeltaTV", phone: null };
   }
   const seller = await Partner.findByPk(partner.parentPartnerId);
+  if (isHouse(seller)) {
+    // Quem está abaixo de uma conta própria paga pelos meios de pagamento da DeltaTV (a rede, não a revenda).
+    const networkId = networkIdOf(partner.ownerAdminId);
+    const owner = partner.ownerAdminId ? await AdminUser.findByPk(partner.ownerAdminId, { attributes: ["name"] }) : null;
+    return { ...(await paymentOf(networkId)), seller: null, name: owner?.name ?? "DeltaTV", phone: null };
+  }
   const payment = await paymentOf(seller.id);
   const canSell = seller.distributionRole === "master" && seller.status === "active" && canManageNetwork(seller);
   return { ...payment, ready: payment.ready && canSell, seller, name: seller.name, phone: seller.contactPhone };
@@ -177,6 +183,7 @@ const receiverOfOrder = (order) => order.seller_partner_id ?? order.network_id;
  */
 export async function createOrder({ partner, user, actor, credits, kind: wanted }) {
   if (["cancelled", "blocked"].includes(partner.status)) throw new AppError(409, "INVALID_STATE", "Este cadastro não pode fazer pagamentos.");
+  if (isHouse(partner)) throw new AppError(422, "HOUSE_ACCOUNT", "Esta é uma conta própria da DeltaTV: não paga mensalidade nem compra créditos.");
   const top = isTopAccount(partner), buys = canBuyCredits(partner);
   if (wanted === "monthly" && !top) throw new AppError(422, "MONTHLY_NOT_AVAILABLE", "A mensalidade é cobrada só do Master principal.");
   // Para o Master principal, `credits` é a quantidade de meses quando o pedido é de mensalidade.
@@ -191,7 +198,7 @@ export async function createOrder({ partner, user, actor, credits, kind: wanted 
   const { row, method, ready, seller, name } = await payeeOf(partner);
   if (!ready) throw new AppError(422, "PAYMENT_NOT_CONFIGURED", `${seller ? name : "Sua rede"} ainda não recebe por aqui. Fale com quem está acima de você.`);
   if (method === "platform") {
-    const charge = kind === "monthly"
+    const charge = kind !== "credits"
       ? await pix.createPanelCharge({ partner, user, actor, months: credits })
       : await pix.createCreditCharge({ partner, user, actor, credits });
     return { ...pix.chargeView(charge), method, kind, credits };
@@ -259,7 +266,7 @@ async function settle(id, { actor, decidedBy = null, from, automatic = false }) 
     if (!from.includes(o.status)) throw new AppError(409, "INVALID_STATE", "Este pedido não pode mais ser confirmado.");
     const by = { id: null, name: actor?.name ?? "Admin" };
     const code = o.id.slice(0, 8);
-    if (o.kind === "monthly") {
+    if (o.kind === "monthly" || (o.kind === "renewal" && !o.seller_partner_id)) {
       const buyer = await Partner.findByPk(o.partner_id, { transaction, lock: transaction.LOCK.UPDATE });
       const settings = await getPanelSettings(buyer.ownerAdminId, transaction);
       await buyer.update({ endsAt: renewalEnd(buyer, o.credits), panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null }, { transaction });

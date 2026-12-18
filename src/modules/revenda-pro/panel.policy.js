@@ -72,3 +72,6 @@ export function addCalendarMonths(date, months) {
 export function renewalEnd(partner, months, now = new Date()) {
   return addCalendarMonths(panelState(partner, now) === "disabled" ? now : partner.endsAt, months);
 }
+
+/** "Conta própria" do dono da plataforma: não paga mensalidade nem crédito; a rede dela paga pela DeltaTV. */
+export const isHouse = (partner) => Boolean(partner?.revendaHouse);

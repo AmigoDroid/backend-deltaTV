@@ -46,6 +46,10 @@ superadminRevenda.post("/masters", validate({ body: newAccountBody }), async (re
 superadminRevenda.post("/accounts/:id/grant-months", validate({ params: id, body: z.object({ months: z.number().int().min(1).max(36) }).strict() }),
   async (req, res) => res.json(await svc.grantMonths(req.valid.params.id, req.valid.body.months, actorOf(req))));
 
+// "Minha conta": sem mensalidade nem créditos, e a rede dela paga pela DeltaTV.
+superadminRevenda.put("/accounts/:id/house", noImpersonationRoute, validate({ params: id, body: z.object({ enabled: z.boolean() }).strict() }),
+  async (req, res) => res.json(await svc.setHouseAccount(req.valid.params.id, req.valid.body.enabled, actorOf(req))));
+
 // Preço combinado com uma conta; null volta ao valor padrão da rede dela.
 superadminRevenda.put("/accounts/:id/price", noImpersonationRoute, validate({ params: id, body: priceBody }),
   async (req, res) => res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body, actorOf(req))));

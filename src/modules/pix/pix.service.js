@@ -190,7 +190,9 @@ export async function createCreditCharge({ partner, user, actor, credits }) {
 export async function createPanelCharge({ partner, user, actor, months }) {
   const provider = await getProvider();
   assertCanPay(partner);
-  if (!partner.panelPlan || !isTopAccount(partner)) throw new AppError(422, "MONTHLY_NOT_AVAILABLE", "A mensalidade é cobrada só do Master principal.");
+  // Mensalidade: o Master principal paga à DeltaTV; quem está abaixo de uma conta própria também (a conta própria não recebe).
+  const parent = partner.parentPartnerId ? await Partner.findByPk(partner.parentPartnerId, { attributes: ["id", "revendaHouse"] }) : null;
+  if (!partner.panelPlan || !(isTopAccount(partner) || parent?.revendaHouse)) throw new AppError(422, "MONTHLY_NOT_AVAILABLE", "A mensalidade é cobrada só do Master principal.");
   if (!Number.isInteger(months) || months < 1 || months > 36) throw new AppError(422, "INVALID_QUANTITY", "Informe de 1 a 36 meses.");
   const rateCents = feeFor(partner, await getPanelSettings(partner.ownerAdminId));
   const amountCents = rateCents * months;

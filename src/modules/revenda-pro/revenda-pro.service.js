@@ -11,7 +11,7 @@ import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { clearContractAccessCache } from "../access/access.service.js";
 import { enforceLimit } from "../admin-workspaces/permissions.js";
 import { lockNetworkOwner } from "../admin-workspaces/account-provisioning.js";
-import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths, canBuyCredits, priceFor, feeFor, isTopAccount, priceTableFor } from "./panel.policy.js";
+import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths, canBuyCredits, priceFor, feeFor, isTopAccount, priceTableFor, isHouse } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
 import { receiverContact, networkIdOf } from "./network.service.js";
 
@@ -52,7 +52,7 @@ async function accountView(p) {
     id: p.id, name: p.name, email: p.contactEmail, phone: p.contactPhone, role: p.distributionRole, status: p.status,
     plan: p.panelPlan, state, endsAt: p.endsAt, accessEndsAt: accessEndsAt(p),
     daysLeft: Math.max(0, Math.ceil((new Date(p.endsAt) - Date.now()) / 86_400_000)),
-    customPriceCents: p.panelPriceCents ?? null, customFeeCents: p.panelFeeCents ?? null, customPriceTiers: p.panelPriceTiers ?? null, isTop: isTopAccount(p), level: await levelOf(p),
+    customPriceCents: p.panelPriceCents ?? null, customFeeCents: p.panelFeeCents ?? null, customPriceTiers: p.panelPriceTiers ?? null, isTop: isTopAccount(p), houseAccount: isHouse(p), level: await levelOf(p),
     clientLimit: p.panelPlan === "trial" ? p.deviceLimit : null, clients: usage.clients, devices: usage.devices,
   };
 }
@@ -65,7 +65,7 @@ export async function overview(partnerId) {
     (async () => (p.parentPartnerId && await receiverContact(p.parentPartnerId)) || receiverContact(networkIdOf(p.ownerAdminId)))(),
   ]);
   return {
-    ...view, credits, priceCents: priceFor(p, settings), priceTiers: canBuyCredits(p) ? priceTableFor(p, settings).tiers : [], monthlyFeeCents: feeFor(p, settings), minCredits: settings.minCredits, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
+    ...view, credits, priceCents: priceFor(p, settings), priceTiers: canBuyCredits(p) ? priceTableFor(p, settings).tiers : [], monthlyFeeCents: isHouse(p) ? 0 : feeFor(p, settings), houseAccount: isHouse(p), minCredits: settings.minCredits, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
     supportContact: contact || settings.supportContact, parent: parent ? { name: parent.name, phone: parent.contactPhone } : null,
     canCreateResellers: canManageNetwork(p), canBuyCredits: canBuyCredits(p), canRenewSelf: true,
   };
@@ -146,7 +146,7 @@ export async function createChild(parentId, { name, email, password, phone, mont
     const settings = await getPanelSettings(parent.ownerAdminId, transaction);
     const created = await insertAccount({ name, email: email.toLowerCase(), passwordHash, phone, role: "master", months, parentId, ownerAdminId: parent.ownerAdminId }, settings, transaction);
     if (months > 0) {
-      await creditMove(transaction, { partnerId: parentId, delta: -months, kind: "panel_renewal", months, quantity: 1,
+      if (!isHouse(parent)) await creditMove(transaction, { partnerId: parentId, delta: -months, kind: "panel_renewal", months, quantity: 1,
         note: `Criação do painel de ${created.name} (${months} ${months === 1 ? "mês" : "meses"})`, actor });
       await execute(`INSERT INTO reseller_panel_renewals(parent_partner_id,child_partner_id,months,ends_at,idempotency_key,actor_user_id)
         VALUES(:parent,:child,:months,:endsAt,gen_random_uuid(),:actor)`,
@@ -193,7 +193,8 @@ export async function renewPanel(payerId, { targetId, months, idempotencyKey }, 
     }
     assertRenewable(payer);
     assertRenewable(target);
-    const credits = await creditMove(transaction, { partnerId: payerId, delta: -months, kind: "panel_renewal", months, quantity: 1,
+    // Conta própria renova de graça (não gasta crédito).
+    const credits = isHouse(payer) ? await creditBalanceOf(payerId, transaction) : await creditMove(transaction, { partnerId: payerId, delta: -months, kind: "panel_renewal", months, quantity: 1,
       note: `Renovação do painel de ${target.name} (${months} ${months === 1 ? "mês" : "meses"})`, actor });
     await applyRenewal(target, months, await getPanelSettings(target.ownerAdminId, transaction), transaction);
     await execute(`INSERT INTO reseller_panel_renewals(parent_partner_id,child_partner_id,months,ends_at,idempotency_key,actor_user_id)
@@ -239,7 +240,7 @@ export async function transferCredits(fromId, { toId, quantity, idempotencyKey }
     // A compra mínima vale para a rede toda: o repasse (venda por fora) não pode entregar menos que ela.
     const { minCredits } = await getPanelSettings(from.ownerAdminId, transaction);
     if (quantity < minCredits) throw new AppError(422, "MIN_CREDITS", `O mínimo por repasse é de ${minCredits} créditos.`);
-    const credits = await creditMove(transaction, { partnerId: fromId, delta: -quantity, kind: "transfer_out", quantity, note: `Repasse para ${to.name}`, actor });
+    const credits = isHouse(from) ? await creditBalanceOf(fromId, transaction) : await creditMove(transaction, { partnerId: fromId, delta: -quantity, kind: "transfer_out", quantity, note: `Repasse para ${to.name}`, actor });
     await creditMove(transaction, { partnerId: toId, delta: quantity, kind: "transfer_in", quantity, note: `Repasse de ${from.name}`, actor });
     await execute(`INSERT INTO revenda_credit_transfers(from_partner_id,to_partner_id,quantity,idempotency_key,actor_user_id)
       VALUES(:from,:to,:quantity,:key,:actor)`, { from: fromId, to: toId, quantity, key: idempotencyKey, actor: actor?.id ?? null }, transaction);
@@ -260,4 +261,29 @@ export async function setAccountPrice(id, { priceCents, feeCents, priceTiers }, 
     await audit({ actor, action: "revenda.account.price", entityType: "partner", entityId: id, metadata: { previous, priceCents, feeCents, priceTiers }, transaction });
   });
   return overview(id);
+}
+
+
+/** Superadmin marca (ou desmarca) uma conta do topo como "minha conta": painel sempre ativo, sem mensalidade nem créditos,
+ *  e a rede dela paga pelos meios de pagamento da DeltaTV. */
+export async function setHouseAccount(id, enabled, actor) {
+  const out = await sequelize.transaction(async (transaction) => {
+    const p = await loadPanelAccount(id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (p.parentPartnerId) throw new AppError(422, "HOUSE_TOP_ONLY", "Só uma conta do topo da rede (sem revenda acima) pode ser sua conta própria.");
+    if (p.distributionRole !== "master") throw new AppError(422, "MASTER_REQUIRED", "A conta própria precisa ser Master.");
+    if (Boolean(p.revendaHouse) === Boolean(enabled)) return p;
+    const now = new Date();
+    if (enabled) {
+      const open = (await select(`SELECT count(*)::int AS n FROM revenda_pro_orders WHERE partner_id=:id AND status IN ('pending','claimed')`, { id }, transaction))[0].n;
+      if (open) throw new AppError(409, "OPEN_ORDERS", "Esta conta tem pedidos de pagamento em aberto. Conclua ou cancele antes de marcar como sua.");
+      await p.update({ revendaHouse: true, panelPlan: "paid", endsAt: addCalendarMonths(now, 1200), deviceLimit: null }, { transaction });
+    } else {
+      // Volta a pagar: ganha 30 dias para acertar a mensalidade.
+      await p.update({ revendaHouse: false, endsAt: new Date(now.getTime() + 30 * 86_400_000) }, { transaction });
+    }
+    await audit({ actor, action: "revenda.account.house", entityType: "partner", entityId: id, metadata: { enabled: Boolean(enabled) }, transaction });
+    return p;
+  });
+  invalidateAccess();
+  return accountView(out);
 }
