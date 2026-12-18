@@ -5,6 +5,7 @@ import { assertPublicUrl } from "../../shared/ssrf.js";
 import { probeAccount, xtreamOrigin } from "../xtream/xtream.service.js";
 import { DEFAULT_TEMPLATE, buildPlaylistUrl, normalizeBaseUrl, validateTemplate } from "./playlist-url.js";
 import { invalidateServerPools } from "../provider-monitor/code-pool.service.js";
+import { clearXtreamCache } from "../xtream/xtream.client.js";
 import { clearResolutionCache } from "../provider-monitor/resolve.service.js";
 import { ProviderHealth } from "../../db/models/index.js";
 import { effectiveResources } from "../distribution/network.resources.js";
@@ -81,6 +82,14 @@ export async function updateProvider(partnerId, id, input, actor) {
   invalidateServerPools();clearResolutionCache();
   if(patch.baseUrl!==undefined || patch.status!==undefined) {
     await ProviderHealth.update({state:"unknown",failures:0,successes:0,latencyMs:null,lastCheckedAt:null},{where:{providerId:id}});
+    // O que a TV já fixou/baixou do endereço antigo deixa de valer: esquece rota fixada e catálogo em cache do servidor
+    // e avisa as TVs da conta (WebSocket) para buscar a nova rota na hora, sem esperar o TTL de 60 s do app.
+    try {
+      await sequelize.query("DELETE FROM device_provider_routes WHERE provider_id=:id", { replacements: { id } });
+      clearXtreamCache();
+      const { broadcastDeviceHint } = await import("../../realtime/device-channel.js");
+      broadcastDeviceHint({ topic: "dns-changed", partnerId });
+    } catch (e) { console.warn("[providers] aviso ao trocar DNS:", e.message); }
   }
   return p;
 }

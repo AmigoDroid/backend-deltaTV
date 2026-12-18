@@ -237,6 +237,7 @@ export function createDeviceWebSocketServer() {
         } catch { ws.close(1008, 'Unauthorized'); }
         return;
       }
+      peer.alive = true; peer.missed = 0; // qualquer quadro recebido prova que a TV está viva (nem todo Roku responde ao ping do protocolo)
       if (Date.now() >= peer.tokenExp) { ws.close(1008, 'Token expired'); return; }
       if (isWhiteLabelPeer(peer)) {
         // Somente-avisos: nada de presença, telemetria, ações ou listas.
@@ -288,7 +289,7 @@ export function createDeviceWebSocketServer() {
       } else safeSend(ws, { type: 'pong' });
     });
     ws.on('pong', () => {
-      if (peer) { peer.alive = true; if (!isWhiteLabelPeer(peer)) deviceOnline(peer.activationId, { ip: clientIp(req) }); }
+      if (peer) { peer.alive = true; peer.missed = 0; if (!isWhiteLabelPeer(peer)) deviceOnline(peer.activationId, { ip: clientIp(req) }); }
     });
     ws.on('close', cleanup);
     ws.on('error', cleanup);
@@ -296,7 +297,9 @@ export function createDeviceWebSocketServer() {
   const timer = setInterval(async () => {
     // Ping nativo WS para identificar links quebrados sem uma query por aparelho.
     for (const p of [...peers]) {
-      if (p.ws.readyState !== WebSocket.OPEN || !p.alive || Date.now() >= p.tokenExp) { p.ws.terminate(); continue; }
+      // Só derruba depois de ~2 min sem NENHUM quadro (heartbeat da TV a cada 45 s ou pong). Antes: 1 ping sem pong em 30 s = queda.
+      if (p.alive) p.missed = 0; else p.missed = (p.missed || 0) + 1;
+      if (p.ws.readyState !== WebSocket.OPEN || p.missed >= 4 || Date.now() >= p.tokenExp) { p.ws.terminate(); continue; }
       p.alive = false;
       try {
         p.ws.ping();

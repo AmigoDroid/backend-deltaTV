@@ -42,3 +42,9 @@ Extraia este ZIP sobre a raiz do `backend-deltaTV` (preserva `src/`, `nginx/`, `
 - Início, recomendados e guia (EPG) deixaram de carregar o catálogo completo (era a causa dos travamentos).
 - Relay: pedidos idênticos simultâneos viram um só download do provedor; lista completa com tempo limite de 60 s.
 - Atualizar: `git pull` e `pm2 restart all` (a interface é servida pelo backend, sem build).
+
+## v1.21.0 — Controle remoto no Revenda Pro, saúde da DNS, WebSocket
+- Revenda Pro: `GET/POST /api/v1/revenda-pro/devices/:id/remote` (refresh-catalog, clear-cache, show-message, sync-access, ping) e `GET /dns-health`, `/dns-health/:providerId/history`.
+- Novo comando remoto `clear-cache` (exige app Roku build 155 / realtime build 70).
+- Editar um DNS agora: limpa o cache do catálogo Xtream, esquece rotas fixadas daquele provedor e envia o aviso `dns-changed` às TVs da conta.
+- WebSocket: queda só após ~2 min sem nenhum quadro da TV (antes: 1 ping sem pong em 30 s).

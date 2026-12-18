@@ -14,13 +14,15 @@ import { broadcastDeviceHint, transportForActivation } from './device-channel.js
 import { liveForDevice } from './live-snapshot.js';
 import { qualityForActivation } from '../modules/provider-monitor/quality.service.js';
 import { commandPayload } from './remote-payload.js';
+import { invalidateXtreamForActivation } from '../modules/xtream/xtream.client.js';
 import { getSettings } from '../modules/clients/expiry-notice.service.js';
 import { previewExpiryNotice } from '../modules/clients/expiry-notice.rules.js';
 
 const read = (sql, replacements) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
-const commands = new Set(['refresh-catalog', 'switch-list', 'disconnect', 'sync-access', 'ping', 'diagnose', 'show-message', 'set-telemetry', 'failover', 'test-expiry-notice']);
+const commands = new Set(['refresh-catalog', 'switch-list', 'disconnect', 'sync-access', 'ping', 'diagnose', 'show-message', 'set-telemetry', 'failover', 'test-expiry-notice', 'clear-cache']);
 const v51Commands = new Set(['diagnose','show-message','set-telemetry','failover']);
 const v55Commands = new Set(['test-expiry-notice']);
+const v70Commands = new Set(['clear-cache']);
 const resultStatuses = new Set(['executed', 'failed', 'refused']);
 const maxMinutes = 3;
 
@@ -58,6 +60,16 @@ export async function queueRemoteCommand({ activationId, type, targetActivationI
     const device = transportForActivation(activationId);
     if (device.connected && Number(device.build || 0) < 55)
       throw new AppError(409,'REQUIRES_BUILD_55','Atualize esta TV para a build 55 antes de testar o aviso.');
+  }
+  if (v70Commands.has(type)) {
+    const device = transportForActivation(activationId);
+    if (device.connected && Number(device.build || 0) < 70)
+      throw new AppError(409,'REQUIRES_BUILD_70','Esta TV precisa atualizar o app (build 70 ou maior) para limpar o cache remotamente.');
+  }
+  // Catálogo e limpeza de cache: o servidor também esquece a cópia que guarda do provedor, senão a TV baixaria a mesma lista velha.
+  if (type === 'refresh-catalog' || type === 'clear-cache') {
+    const act = await Activation.findByPk(activationId);
+    if (act) await invalidateXtreamForActivation(act);
   }
   if (v51Commands.has(type)) {
     const device = transportForActivation(activationId);

@@ -107,6 +107,21 @@ export function clearXtreamCache() {
   cacheBytes = 0;
 }
 
+/** Esquece o catálogo em cache de UMA conta (usado em "atualizar catálogo" / "limpar cache" e quando o provedor é editado). */
+export function invalidateXtreamAccount(accountKey) {
+  if (!accountKey) return 0;
+  const prefix = `${accountKey}|`;
+  let n = 0;
+  for (const [k, v] of cache) if (k.startsWith(prefix)) { cache.delete(k); cacheBytes -= v.size; n++; }
+  for (const k of inflight.keys()) if (k.startsWith(prefix)) inflight.delete(k);
+  return n;
+}
+/** Idem, a partir da ativação (conta Xtream dela). Nunca lança: é um ajuste de cache. */
+export async function invalidateXtreamForActivation(activation) {
+  try { const a = await xtreamAccountOf(activation); return a ? invalidateXtreamAccount(a.key) : 0; }
+  catch { return 0; }
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* ---------- Chamadas HTTP ---------- */

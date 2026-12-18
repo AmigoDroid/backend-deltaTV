@@ -13,7 +13,7 @@ const query = validate({ query: z.object({
 }).strict() });
 const cache = new Map();
 const budget = new Map();
-const CAP = 120;
+const CAP = 1500;
 const MAX_UPSTREAM_CONCURRENT = 10;
 let upstreamActive = 0;
 let lastTrim = 0;
@@ -30,7 +30,7 @@ tmdbProxy.get('/', requireDevice('device'), query, async (req, res) => {
   const key = destination.pathname + destination.search;
   const now = Date.now();
   if (cache.has(key) && cache.get(key).expires > now) {
-    return res.set('Cache-Control','private, max-age=300').json(cache.get(key).body);
+    return res.set('Cache-Control','private, max-age=3600').json(cache.get(key).body);
   }
   const id = String(req.device.activation.id);
   const allowed = budget.get(id) || { until: now + 60000, used: 0 };
@@ -57,8 +57,8 @@ tmdbProxy.get('/', requireDevice('device'), query, async (req, res) => {
     if (raw.length > 600_000) throw new Error('Oversized TMDB response');
     const body = JSON.parse(raw);
     if (cache.size >= CAP && !cache.has(key)) cache.delete(cache.keys().next().value);
-    cache.set(key, { body, expires: now + 3600000 });
-    return res.set('Cache-Control','private, max-age=300').json(body);
+    cache.set(key, { body, expires: now + 86400000 });
+    return res.set('Cache-Control','private, max-age=3600').json(body);
   } catch {
     throw new AppError(502, 'TMDB_UNAVAILABLE', 'Não foi possível consultar o TMDB.');
   } finally { upstreamActive--; }

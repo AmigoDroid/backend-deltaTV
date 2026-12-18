@@ -28,10 +28,14 @@ import * as svc from "./revenda-pro.service.js";
 import * as tickets from "./tickets.service.js";
 import * as invites from "./invite.service.js";
 import * as reseller from "../devices/reseller-devices.service.js";
+import { queueRemoteCommand, remoteControlOverview } from "../../realtime/remote-control.service.js";
+import { overview as dnsOverview } from "../provider-monitor/monitor.service.js";
+import { providerQuality, recentQualityAlerts } from "../provider-monitor/quality.service.js";
+import { PartnerProvider, ProviderHealthEvent } from "../../db/models/index.js";
 
 /**
  * Painel de Revenda (/api/v1/revenda-pro). O ID da conta vem SEMPRE do token. Sem os recursos avançados do painel do
- * parceiro: um DNS por código, sem pool/failover, sem DNS de emergência, monitor, white-label ou controle remoto.
+ * parceiro: um DNS por código, sem pool/failover, sem DNS de emergência e sem white-label. Tem controle remoto básico da TV (catálogo, cache, mensagem, apagar lista) e saúde dos servidores (somente leitura).
  */
 const router = Router();
 router.use(authenticate, requirePartnerRole, portalPermissionGate);
@@ -219,6 +223,37 @@ router.post("/devices/:id/remove-list", macWriteLimiter,
   validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(500).optional(), activationId: z.string().uuid().optional() }).strict() }),
   async (req, res) => res.json(await tvLists.removeListForActivation({ activationId: req.valid.params.id, partnerId: req.user.partnerId,
     targetActivationId: req.valid.body.activationId, reason: req.valid.body.reason, actor: actorOf(req) })));
+// Controle remoto da TV (tudo pelo WebSocket da TV; sem WebSocket cai no long-poll HTTPS automaticamente).
+// Atualizar catálogo, limpar cache e enviar mensagem. "Apagar lista" é POST /devices/:id/remove-list (acima).
+router.get("/devices/:id/remote", validate({ params: id }), async (req, res) =>
+  noStore(res).json(await remoteControlOverview(req.valid.params.id, req.user.partnerId)));
+router.post("/devices/:id/remote", macWriteLimiter,
+  validate({ params: id, body: z.object({
+    type: z.enum(["refresh-catalog", "clear-cache", "show-message", "sync-access", "ping"]),
+    note: z.string().trim().max(180).optional(), targetActivationId: z.string().uuid().optional() }).strict() }),
+  async (req, res) => noStore(res).status(202).json(await queueRemoteCommand({ activationId: req.valid.params.id,
+    ...req.valid.body, actor: actorOf(req), partnerId: req.user.partnerId })));
+
+// Saúde dos servidores (DNS) da conta: mesmos dados dos painéis Parceiro e Admin.
+router.get("/dns-health", async (req, res) => {
+  const [ov, quality, alerts] = await Promise.all([
+    dnsOverview(req.user.partnerId),
+    providerQuality(req.user.partnerId).catch(() => []),
+    recentQualityAlerts(req.user.partnerId).catch(() => []),
+  ]);
+  const q = new Map((Array.isArray(quality) ? quality : []).map((x) => [x.providerId ?? x.id, x]));
+  noStore(res).json({
+    monitorEnabled: ov.monitorEnabled,
+    providers: ov.providers.map((p) => ({ id: p.id, name: p.name, baseUrl: p.baseUrl, priority: p.priority, effectivePriority: p.effectivePriority,
+      health: p.health, availability: p.availability, quality: q.get(p.id) ?? null })),
+    alerts: Array.isArray(alerts) ? alerts : [],
+  });
+});
+router.get("/dns-health/:providerId/history", validate({ params: providerParams }), async (req, res) => {
+  const provider = await PartnerProvider.findOne({ where: { id: req.valid.params.providerId, partnerId: req.user.partnerId, deletedAt: null }, attributes: ["id"] });
+  if (!provider) throw new AppError(404, "NOT_FOUND", "Servidor não encontrado.");
+  noStore(res).json({ data: await ProviderHealthEvent.findAll({ where: { providerId: provider.id }, order: [["occurredAt", "DESC"]], limit: 50, raw: true }) });
+});
 router.get("/devices/:id", validate({ params: id }), async (req, res) => res.json(await devices.getActivation(req.valid.params.id, scope(req))));
 for (const action of ["block", "unblock", "revoke"]) {
   router.post(`/devices/:id/${action}`, macWriteLimiter, validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(500).optional() }) }), async (req, res) => {
