@@ -13,9 +13,12 @@ import { listProviders, createProvider, updateProvider } from "../providers/prov
 import { codeDeletionPreview, deleteCodeOperational, providerDeletionPreview, deleteProviderOperational } from "../providers/operational-deletion.service.js";
 import * as devices from "../devices/device.service.js";
 import * as tvLists from "../devices/device-lists-manage.service.js";
-import { countOnlineForPartner } from "../devices/presence.js";
 import { deleteScopedActivation, bulkScopedActivation } from "../admin-deletion.service.js";
 import clientsRoutes from "../clients/client.routes.js";
+import * as clientSvc from "../clients/client.service.js";
+import { FILTERS } from "../clients/client.rules.js";
+import { countOnlineForPartner, presenceOf, flushPresence } from "../devices/presence.js";
+import { liveForDevice } from "../../realtime/live-snapshot.js";
 import { panelDashboard } from "../portal/panel-dashboard.service.js";
 import { partnerNotificationRoutes } from "../notifications/notification.routes.js";
 import { partnerHelpRoutes } from "../help/help.routes.js";
@@ -33,7 +36,7 @@ import { broadcastRouter } from "../broadcast/broadcast.routes.js";
 import { queueRemoteCommand, remoteControlOverview } from "../../realtime/remote-control.service.js";
 import { overview as dnsOverview } from "../provider-monitor/monitor.service.js";
 import { providerQuality, recentQualityAlerts } from "../provider-monitor/quality.service.js";
-import { PartnerProvider, ProviderHealthEvent } from "../../db/models/index.js";
+import { PartnerProvider, ProviderHealthEvent, Device } from "../../db/models/index.js";
 import { sequelize } from "../../db/sequelize.js";
 import { QueryTypes } from "sequelize";
 
@@ -75,6 +78,25 @@ router.post("/tickets", stockWriteLimiter, noImpersonation, validate({ body: z.o
   async (req, res) => noStore(res).status(201).json(await tickets.open(req.user.partnerId, req.valid.body, actorOf(req))));
 router.post("/tickets/:id/chat", stockWriteLimiter, noImpersonation, validate({ params: z.object({ id: z.string().uuid() }) }),
   async (req, res) => noStore(res).json(await tickets.ownerChat(req.user.partnerId, req.valid.params.id)));
+/* Lista única de clientes e TVs: o cadastro do cliente e o aparelho (online, assistindo, tipo) na mesma linha. */
+router.get("/clients", validate({ query: z.object({ ...pageQuery, q: z.string().max(60).optional(), filter: z.enum(FILTERS).optional(),
+  online: z.enum(["true", "false"]).optional(), showRemoved: z.enum(["true", "false"]).transform((v) => v === "true").optional() }) }),
+async (req, res) => {
+  reseller.assertReseller(await reseller.loadReseller(req.user.partnerId));
+  const { showRemoved, ...query } = req.valid.query;
+  if (query.online) await flushPresence();
+  const out = await clientSvc.listClients({ partnerId: req.user.partnerId, ...query, removed: !!showRemoved, windowSeconds: env.presenceWindowSeconds });
+  const ids = [...new Set(out.data.map((r) => r.deviceId).filter(Boolean))];
+  const rows = ids.length ? await Device.findAll({ where: { id: ids }, attributes: ["id", "platform", "lastSeenAt"] }) : [];
+  const by = new Map(rows.map((d) => [d.id, d]));
+  for (const r of out.data) {
+    if (!r.device) continue;
+    const d = by.get(r.deviceId);
+    const live = r.device.activationId ? liveForDevice(r.device.activationId) : null;
+    Object.assign(r.device, { id: r.device.activationId, platform: d?.platform ?? null, online: d ? Boolean(presenceOf(d.id, d.lastSeenAt).online) : false, playing: live?.playback?.title ?? null });
+  }
+  noStore(res).json(out);
+});
 router.use("/clients", clientsRoutes);
 
 /* ---------- Rede de revendas e créditos ---------- */
@@ -221,10 +243,20 @@ router.post("/mac/configure", macWriteLimiter, validate({ body: z.object({
   mac: z.string().trim().min(12).max(17),
   configuration: z.object({ mode: z.literal("partner"), confirm: z.literal(true), code: z.string().trim().min(4).max(12),
     username: z.string().min(1).max(128), password: z.string().min(1).max(128) }).strict(),
+  // Opcional: cadastra (ou atualiza) o cliente dono da TV no mesmo passo da ativação.
+  client: z.object({ name: z.string().max(400), phone: z.string().max(60).nullable().optional(), dueDate: z.string().max(10).nullable().optional(),
+    priceCents: z.number().int().min(0).max(100000000).nullable().optional() }).strict().optional(),
 }).strict() }), async (req, res) => {
   const partner = await reseller.loadReseller(req.user.partnerId);
   reseller.assertReseller(partner);
-  res.json(await reseller.configureByMac({ partner, actor: actorOf(req), mac: req.valid.body.mac, input: req.valid.body.configuration }));
+  const out = await reseller.configureByMac({ partner, actor: actorOf(req), mac: req.valid.body.mac, input: req.valid.body.configuration });
+  const c = req.valid.body.client;
+  if (c?.name?.trim()) {
+    // A TV já foi ativada: se o cadastro do cliente falhar (ex.: limite do teste), a ativação não se perde.
+    try { await clientSvc.upsertClientByMac({ partnerId: req.user.partnerId, actor: actorOf(req), input: { ...c, mac: req.valid.body.mac } }); }
+    catch (e) { return res.json({ ...out, clientError: e.message }); }
+  }
+  res.json(out);
 });
 
 // Botão "Ler QR Code da TV": o QR traz um código temporário do aparelho; aqui ele vira o MAC (não concede nada).

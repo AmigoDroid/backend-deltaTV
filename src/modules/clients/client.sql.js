@@ -19,16 +19,17 @@ const FILTER_SQL = {
  * TVs do revendedor: ativadas pela parceria/código dele OU com licença que ele é dono (ativação direta pelo estoque,
  * em que activations.partner_id fica nulo). Usa o parâmetro nomeado :p.
  */
-export const OWN_ACTIVATIONS = `
+export const ownActivations = (removed = false) => `
       SELECT a.id, a.mac, a.device_id, a.status, a.activated_at, COALESCE(a.granted_license_id, a.license_id) AS license_ref
         FROM activations a
         LEFT JOIN licenses ol ON ol.id = COALESCE(a.granted_license_id, a.license_id)
-       WHERE a.status <> 'revoked' AND a.mac IS NOT NULL
+       WHERE ${removed ? "TRUE" : "a.status <> 'revoked'"} AND a.mac IS NOT NULL
          AND (a.partner_id = :p OR ol.owner_partner_id = :p)`;
+export const OWN_ACTIVATIONS = ownActivations(false);
 
 const escLike = (s) => s.replace(/[\\%_]/g, (m) => `\\${m}`);
 
-export function buildListSql({ partnerId, q, filter = "all", limit, offset }) {
+export function buildListSql({ partnerId, q, filter = "all", limit, offset, online, removed = false, windowSeconds = 90 }) {
   if (!FILTERS.includes(filter)) throw new Error("filtro inválido");
   const text = cleanText(q) ?? null;
   const hex = macHex(text);
@@ -45,21 +46,24 @@ export function buildListSql({ partnerId, q, filter = "all", limit, offset }) {
   }
   const search = text ? `AND (${conds.join(" OR ")})` : "";
 
+  // Presença: só vale para TVs que já têm aparelho registrado (devices.last_seen_at dentro da janela).
+  const seen = `EXISTS (SELECT 1 FROM devices pd WHERE pd.id = act.device_id AND pd.last_seen_at >= now() - (:win * interval '1 second'))`;
+  const presence = online === "true" ? `AND ${seen}` : online === "false" ? `AND NOT ${seen}` : "";
   const from = `
     FROM keys k
     LEFT JOIN reseller_clients c ON c.partner_id = :p AND c.mac = k.mac
     LEFT JOIN act ON act.mac = k.mac
     LEFT JOIN licenses l ON l.id = act.license_ref
-    WHERE ${FILTER_SQL[filter]} ${search}`;
+    WHERE ${FILTER_SQL[filter]} ${search} ${presence}`;
   const cte = `
-    WITH mine AS (${OWN_ACTIVATIONS}), keys AS (
+    WITH mine AS (${ownActivations(removed)}), keys AS (
       SELECT mac FROM reseller_clients WHERE partner_id = :p
       UNION
       SELECT mac FROM mine
     ), act AS (
       SELECT DISTINCT ON (mac) id, mac, device_id, status, activated_at, license_ref
         FROM mine
-       ORDER BY mac, activated_at DESC
+       ORDER BY mac, (status = 'revoked'), activated_at DESC
     )`;
   return {
     countSql: `${cte} SELECT count(*)::int AS total ${from}`,
@@ -72,7 +76,7 @@ export function buildListSql({ partnerId, q, filter = "all", limit, offset }) {
       ORDER BY (c.due_date IS NULL), c.due_date ASC, c.name ASC NULLS LAST, k.mac ASC
       LIMIT :limit OFFSET :offset`,
     replacements: {
-      p: partnerId, limit, offset,
+      p: partnerId, limit, offset, ...(presence ? { win: Math.trunc(windowSeconds) } : {}),
       ...(text ? { like: `%${escLike(text)}%` } : {}), ...(phoneLike ? { digits: `%${digits}%` } : {}), ...(macLike ? { hex: `%${hex}%` } : {}),
     },
   };

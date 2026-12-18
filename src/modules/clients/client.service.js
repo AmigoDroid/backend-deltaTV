@@ -33,8 +33,8 @@ export function rowView(r) {
   };
 }
 
-export async function listClients({ partnerId, q, filter = "all", page, pageSize }) {
-  const query = buildListSql({ partnerId, q, filter, limit: pageSize, offset: (page - 1) * pageSize });
+export async function listClients({ partnerId, q, filter = "all", page, pageSize, online, removed, windowSeconds }) {
+  const query = buildListSql({ partnerId, q, filter, limit: pageSize, offset: (page - 1) * pageSize, online, removed, windowSeconds });
   const [rows, count] = await Promise.all([sql(query.rowsSql, query.replacements), sql(query.countSql, query.replacements)]);
   return paged(rows.map(rowView), Number(count[0]?.total ?? 0), { page, pageSize });
 }
@@ -103,6 +103,15 @@ export async function createClient({ partnerId, actor, input }) {
   await audit({ actor, action: "client.create", entityType: "reseller_client", entityId: c.id, metadata: { mac: fields.mac, partnerId } });
   broadcastExpiryForClient(partnerId, c.mac.trim());
   return { id: c.id };
+}
+
+/** Cadastra o cliente do MAC ou atualiza a ficha que já existe (usado ao ativar a TV: um passo só). */
+export async function upsertClientByMac({ partnerId, actor, input }) {
+  const fields = fieldsFrom(input, { create: true });
+  const existing = await ResellerClient.findOne({ where: { partnerId, mac: fields.mac } });
+  if (!existing) return createClient({ partnerId, actor, input });
+  const { mac: _mac, ...rest } = input;
+  return updateClient({ partnerId, id: existing.id, actor, input: rest });
 }
 
 export async function updateClient({ partnerId, id, actor, input }) {
