@@ -199,8 +199,9 @@ export async function createOrder({ partner, user, actor, credits, kind: wanted 
   if (seller && (await creditBalanceOf(seller.id)) < credits)
     throw new AppError(422, "SELLER_NO_CREDIT", `${name} não tem créditos suficientes agora. Avise para comprar e tente de novo.`);
 
-  // Faixas por quantidade valem só na compra de créditos; mensalidade e renovação têm valor fixo por mês.
-  const unit = kind === "monthly" ? feeFor(partner, settings) : kind === "credits" ? unitPriceFor(partner, settings, credits) : priceFor(partner, settings);
+  // Faixas por quantidade valem só na compra de créditos; mensalidade e renovação do painel têm valor fixo por mês.
+  // Mensalidade (própria renovação do painel) e crédito têm valores diferentes: o painel paga a mensalidade; o crédito é para a rede.
+  const unit = kind === "credits" ? unitPriceFor(partner, settings, credits) : feeFor(partner, settings);
   const amount = unit * credits;
   const open = await select(`SELECT * FROM revenda_pro_orders WHERE partner_id=:partner AND status IN ('pending','claimed')
     AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC`, { partner: partner.id });

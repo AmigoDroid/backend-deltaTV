@@ -3,7 +3,7 @@ export const PANEL_DEFAULTS = Object.freeze({
   priceCents: 3000, // R$ 30,00 por mês: mesmo valor para Master, revenda e sub-revenda
   priceTiers: Object.freeze([]), // faixas: a partir de `min` créditos, cada um custa `priceCents`
   minCredits: 1, // compra mínima de créditos (quantidade); não vale para mensalidade nem renovação
-  masterFeeCents: 3000, // mensalidade do painel do Master principal, paga à parte dos créditos
+  masterFeeCents: 3000, // mensalidade do painel: o valor que TODA revenda paga a quem está acima para renovar o próprio painel (no topo, à DeltaTV)
   trialDays: 3,
   trialClientLimit: 5,
   graceDays: 3,
@@ -30,6 +30,7 @@ export function unitPriceFor(partner, settings, quantity) {
 
 /** Master principal: está direto abaixo do admin/DeltaTV. Paga mensalidade em dinheiro, não com créditos. */
 export const isTopAccount = (partner) => !partner.parentPartnerId;
+/** Mensalidade do painel desta conta (o combinado com ela ou o padrão). Vale para qualquer degrau da rede. */
 export const feeFor = (partner, settings) => partner.panelFeeCents ?? settings.masterFeeCents;
 
 const DAY = 86_400_000;
