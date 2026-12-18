@@ -17,6 +17,7 @@ export const Plan = def("Plan", "plans", {
 export const Partner = def("Partner", "partners", {
   name: str(160, { allowNull: false }), slug: str(60, { allowNull: false }),
   contactName: str(160), contactEmail: str(200), contactPhone: str(40),
+  supportWhatsapp: str(40), supportTelegram: str(64),
   status: str(20, { allowNull: false, defaultValue: "active" }), statusReason: str(500),
   startsAt: { ...ts(), allowNull: false }, endsAt: { ...ts(), allowNull: false },
   billingModel: str(20, { allowNull: false, defaultValue: "fixed" }),

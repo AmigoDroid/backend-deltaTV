@@ -28,6 +28,7 @@ import * as svc from "./revenda-pro.service.js";
 import * as tickets from "./tickets.service.js";
 import * as invites from "./invite.service.js";
 import * as reseller from "../devices/reseller-devices.service.js";
+import * as upline from "./upline.service.js";
 import { broadcastRouter } from "../broadcast/broadcast.routes.js";
 import { queueRemoteCommand, remoteControlOverview } from "../../realtime/remote-control.service.js";
 import { overview as dnsOverview } from "../provider-monitor/monitor.service.js";
@@ -84,8 +85,30 @@ export const newAccountBody = z.object({
   phone: z.string().trim().min(8).max(40).optional(),
   months: z.number().int().min(0).max(36).default(0), // 0 = teste grátis
 }).strict();
-router.get("/resellers", validate({ query: z.object({ ...pageQuery }) }), async (req, res) =>
-  noStore(res).json(await svc.listChildren(req.user.partnerId, req.valid.query)));
+router.get("/resellers", validate({ query: z.object({ ...pageQuery, q: z.string().trim().max(80).optional(),
+  state: z.enum(["trial", "active", "grace", "disabled", "suspended"]).optional() }) }), async (req, res) =>
+  noStore(res).json(await upline.listResellers(req.user.partnerId, req.valid.query)));
+/* ---------- Controle do master sobre as revendas diretas ---------- */
+router.get("/resellers/:id", validate({ params: id }), async (req, res) => noStore(res).json(await upline.resellerDetails(req.user.partnerId, req.valid.params.id)));
+router.patch("/resellers/:id", stockWriteLimiter, noImpersonation, validate({ params: id, body: z.object({
+  name: z.string().trim().min(2).max(160).optional(), phone: z.string().trim().max(40).optional(), note: z.string().trim().max(1000).optional() }).strict() }),
+  async (req, res) => noStore(res).json(await upline.updateReseller(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req))));
+router.post("/resellers/:id/suspend", stockWriteLimiter, noImpersonation, validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(300) }).strict() }),
+  async (req, res) => noStore(res).json(await upline.suspendReseller(req.user.partnerId, req.valid.params.id, req.valid.body.reason, actorOf(req))));
+router.post("/resellers/:id/reactivate", stockWriteLimiter, noImpersonation, validate({ params: id }),
+  async (req, res) => noStore(res).json(await upline.reactivateReseller(req.user.partnerId, req.valid.params.id, actorOf(req))));
+router.post("/resellers/:id/password", profileSensitiveLimiter, noImpersonation, validate({ params: id, body: z.object({ password: z.string().min(8).max(128) }).strict() }),
+  async (req, res) => noStore(res).json(await upline.resetResellerPassword(req.user.partnerId, req.valid.params.id, req.valid.body.password, actorOf(req))));
+router.post("/resellers/:id/chat", stockWriteLimiter, noImpersonation, validate({ params: id }),
+  async (req, res) => noStore(res).json(await upline.childChat(req.user.partnerId, req.valid.params.id)));
+/* ---------- Suporte com a revenda de cima (chat, WhatsApp, Telegram) ---------- */
+router.get("/support/upline", async (req, res) => noStore(res).json(await upline.uplineInfo(req.user.partnerId)));
+router.post("/support/upline/chat", stockWriteLimiter, noImpersonation, async (req, res) => noStore(res).json(await upline.uplineChat(req.user.partnerId)));
+router.post("/support/upline/:channel", stockWriteLimiter, noImpersonation, validate({ params: z.object({ channel: z.enum(["whatsapp", "telegram"]) }) }),
+  async (req, res) => noStore(res).json(await upline.uplineLink(req.user.partnerId, req.valid.params.channel, actorOf(req))));
+router.get("/support/contacts", async (req, res) => noStore(res).json(await upline.getSupportContacts(req.user.partnerId)));
+router.put("/support/contacts", profileSensitiveLimiter, noImpersonation, validate({ body: z.object({ whatsapp: z.string().trim().max(40).default(""), telegram: z.string().trim().max(80).default("") }).strict() }),
+  async (req, res) => noStore(res).json(await upline.saveSupportContacts(req.user.partnerId, req.valid.body, actorOf(req))));
 router.post("/resellers", stockWriteLimiter, noImpersonation, validate({ body: newAccountBody }),
   async (req, res) => noStore(res).status(201).json(await svc.createChild(req.user.partnerId, req.valid.body, actorOf(req))));
 router.post("/resellers/:id/renew", stockWriteLimiter, noImpersonation,
