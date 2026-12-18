@@ -128,11 +128,11 @@ export async function claimRemoteCommands(activationId, transport = 'https', dev
     { activationId, deviceId, transport: String(transport).slice(0, 24) });
 }
 
-/** Fila por APARELHO: usada pela conexão por MAC (TV sem lista). Só comandos que não dependem de sessão. */
+/** Fila por APARELHO: usada pela conexão por MAC (canal único da TV). Entrega comandos de qualquer lista do aparelho. */
 export async function claimRemoteCommandsForDevice(deviceId, transport = 'wss') {
   return read(`WITH chosen AS (
       SELECT id FROM device_remote_commands
-      WHERE device_id=:deviceId AND expires_at>now() AND type IN ('show-message','reset-app','clear-cache','refresh-catalog')
+      WHERE device_id=:deviceId AND expires_at>now()
         AND (status='pending' OR (status='delivered' AND delivered_at<now()-interval '20 seconds'))
       ORDER BY created_at ASC LIMIT 4 FOR UPDATE SKIP LOCKED
     ) UPDATE device_remote_commands d
@@ -162,16 +162,17 @@ export async function acknowledgeRemoteCommand({ id, activationId = null, device
       status=:status, error_code=:errorCode, result=CAST(:result AS jsonb), executed_at=now(), updated_at=now()
     WHERE id=:id AND ${scopeSql} AND expires_at>now()
       AND status='delivered'
-    RETURNING id,type,status`, { id, activationId, deviceId, status, errorCode, result: result ? JSON.stringify(safeResult(result)) : null });
+    RETURNING id,type,status,activation_id AS "rowActivationId"`, { id, activationId, deviceId, status, errorCode, result: result ? JSON.stringify(safeResult(result)) : null });
   if (!updated) {
     const [existing] = await read(`SELECT status FROM device_remote_commands WHERE id=:id AND ${scopeSql}`, { id, activationId, deviceId });
     if (existing?.status === status) return { ok: true, duplicate: true };
     throw new AppError(409, 'COMMAND_NOT_DELIVERED', 'Comando inexistente, expirado ou não entregue.');
   }
-  if (updated.type === 'disconnect' && status === 'executed' && activationId) {
+  const disconnectId = activationId || updated.rowActivationId;
+  if (updated.type === 'disconnect' && status === 'executed' && disconnectId) {
     // O ACK é enviado ANTES de a TV apagar seus tokens. Impede reuso após o logout.
-    await DeviceSession.update({ revokedAt: new Date() }, { where: { activationId, revokedAt: null } });
-    broadcastDeviceHint({ topic: 'session', activationId });
+    await DeviceSession.update({ revokedAt: new Date() }, { where: { activationId: disconnectId, revokedAt: null } });
+    broadcastDeviceHint({ topic: 'session', activationId: disconnectId });
   }
   return { ok: true };
 }

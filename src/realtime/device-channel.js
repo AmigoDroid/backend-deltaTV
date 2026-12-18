@@ -89,8 +89,68 @@ const WL_HINT_TOPICS = new Set(['dns-failover', 'dns-emergency', 'dns-emergency-
 const whiteLabelChannel = () => import('./white-label-channel.js');
 const isWhiteLabelPeer = peer => peer?.kind === 'wl';
 const isDevicePeer = peer => peer?.kind === 'dev';
-// Avisos aceitos pela conexão por MAC (nunca DNS/telemetria/listas de outra rede).
-const DEVICE_TOPICS = new Set(['reconnect', 'devices', 'session', 'remote-command', 'activations']);
+// Conexão por MAC = canal ÚNICO da TV: recebe os avisos de TODAS as listas do aparelho (e os globais), sem depender de sessão.
+// O escopo (listas/parceiros/códigos do aparelho) é recarregado ao conectar, em avisos do aparelho e a cada conferência periódica.
+const emptyScope = () => ({ activationIds: new Set(), partnerIds: new Set(), codeIds: new Set() });
+async function loadDeviceScopes(deviceIds) {
+  const out = new Map(deviceIds.map(id => [String(id), emptyScope()]));
+  for (let i = 0; i < deviceIds.length; i += 400) {
+    // Dono da lista = parceiro da ativação OU revendedor dono da licença (o painel anuncia mudanças com o id de quem alterou).
+    const rows = await sequelize.query(`SELECT a.id, a.device_id AS "deviceId", a.partner_id AS "partnerId", a.partner_code_id AS "codeId",
+        COALESCE(g.owner_partner_id, l.owner_partner_id) AS "ownerId"
+      FROM activations a
+      LEFT JOIN licenses g ON g.id=a.granted_license_id
+      LEFT JOIN licenses l ON l.id=a.license_id
+      WHERE a.device_id IN (:ids) AND a.status <> 'revoked'`, { replacements: { ids: deviceIds.slice(i, i + 400) }, type: QueryTypes.SELECT });
+    for (const r of rows) {
+      const sc = out.get(String(r.deviceId)); if (!sc) continue;
+      sc.activationIds.add(String(r.id));
+      if (r.partnerId) sc.partnerIds.add(String(r.partnerId));
+      if (r.ownerId) sc.partnerIds.add(String(r.ownerId));
+      if (r.codeId) sc.codeIds.add(String(r.codeId));
+    }
+  }
+  // Quem pode agir sobre a TV inclui os mestres acima do revendedor (o aviso sai com o id de quem alterou).
+  try {
+    const all = [...new Set([...out.values()].flatMap(sc => [...sc.partnerIds]))];
+    if (all.length) {
+      const up = new Map();
+      for (let i = 0; i < all.length; i += 400) {
+        const rows = await sequelize.query(`WITH RECURSIVE chain(start_id, id, parent_id, depth) AS (
+            SELECT id, id, parent_partner_id, 0 FROM partners WHERE id IN (:ids)
+            UNION ALL SELECT c.start_id, p.id, p.parent_partner_id, c.depth+1 FROM partners p JOIN chain c ON p.id=c.parent_id WHERE c.depth < 6)
+          SELECT start_id AS "startId", id FROM chain`, { replacements: { ids: all.slice(i, i + 400) }, type: QueryTypes.SELECT });
+        for (const r of rows) { if (!up.has(String(r.startId))) up.set(String(r.startId), new Set()); up.get(String(r.startId)).add(String(r.id)); }
+      }
+      for (const sc of out.values()) for (const id of [...sc.partnerIds]) for (const a of up.get(id) || []) sc.partnerIds.add(a);
+    }
+  } catch (e) { console.warn('[device-ws] ancestors:', e.message); }
+  return out;
+}
+// Listas que saíram do escopo continuam relevantes por 3 min: o aviso "session" da remoção chega depois do banco mudar.
+function mergeScope(peer, fresh) {
+  const now = Date.now();
+  const retired = peer.retired || (peer.retired = new Map());
+  for (const id of peer.scope?.activationIds || []) if (!fresh.activationIds.has(id) && !retired.has(id)) retired.set(id, now);
+  for (const [id, at] of retired) if (fresh.activationIds.has(id) || now - at > 180000) retired.delete(id);
+  for (const id of retired.keys()) fresh.activationIds.add(id);
+  peer.scope = fresh;
+}
+async function refreshPeerScope(peer) {
+  try {
+    const sc = (await loadDeviceScopes([peer.deviceId])).get(String(peer.deviceId));
+    if (sc) mergeScope(peer, sc);
+  } catch (e) { console.warn('[device-ws] scope:', e.message); }
+}
+function isRelevantForDevicePeer(hint, peer) {
+  if (hint.deviceId) return String(hint.deviceId) === String(peer.deviceId);
+  const sc = peer.scope || emptyScope();
+  if (hint.activationId && !sc.activationIds.has(String(hint.activationId))) return false;
+  if (hint.partnerId && !sc.partnerIds.has(String(hint.partnerId))) return false;
+  if (hint.codeId && !sc.codeIds.has(String(hint.codeId))) return false;
+  return true;
+}
+const touchDevicePeerTransport = peer => { for (const id of peer.scope?.activationIds || []) noteDeviceTransport(id, 'wss', peer.build); };
 function hintPacket(hint) {
   return { type: hint.topic === 'remote-command' ? 'command-ready' : 'check-status',
     topic: hint.topic, scope: hint.priority === 'targeted' ? 'targeted' : 'global',
@@ -131,13 +191,17 @@ export function broadcastDeviceHint({ topic = 'devices', activationId = null, de
     priority: priority || (activationId || deviceId ? 'targeted' : 'global') };
   recent.push(hint);
   if (recent.length > 256) recent.shift();
-  for (const peer of peers) if (isRelevant(hint, peer.activationId, peer.partnerId, peer.codeId, peer.deviceId)) {
+  for (const peer of peers) {
     if (isDevicePeer(peer)) {
-      // Conexão só por MAC (sem lista): recebe apenas avisos que não dependem de sessão.
-      if (!DEVICE_TOPICS.has(hint.topic)) continue;
-      if (hint.topic === 'remote-command') void deliverCommands(peer); else safeSend(peer.ws, hintPacket(hint));
+      if (!isRelevantForDevicePeer(hint, peer)) continue;
+      if (hint.topic === 'remote-command') { void deliverCommands(peer); continue; }
+      const send = () => safeSend(peer.ws, hintPacket(hint));
+      // Lista nova/removida do aparelho: atualiza o escopo ANTES de avisar, para os avisos seguintes já valerem.
+      if (hint.deviceId && ['devices', 'session', 'activations'].includes(hint.topic) || hint.topic === 'session' || hint.topic === 'activations') refreshPeerScope(peer).finally(send);
+      else send();
       continue;
     }
+    if (!isRelevant(hint, peer.activationId, peer.partnerId, peer.codeId, peer.deviceId)) continue;
     if (isWhiteLabelPeer(peer)) { if (WL_HINT_TOPICS.has(hint.topic)) safeSend(peer.ws, hintPacket(hint)); continue; }
     if (hint.topic === 'remote-command' && Number(peer.build) >= 66) void deliverCommands(peer);
     else safeSend(peer.ws, hintPacket(hint));
@@ -254,13 +318,15 @@ export function createDeviceWebSocketServer() {
           if (msg.mode === 'device') {
             // Conexão pelo MAC: funciona sem lista, com lista expirada ou cancelada. Só recebe avisos/comandos de aparelho.
             const dev = await authorizeDeviceByMac(msg);
+            const scope = (await loadDeviceScopes([dev.id])).get(String(dev.id));
             if (ws.readyState !== WebSocket.OPEN) return;
-            peer = { kind: 'dev', deviceId: dev.id, activationId: null, partnerId: null, codeId: null, tokenExp: Infinity, sessionId: null,
+            peer = { kind: 'dev', deviceId: dev.id, activationId: null, partnerId: null, codeId: null, tokenExp: Infinity, sessionId: null, scope,
               ws, alive: true, lastSeen: Date.now(), build: String(msg.build || '').slice(0, 16), lastProbe: Date.now(), pendingProbe: null,
               pendingActions: 0, rateWindowAt: Date.now(), rateCount: 0, fetchingCommands: false };
             peers.add(peer);
             if (pending) { pendingAuth--; pending = false; }
             touchDevice(peer.deviceId);
+            touchDevicePeerTransport(peer);
             clearTimeout(timeout);
             safeSend(ws, { type: 'ready', transport: 'websocket', mode: 'device', heartbeatSeconds: 45, sequence });
             void deliverCommands(peer);
@@ -289,7 +355,7 @@ export function createDeviceWebSocketServer() {
       if (Date.now() >= peer.tokenExp) { ws.close(1008, 'Token expired'); return; }
       if (isDevicePeer(peer)) {
         if (msg?.type === 'heartbeat') {
-          if (Date.now() - peer.lastSeen > 15000) { peer.lastSeen = Date.now(); touchDevice(peer.deviceId); }
+          if (Date.now() - peer.lastSeen > 15000) { peer.lastSeen = Date.now(); touchDevice(peer.deviceId); touchDevicePeerTransport(peer); }
           safeSend(ws, { type: 'heartbeat-ack' });
         } else if (msg?.type === 'ping') safeSend(ws, { type: 'pong' });
         else if (msg?.type === 'latency-reply' || msg?.type === 'expiry-get') { /* sem medição/aviso por MAC */ }
@@ -302,7 +368,7 @@ export function createDeviceWebSocketServer() {
             const r = await acknowledgeRemoteCommand({ id: msg.commandId, deviceId: peer.deviceId, status: msg.status, errorCode: msg.errorCode || null, result: msg.result || null });
             safeSend(ws, { type: 'action-result', action: 'ack', commandId: msg.commandId, result: r });
           } catch (e) { safeSend(ws, { type: 'action-error', action: 'ack', commandId: msg.commandId || null, code: String(e.code || 'DENIED') }); }
-        } else ws.close(1008, 'Unsupported action');
+        } else safeSend(ws, { type: 'action-error', action: String(msg?.action || msg?.type || '').slice(0, 24), code: 'USE_HTTP' }); // nunca derruba o canal por MAC
         return;
       }
       if (isWhiteLabelPeer(peer)) {
@@ -382,6 +448,13 @@ export function createDeviceWebSocketServer() {
     try {
       const open = [...peers].filter(p => p.ws.readyState === WebSocket.OPEN);
       const active = open.filter(p => !isWhiteLabelPeer(p) && !isDevicePeer(p));
+      const devPeers = open.filter(isDevicePeer);
+      if (devPeers.length) {
+        try {
+          const scopes = await loadDeviceScopes([...new Set(devPeers.map(p => String(p.deviceId)))]);
+          for (const p of devPeers) { const sc = scopes.get(String(p.deviceId)); if (sc) mergeScope(p, sc); }
+        } catch (e) { console.warn('[device-ws] scope recheck failed:', e.message); }
+      }
       const wlPeers = open.filter(isWhiteLabelPeer);
       if (wlPeers.length) {
         try {
