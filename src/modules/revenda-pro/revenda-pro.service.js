@@ -167,8 +167,8 @@ const assertRenewable = (partner) => {
 };
 
 /**
- * Renova 1 painel gastando os créditos de `payerId` (1 crédito = 1 mês). Alvo: uma revenda direta, ou o próprio Master
- * (permitido mesmo com o painel desativado, senão o Master do topo nunca voltaria).
+ * Renova o painel de uma revenda DIRETA gastando os créditos de `payerId` (1 crédito = 1 mês). Ninguém renova o próprio
+ * painel com créditos: cada painel é pago a quem está logo acima (ou à mensalidade, no topo).
  */
 export async function renewPanel(payerId, { targetId, months, idempotencyKey }, actor) {
   const result = await sequelize.transaction(async (transaction) => {
@@ -183,8 +183,10 @@ export async function renewPanel(payerId, { targetId, months, idempotencyKey }, 
     const payer = locked.find((p) => p.id === payerId), target = locked.find((p) => p.id === targetId);
     if (!payer?.panelPlan) throw notFound("Revenda");
     if (targetId === payerId) {
-      if (isTopAccount(payer)) throw new AppError(403, "MONTHLY_REQUIRED", "O seu painel é renovado pela mensalidade, não por créditos.");
-      if (payer.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "Peça a renovação a quem criou a sua revenda.");
+      // Crédito é só para renovar as revendas de baixo. O painel de cada um é pago a quem está logo acima.
+      throw new AppError(403, isTopAccount(payer) ? "MONTHLY_REQUIRED" : "SELF_RENEW_BY_UPLINE",
+        isTopAccount(payer) ? "O seu painel é renovado pela mensalidade, não por créditos."
+          : "Os créditos servem para renovar as revendas abaixo de você. O seu painel é pago a quem está acima, em Créditos > Pagar meu painel.");
     } else {
       assertManager(payer);
       if (!target?.panelPlan || target.parentPartnerId !== payerId) throw notFound("Revenda da sua rede");
