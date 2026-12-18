@@ -112,10 +112,12 @@ export async function queueRemoteCommand({ activationId, type, targetActivationI
 
 // Apenas uma entrega por vez por comando, com lease de 20s para reconexões.
 // Um único GET pode conter até 4 comandos; televisão deve deduplicar por ID.
-export async function claimRemoteCommands(activationId, transport = 'https') {
+export async function claimRemoteCommands(activationId, transport = 'https', deviceId = null) {
+  // Comandos de aparelho (mensagem/reset/cache/catálogo) enviados a uma ativação ANTIGA (lista removida e subida de novo) também
+  // chegam à TV pela sessão nova: o painel pode estar com a linha velha aberta.
   return read(`WITH chosen AS (
       SELECT id FROM device_remote_commands
-      WHERE activation_id=:activationId AND expires_at>now()
+      WHERE (activation_id=:activationId OR (CAST(:deviceId AS uuid) IS NOT NULL AND device_id=CAST(:deviceId AS uuid) AND type IN ('show-message','reset-app','clear-cache','refresh-catalog'))) AND expires_at>now()
         AND (status='pending' OR (status='delivered' AND delivered_at<now()-interval '20 seconds'))
       ORDER BY created_at ASC LIMIT 4 FOR UPDATE SKIP LOCKED
     ) UPDATE device_remote_commands d
@@ -123,7 +125,7 @@ export async function claimRemoteCommands(activationId, transport = 'https') {
           transport=:transport
       FROM chosen WHERE d.id=chosen.id
       RETURNING d.id, d.type, d.payload, d.target_activation_id AS "targetActivationId", d.expires_at AS "expiresAt"`,
-    { activationId, transport: String(transport).slice(0, 24) });
+    { activationId, deviceId, transport: String(transport).slice(0, 24) });
 }
 
 /** Fila por APARELHO: usada pela conexão por MAC (TV sem lista). Só comandos que não dependem de sessão. */
@@ -153,7 +155,8 @@ const safeResult = input => {
   return output;
 };
 export async function acknowledgeRemoteCommand({ id, activationId = null, deviceId = null, status, errorCode = null, result = null }) {
-  const scopeSql = activationId ? 'activation_id=:activationId' : 'device_id=:deviceId';
+  const scopeSql = activationId && deviceId ? "(activation_id=:activationId OR (device_id=:deviceId AND type IN ('show-message','reset-app','clear-cache','refresh-catalog')))"
+    : activationId ? 'activation_id=:activationId' : 'device_id=:deviceId';
   if (!resultStatuses.has(status)) throw new AppError(422, 'INVALID_ACK', 'Resultado de comando inválido.');
   const [updated] = await read(`UPDATE device_remote_commands SET
       status=:status, error_code=:errorCode, result=CAST(:result AS jsonb), executed_at=now(), updated_at=now()

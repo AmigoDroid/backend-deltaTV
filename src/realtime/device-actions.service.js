@@ -113,7 +113,7 @@ export async function executeDeviceAction(peer, input) {
     if (!decision.allowed) throw denialError(decision);
     return { type: 'route-result', data: { ...(await xtreamConfigFor(activation, {sessionId: peer.sessionId})), expiresAt: decision.expiresAt } };
   }
-  if (input.type === 'commands-get') return { type: 'remote-commands', commands: await claimRemoteCommands(peer.activationId, 'wss') };
+  if (input.type === 'commands-get') return { type: 'remote-commands', commands: await claimRemoteCommands(peer.activationId, 'wss', peer.deviceId ?? null) };
   if (input.type === 'expiry-get') {
     const notice = await noticeForActivation(peer.activationId, peer.launchId || undefined);
     return { type: 'expiry-result', ...notice };
@@ -132,7 +132,7 @@ export async function executeDeviceAction(peer, input) {
   }
   if (input.type === 'action' && input.action === 'ack') {
     return { type: 'action-result', action: 'ack', commandId: input.commandId,
-      result: await acknowledgeRemoteCommand({ id: input.commandId, activationId: peer.activationId,
+      result: await acknowledgeRemoteCommand({ id: input.commandId, activationId: peer.activationId, deviceId: peer.deviceId ?? null,
         status: input.status, errorCode: input.errorCode || null, result: input.result || null }) };
   }
   throw new Error('Unsupported action');
