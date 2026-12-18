@@ -54,3 +54,7 @@ Extraia este ZIP sobre a raiz do `backend-deltaTV` (preserva `src/`, `nginx/`, `
 - Salvar/alterar uma ativação dispara o aviso `devices` ao aparelho (a TV sem lista busca a lista na hora).
 - Novo comando `reset-app` (Revenda Pro e demais painéis): apaga os dados do app na TV.
 - Proxy TMDB passou a aceitar `trending/*`, `movie|tv/popular|top_rated` (corrige VALIDATION_ERROR no /tmdb).
+
+## v1.23.0 — Migração em massa: parceiro -> Revenda Pro
+- Admin/Superadmin > Revenda Pro > aba "Migrar parceiros". API: `GET /partner-source`, `GET /partner-source/:id/devices`, `POST /partner-source/:id/preview|migrate` (mesmos prefixos `/admin/revenda-pro` e `/admin/workspace/revenda-pro`).
+- Move aparelhos e fichas de clientes, copia os DNS do parceiro para a conta de destino e cria um código por DNS. Mesma rede obrigatória; MACs já existentes no destino ficam de fora.

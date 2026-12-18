@@ -310,11 +310,11 @@ async function codeFor(targetId, provider, cache, transaction) {
  * Passa clientes e aparelhos para outra conta da mesma rede sem tocar na TV: o aparelho continua no mesmo DNS e com o
  * mesmo usuário. `macs` vazio = todos.
  */
-export async function migrateClients(sourceId, { targetId, macs }, actor, scope) {
+export async function migrateClients(sourceId, { targetId, macs }, actor, scope, { legacy = false, dryRun = false } = {}) {
   if (sourceId === targetId) throw new AppError(422, "SAME_ACCOUNT", "Escolha outra conta de destino.");
   const result = await sequelize.transaction(async (transaction) => {
     await execute(`SELECT pg_advisory_xact_lock(hashtext('revenda-pro:clients'))`, {}, transaction);
-    const source = await accountOf(sourceId, scope, { transaction, lock: transaction.LOCK.UPDATE });
+    const source = legacy ? await partnerSourceOf(sourceId, scope, transaction) : await accountOf(sourceId, scope, { transaction, lock: transaction.LOCK.UPDATE });
     const target = await accountOf(targetId, scope, { transaction, lock: transaction.LOCK.UPDATE });
     if (source.ownerAdminId !== target.ownerAdminId) throw new AppError(409, "OTHER_NETWORK", "O destino precisa ser da mesma rede.");
     if (target.status !== "active") throw new AppError(409, "INVALID_STATE", "A conta de destino está bloqueada.");
@@ -336,6 +336,10 @@ export async function migrateClients(sourceId, { targetId, macs }, actor, scope)
         throw new AppError(409, "TRIAL_CLIENT_LIMIT", `O destino está em teste e aceita até ${target.deviceLimit} ativações.`);
     }
 
+    if (dryRun) {
+      const set = new Set(moving);
+      return { clients: clients.filter((c) => set.has(c.mac.trim())).length, devices: live.filter((a) => set.has(a.mac)).length, skipped: all.length - moving.length, macs: [], dryRun: true };
+    }
     const providers = new Map(), codes = new Map(), movingSet = new Set(moving);
     const sources = new Map((await PartnerProvider.findAll({ where: { partnerId: sourceId }, transaction })).map((p) => [p.id, p]));
     let devices = 0, moved = 0;
@@ -350,7 +354,7 @@ export async function migrateClients(sourceId, { targetId, macs }, actor, scope)
       moved++;
     }
     const summary = { clients: moved, devices, skipped: all.length - moving.length };
-    await audit({ actor, action: "revenda.clients.migrate", entityType: "partner", entityId: sourceId, metadata: { targetId, ...summary, macs: moving.slice(0, 500) }, transaction });
+    await audit({ actor, action: legacy ? "revenda.partner.migrate" : "revenda.clients.migrate", entityType: "partner", entityId: sourceId, metadata: { targetId, ...summary, macs: moving.slice(0, 500) }, transaction });
     return { ...summary, macs: moving };
   });
   invalidate([sourceId]);
@@ -358,6 +362,41 @@ export async function migrateClients(sourceId, { targetId, macs }, actor, scope)
   broadcastChange({ topic: "devices" });
   const { macs: _macs, ...summary } = result;
   return summary;
+}
+
+/* ---------- Parceiros (painel do parceiro) -> Revenda Pro ---------- */
+
+/** Parceiro de origem: conta do painel do parceiro (sem plano de Revenda Pro), dentro do escopo do chamador. */
+async function partnerSourceOf(id, scope, transaction) {
+  const p = await Partner.findOne({ where: { id, panelPlan: null, kind: { [Op.in]: ["content", "both"] }, status: { [Op.ne]: "deleted" } }, transaction, lock: transaction?.LOCK.UPDATE });
+  if (!p || !inScope(p, scope)) throw notFound("Parceiro");
+  return p;
+}
+
+export async function listPartnerSources(scope) {
+  const rows = await select(`SELECT p.id, p.name, p.contact_email AS email, p.status, p.owner_admin_id AS "networkId",
+      (SELECT count(*)::int FROM reseller_clients c WHERE c.partner_id=p.id) AS clients,
+      (SELECT count(*)::int FROM activations a WHERE a.partner_id=p.id AND a.status<>'revoked') AS devices,
+      (SELECT count(*)::int FROM partner_codes k WHERE k.partner_id=p.id AND k.deleted_at IS NULL) AS codes,
+      (SELECT count(*)::int FROM partner_providers v WHERE v.partner_id=p.id AND v.deleted_at IS NULL) AS providers
+    FROM partners p WHERE p.panel_plan IS NULL AND p.kind IN ('content','both') AND p.status<>'deleted'
+      ${scope === undefined ? "" : "AND p.owner_admin_id=:scope"}
+    ORDER BY p.name LIMIT 1000`, { scope });
+  return { data: rows };
+}
+
+/** Aparelhos/clientes do parceiro para escolher quais migrar (MAC, nome do cliente, DNS, situação). */
+export async function listPartnerDevices(sourceId, { q, page = 1, pageSize = 50 }, scope) {
+  await partnerSourceOf(sourceId, scope);
+  const like = q ? `%${String(q).replace(/[%_\\]/g, "")}%` : null;
+  const rows = await select(`SELECT a.id, trim(a.mac) AS mac, a.status, rc.name AS "clientName", pv.name AS "providerName"
+    FROM activations a LEFT JOIN reseller_clients rc ON rc.partner_id=a.partner_id AND upper(trim(rc.mac))=upper(trim(a.mac))
+      LEFT JOIN partner_providers pv ON pv.id=a.provider_id
+    WHERE a.partner_id=:sourceId AND a.status<>'revoked' ${like ? "AND (a.mac ILIKE :like OR rc.name ILIKE :like)" : ""}
+    ORDER BY a.activated_at DESC LIMIT :limit OFFSET :offset`, { sourceId, like, limit: pageSize, offset: (page - 1) * pageSize });
+  const [{ total }] = await select(`SELECT count(*)::int AS total FROM activations a LEFT JOIN reseller_clients rc ON rc.partner_id=a.partner_id AND upper(trim(rc.mac))=upper(trim(a.mac))
+    WHERE a.partner_id=:sourceId AND a.status<>'revoked' ${like ? "AND (a.mac ILIKE :like OR rc.name ILIKE :like)" : ""}`, { sourceId, like });
+  return { data: rows, meta: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) } };
 }
 
 /* ---------- Revendas do painel antigo ---------- */

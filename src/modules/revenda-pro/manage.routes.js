@@ -60,6 +60,16 @@ export function manageRouter({ scopeOf, allow, financeNetworkOf }) {
   router.post("/accounts/:id/delete", allow("sensitive"), validate({ params: id, body: z.object({
     confirmation: z.string().trim().min(1).max(160), reason: z.string().trim().min(8).max(400),
   }).strict() }), act((_req, { params, body }, scope, actor) => svc.removeAccount(params.id, body, actor, scope)));
+  // Parceiro (painel do parceiro) -> conta do Revenda Pro: lista de origem, aparelhos, prévia e migração em massa.
+  router.get("/partner-source", allow("legacy"), act((_req, _v, scope) => svc.listPartnerSources(scope)));
+  router.get("/partner-source/:id/devices", allow("legacy"), validate({ params: id, query: z.object({ q: z.string().trim().max(60).optional(),
+    page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(50) }) }),
+    act((_req, { params, query }, scope) => svc.listPartnerDevices(params.id, query, scope)));
+  const partnerBody = z.object({ targetId: uuid, macs: z.array(mac).max(5000).optional() }).strict();
+  router.post("/partner-source/:id/preview", allow("legacy"), validate({ params: id, body: partnerBody }),
+    act((_req, { params, body }, scope, actor) => svc.migrateClients(params.id, body, actor, scope, { legacy: true, dryRun: true })));
+  router.post("/partner-source/:id/migrate", allow("legacy"), validate({ params: id, body: partnerBody }),
+    act((_req, { params, body }, scope, actor) => svc.migrateClients(params.id, body, actor, scope, { legacy: true })));
   router.post("/accounts/:id/migrate-clients", allow("manage"),
     validate({ params: id, body: z.object({ targetId: uuid, macs: z.array(mac).max(2000).optional() }).strict() }),
     act((_req, { params, body }, scope, actor) => svc.migrateClients(params.id, body, actor, scope)));
