@@ -153,6 +153,8 @@ export const env = Object.freeze({
   // URL do painel do revendedor (opcional): a página do QR mostra um atalho "Abrir painel" se estiver definida (http/https).
   panelUrl: /^https?:\/\/[^\s"'<>]+$/.test(e.PANEL_URL || "") ? e.PANEL_URL : "",
   // Origem do portal público que recebe os convites de pré-cadastro.
+  // Loja Delta TV (site público, sem login). Só essas origens leem /api/v1/store pelo navegador.
+  storeOrigins: (e.STORE_URL || "https://loja.deltatv.com.br,http://localhost:5180").split(",").map((v) => v.trim().replace(/\/+$/, "")).filter(Boolean),
   partnerPortalUrl: (() => {
     const raw = (e.PARTNER_PORTAL_URL || (isProd ? "https://parceiro.deltatv.com.br" : "http://localhost:5176")).replace(/\/+$/, "");
     const url = new URL(raw);

@@ -336,6 +336,17 @@ export const AppDownload = def("AppDownload", "app_downloads", {
   fileName: str(40), fileSize: { type: T.BIGINT },
 });
 
+// Loja Delta TV (migration 20270121000015): apps publicados pelo Superadmin em loja.deltatv.com.br.
+export const StoreApp = def("StoreApp", "store_apps", {
+  slug: str(80, { allowNull: false }), name: str(80, { allowNull: false }), platform: str(20, { allowNull: false }),
+  version: str(40), summary: str(160), description: { type: T.TEXT }, changelog: { type: T.TEXT }, requirements: str(160),
+  icon: str(48), screenshots: { type: T.JSONB, allowNull: false, defaultValue: [] },
+  fileName: str(48), fileSize: { type: T.BIGINT }, fileExt: str(12), externalUrl: { type: T.TEXT }, downloaderCode: str(20),
+  published: { type: T.BOOLEAN, allowNull: false, defaultValue: false }, featured: { type: T.BOOLEAN, allowNull: false, defaultValue: false },
+  showInPanels: { type: T.BOOLEAN, allowNull: false, defaultValue: true }, sortOrder: int(0), downloads: int(0),
+  downloadId: { type: T.UUID }, publishedAt: ts(), createdBy: { type: T.UUID },
+});
+
 export const DevicePairingToken = def("DevicePairingToken", "device_pairing_tokens", {
   deviceId: { type: T.UUID, allowNull: false },
   tokenHash: { type: T.CHAR(64), allowNull: false, unique: true },

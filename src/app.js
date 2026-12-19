@@ -34,6 +34,7 @@ import mirrorRoutes from "./modules/mirror/mirror.routes.js";
 import heartbeatRoutes from "./modules/devices/presence.routes.js";
 import { publicRouter as appDownloadFiles } from "./modules/downloads/download.routes.js";
 import installationRoutes from "./modules/downloads/installation.routes.js";
+import { publicRouter as storePublic, imageRouter as storeImages, fileRouter as storeFiles } from "./modules/store/store.routes.js";
 
 export function createApp() {
   const app = express();
@@ -88,7 +89,8 @@ export function createApp() {
         // Sem Origin (apps nativos, curl, players) é permitido; navegadores só nas origens configuradas.
         const sameHostMsx = /^\/api\/v1\/msx(\/|$)/.test(req.path) && (() => { try { return new URL(origin).host === req.get("host"); } catch { return false; } })();
         if (!origin || origin === `${req.protocol}://${req.get("host")}` || sameHostMsx || env.corsOrigins.includes(origin) ||
-          (origin === env.partnerPortalUrl && /^\/api\/v1\/public\/client-apps\//.test(req.path))) return cb(null, true);
+          (origin === env.partnerPortalUrl && /^\/api\/v1\/public\/client-apps\//.test(req.path)) ||
+          (env.storeOrigins.includes(origin) && /^\/api\/v1\/store(\/|$)/.test(req.path))) return cb(null, true);
         return cb(new AppError(403, "CORS_NOT_ALLOWED", "Origem não permitida."));
       },
       methods: ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"],
@@ -114,6 +116,9 @@ export function createApp() {
 
   // Arquivos (APK) hospedados na VPS: público, sem login; as TVs/aparelhos dos clientes baixam daqui.
   app.use("/dl", appDownloadFiles);
+  // Loja Delta TV: imagens e pacotes públicos (sem login).
+  app.use("/loja-arquivos", storeImages);
+  app.use("/loja-dl", storeFiles);
 
   // Sessões de players white-label têm limite próprio por token (não por IP público compartilhado).
   app.use("/api/v1/player-apps", whiteLabelPublic);
@@ -155,6 +160,8 @@ export function createApp() {
     next();
   });
 
+  // Loja Delta TV: lista pública (fica antes do modo manutenção: a loja continua no ar).
+  app.use("/api/v1/store", storePublic);
   app.get('/api/v1/platform',async(_req,res)=>res.set('Cache-Control','no-store').json(await publicControls()));
   app.use(maintenanceGate);
   app.get("/health", (_req, res) => res.json({ ok: true }));
