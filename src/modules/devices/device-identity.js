@@ -4,7 +4,7 @@ import { AppError } from "../../shared/errors.js";
 /**
  * Contrato de identidade multiplataforma (v1.1).
  *
- * Plataformas: roku | android | tizen | webos | web.
+ * Plataformas: roku | android | tizen | webos | web | linux.
  * Tipos de identificador:
  *   virtual_mac   — Roku legado: MAC virtual derivado do ID do aparelho (+ installationId "roku-<MAC>").
  *   install_uuid  — UUID v4 gerado pelo app na primeira execução e guardado em armazenamento privado do app.
@@ -14,7 +14,7 @@ import { AppError } from "../../shared/errors.js";
  * MAC físico não é exigido fora do Roku.
  */
 
-export const PLATFORMS = Object.freeze(["roku", "android", "tizen", "webos", "web"]);
+export const PLATFORMS = Object.freeze(["roku", "android", "tizen", "webos", "web", "linux"]);
 export const IDENTIFIER_TYPES = Object.freeze(["virtual_mac", "install_uuid", "platform_hash"]);
 
 const APP_ID = /^[a-z0-9][a-z0-9._-]{1,63}$/;
@@ -77,6 +77,7 @@ export const VIRTUAL_MAC_PREFIXES = Object.freeze({
   samsungtv: "tizen",
   lgtv: "webos",
   webtv: "web", // player web (navegador): installationId "webtv-<MAC>"
+  linuxtv: "linux", // app Linux (Ubuntu): installationId "linuxtv-<MAC>"
 });
 export const VIRTUAL_INSTALLATION_PATTERN = new RegExp(`^(${Object.keys(VIRTUAL_MAC_PREFIXES).join("|")})-([A-F0-9]{12})$`);
 export const VIRTUAL_INSTALLATION_HINT =
