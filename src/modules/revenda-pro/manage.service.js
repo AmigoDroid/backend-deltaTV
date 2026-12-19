@@ -95,14 +95,17 @@ export async function accountClients(id, scope, query) {
   return listClients({ partnerId: id, ...query });
 }
 
-/** Contas da mesma rede: destinos possíveis para mover conta ou clientes. */
-export async function targets(id, scope) {
+/** Contas da mesma rede: destinos possíveis para mover conta ou clientes. `all` (só Superadmin): contas de todas as redes. */
+export async function targets(id, scope, all = false) {
   const p = await accountOf(id, scope);
-  const rows = await select(`SELECT id, name, contact_email AS email, distribution_role AS role FROM partners
-    WHERE panel_plan IS NOT NULL AND status='active' AND id<>:id AND owner_admin_id IS NOT DISTINCT FROM :owner ORDER BY name LIMIT 1000`,
-  { id, owner: p.ownerAdminId });
+  const everywhere = all && scope === undefined;
+  const rows = await select(`SELECT p.id, p.name, p.contact_email AS email, p.distribution_role AS role, p.owner_admin_id AS "networkId",
+      COALESCE(u.name, 'DeltaTV') AS "networkName"
+    FROM partners p LEFT JOIN admin_users u ON u.id=p.owner_admin_id
+    WHERE p.panel_plan IS NOT NULL AND p.status='active' AND p.id<>:id ${everywhere ? "" : "AND p.owner_admin_id IS NOT DISTINCT FROM :owner"}
+    ORDER BY p.name LIMIT 2000`, { id, owner: p.ownerAdminId });
   const below = new Set(await subtree(id));
-  return { data: rows.map((r) => ({ ...r, below: below.has(r.id) })) };
+  return { data: rows.map((r) => ({ ...r, below: below.has(r.id), otherNetwork: (r.networkId ?? null) !== (p.ownerAdminId ?? null) })) };
 }
 
 /* ---------- Cadastro, acesso e papel ---------- */
@@ -282,9 +285,10 @@ export async function removeClient(id, clientId, actor, scope) {
 async function providerFor(targetId, source, cache, transaction) {
   if (!source) return null;
   if (cache.has(source.id)) return cache.get(source.id);
-  let provider = await PartnerProvider.findOne({
-    where: { partnerId: targetId, deletedAt: null, [Op.and]: sequelize.where(sequelize.fn("lower", sequelize.col("base_url")), source.baseUrl.toLowerCase()) }, transaction,
-  });
+  // Mesmo DNS = mesmo endereço, ignorando maiúsculas, espaços e "/" no final (http://x:80/ == HTTP://x:80).
+  const norm = (u) => String(u || "").trim().toLowerCase().replace(/\/+$/, "");
+  let provider = (await PartnerProvider.findAll({ where: { partnerId: targetId, deletedAt: null }, order: [["createdAt", "ASC"]], transaction }))
+    .find((p) => norm(p.baseUrl) === norm(source.baseUrl)) ?? null;
   provider ??= await PartnerProvider.create({
     partnerId: targetId, name: source.name, baseUrl: source.baseUrl, playlistTemplate: source.playlistTemplate,
     deliveryMode: source.deliveryMode, priority: source.priority, status: source.status,

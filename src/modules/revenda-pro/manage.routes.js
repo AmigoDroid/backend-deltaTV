@@ -37,7 +37,8 @@ export function manageRouter({ scopeOf, allow, financeNetworkOf }) {
   router.get("/accounts/:id", allow("view"), validate({ params: id }), act((_req, { params }, scope) => svc.accountDetail(params.id, scope)));
   router.get("/accounts/:id/clients", allow("view"), validate({ params: id, query: z.object({ ...pageQuery, q: z.string().trim().max(80).optional() }) }),
     act((_req, { params, query }, scope) => svc.accountClients(params.id, scope, query)));
-  router.get("/accounts/:id/targets", allow("view"), validate({ params: id }), act((_req, { params }, scope) => svc.targets(params.id, scope)));
+  router.get("/accounts/:id/targets", allow("view"), validate({ params: id, query: z.object({ all: z.enum(["1"]).optional() }) }),
+    act((_req, { params, query }, scope) => svc.targets(params.id, scope, query.all === "1")));
   router.patch("/accounts/:id", allow("manage"), validate({ params: id, body: z.object({
     name: z.string().trim().min(2).max(160).optional(), email: z.string().trim().email().max(200).optional(), phone: z.string().trim().max(40).optional(),
   }).strict() }), act((_req, { params, body }, scope, actor) => svc.updateAccount(params.id, body, actor, scope)));
