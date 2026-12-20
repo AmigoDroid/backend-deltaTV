@@ -120,7 +120,7 @@ function request({ method, url, headers = {}, body = null }, redirects = 2) {
       let size = 0;
       const chunks = [];
       res.on("data", (c) => { size += c.length; if (size > MAX_BODY) { res.destroy(); return; } chunks.push(c); });
-      res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
+      res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8"), headers: res.headers }));
       res.on("error", reject);
     });
     req.on("timeout", () => req.destroy(new AppError(504, "TRIAL_TIMEOUT", "O painel IPTV demorou demais para responder.")));
@@ -138,8 +138,50 @@ function fill(template, vars, encode) {
   return String(template ?? "").replace(/\{(mac|phone|name|hours|username|password|exp)\}/g, (_, k) => (encode ? encodeURIComponent(vars[k] ?? "") : String(vars[k] ?? "")));
 }
 
+/*
+ * Fila por painel: muitos painéis (ex.: Sigma) limitam o link de teste a 1 pedido por intervalo POR IP, e todos os pedidos
+ * saem da VPS. Quando o painel responde 429 com Retry-After, guardamos até quando ele pediu para esperar e o próximo pedido
+ * para o MESMO painel aguarda esse tempo (se couber no tempo que a tela/bot pode esperar) em vez de ser barrado de novo.
+ */
+const nextAllowed = new Map(); // host -> timestamp
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const hostOf = (u) => { try { return new URL(u).host; } catch { return ""; } };
+function retryAfterMs(headers) {
+  const h = headers || {};
+  const ra = h["retry-after"];
+  if (ra != null) {
+    if (/^\d+(\.\d+)?$/.test(String(ra).trim())) return Math.ceil(Number(ra) * 1000);
+    const at = Date.parse(ra);
+    if (!Number.isNaN(at)) return Math.max(0, at - Date.now());
+  }
+  const reset = Number(h["x-ratelimit-reset"]);
+  if (reset > 1e9) return Math.max(0, reset * 1000 - Date.now());
+  if (reset > 0 && reset < 3600) return reset * 1000;
+  return null;
+}
+const waitText = (ms) => (ms >= 90_000 ? `${Math.ceil(ms / 60_000)} min` : `${Math.ceil(ms / 1000)} s`);
+
 /** Pede o teste ao painel e devolve { username, password, raw }. Erros explicam o que aconteceu em português simples. */
-export async function callPanel(type, cfg, { hours, maxConnections, mac = "", phone = "", name = "" }, retried = false) {
+const chains = new Map(); // host -> fila (um pedido por vez para o mesmo painel)
+export function callPanel(type, cfg, opts) {
+  const host = hostOf(cfg.url) || "?";
+  const prev = chains.get(host) || Promise.resolve();
+  const run = prev.catch(() => {}).then(() => callPanelOnce(type, cfg, opts));
+  const tail = run.catch(() => {});
+  chains.set(host, tail);
+  tail.then(() => { if (chains.get(host) === tail) chains.delete(host); });
+  return run;
+}
+
+async function callPanelOnce(type, cfg, { hours, maxConnections, mac = "", phone = "", name = "", maxWaitMs = 15_000 }, retried = false) {
+  const started = Date.now();
+  const host = hostOf(cfg.url);
+  // Painel pediu para esperar há pouco: espera aqui (dentro do limite) em vez de levar outro "limite atingido".
+  const hold = (nextAllowed.get(host) || 0) - Date.now();
+  if (hold > 0) {
+    if (hold > maxWaitMs) throw new AppError(429, "TRIAL_PANEL_LIMIT", `O painel IPTV só libera outro teste daqui a ${waitText(hold)}. Tente de novo em seguida.`);
+    await sleep(hold + 300);
+  }
   const exp = Math.floor(Date.now() / 1000) + hours * 3600;
   const vars = { mac, phone, name: name || "Teste DeltaTV", hours: String(hours), username: randUser(), password: randPass(), exp: String(exp) };
   let res, ours = null;
@@ -192,10 +234,20 @@ export async function callPanel(type, cfg, { hours, maxConnections, mac = "", ph
     res = await request({ method, url, headers, body });
   } else throw new AppError(422, "TRIAL_BAD_TYPE", "Tipo de painel inválido.");
 
-  // Limite momentâneo do painel sem explicação: espera um pouco e tenta UMA vez (um 429 não cria teste).
-  if (res.status === 429 && !retried && /^(|too many requests|rate limit(ed)?|429)$/i.test(panelSays(res.text))) {
-    await new Promise((r) => setTimeout(r, 6000));
-    return callPanel(type, cfg, { hours, maxConnections, mac, phone, name }, true);
+  // Limite do painel (429): respeita o Retry-After dele e tenta UMA vez de novo, se couber no tempo de espera.
+  if (res.status === 429) {
+    const ra = retryAfterMs(res.headers);
+    const wait = ra ?? (/^(|too many (requests|attempts)\.?|rate limit(ed)?|429)$/i.test(panelSays(res.text)) ? 6000 : null);
+    if (ra != null && host) nextAllowed.set(host, Date.now() + ra);
+    const budget = maxWaitMs - (Date.now() - started);
+    if (wait != null && !retried && wait <= budget) {
+      await sleep(wait + 500);
+      return callPanelOnce(type, cfg, { hours, maxConnections, mac, phone, name, maxWaitMs: Math.max(0, budget - wait) }, true);
+    }
+    if (wait != null && wait > budget) {
+      const said0 = panelSays(res.text);
+      throw new AppError(429, "TRIAL_PANEL_LIMIT", `O painel IPTV só libera outro teste daqui a ${waitText(wait)}.${said0 ? ` O painel disse: “${said0}”` : ""}`);
+    }
   }
   const said = panelSays(res.text);
   const why = said ? ` O painel disse: “${said}”` : "";

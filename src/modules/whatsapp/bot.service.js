@@ -295,7 +295,8 @@ async function trialFor(bot, chat, jid, s) {
   await say(bot, jid, "⏳ Gerando seu teste, só um instante…");
   let creds;
   try {
-    creds = await callPanel(g.panelType, cfg, { hours: g.hours, maxConnections: g.maxConnections, phone: phone || "", name: chat.name || "" });
+    // No WhatsApp dá para esperar mais: o cliente já recebeu "Gerando seu teste…".
+    creds = await callPanel(g.panelType, cfg, { hours: g.hours, maxConnections: g.maxConnections, phone: phone || "", name: chat.name || "", maxWaitMs: 150_000 });
     await note(g.id, true);
   } catch (e) {
     await note(g.id, false, e.message);
