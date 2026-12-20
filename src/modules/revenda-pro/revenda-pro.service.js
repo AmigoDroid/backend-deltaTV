@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { env } from "../../config/env.js";
 import { Op, QueryTypes, UniqueConstraintError } from "sequelize";
 import { sequelize, Partner, AdminUser } from "../../db/models/index.js";
+import { alertLater, credits as nCredits, day, money, months as nMonths } from "../notifications/alerts.service.js";
 import { AppError, notFound } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { hashPassword } from "../../shared/crypto.js";
@@ -203,9 +204,12 @@ export async function renewPanel(payerId, { targetId, months, idempotencyKey }, 
       VALUES(:parent,:child,:months,:endsAt,:key,:actor)`,
     { parent: payerId, child: targetId, months, endsAt: target.endsAt, key: idempotencyKey, actor: actor?.id ?? null }, transaction);
     await audit({ actor, action: "revenda.panel.renew", entityType: "partner", entityId: targetId, metadata: { payerId, months, endsAt: target.endsAt }, transaction });
-    return { id: targetId, months, endsAt: target.endsAt, credits, replayed: false };
+    return { id: targetId, months, endsAt: target.endsAt, credits, replayed: false, payerName: payer.name };
   });
   invalidateAccess(); // os clientes voltam na hora
+  if (!result.replayed) alertLater(targetId, { kind: "renewal", severity: "success", link: "#/painel", key: `renew:${payerId}:${idempotencyKey}`,
+    title: "Seu painel foi renovado", message: `${result.payerName} renovou o seu painel por ${nMonths(months)}. Novo vencimento: ${day(result.endsAt)}.` });
+  delete result.payerName;
   return result;
 }
 
@@ -219,11 +223,22 @@ export async function grantMonths(targetId, months, actor) {
     return target;
   });
   invalidateAccess();
+  alertLater(targetId, { kind: "renewal", severity: "success", link: "#/painel",
+    title: "Seu painel foi renovado", message: `A DeltaTV renovou o seu painel por ${nMonths(months)}. Novo vencimento: ${day(partner.endsAt)}.` });
   return accountView(partner);
 }
 
 /** "Repassar créditos": do Master para um Master diretamente abaixo dele (quem tem rede para renovar). */
 export async function transferCredits(fromId, { toId, quantity, idempotencyKey }, actor) {
+  const result = await transferCreditsTx(fromId, { toId, quantity, idempotencyKey }, actor);
+  if (!result.replayed) {
+    const from = await Partner.findByPk(fromId, { attributes: ["name"] });
+    alertLater(toId, { kind: "credits", severity: "success", link: "#/creditos", key: `transfer:${fromId}:${idempotencyKey}`,
+      title: `Você recebeu ${nCredits(quantity)}`, message: `${from?.name || "A revenda acima"} repassou ${nCredits(quantity)} para você. Use para criar e renovar as revendas da sua rede.` });
+  }
+  return result;
+}
+function transferCreditsTx(fromId, { toId, quantity, idempotencyKey }, actor) {
   return sequelize.transaction(async (transaction) => {
     await execute(`SELECT pg_advisory_xact_lock(hashtext(:key))`, { key: `credit-transfer:${fromId}:${idempotencyKey}` }, transaction);
     const prev = (await select(`SELECT to_partner_id,quantity FROM revenda_credit_transfers WHERE from_partner_id=:from AND idempotency_key=:key`,

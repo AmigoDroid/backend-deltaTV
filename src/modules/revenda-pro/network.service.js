@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { QueryTypes } from "sequelize";
 import { env } from "../../config/env.js";
 import { sequelize, AdminUser, Partner } from "../../db/models/index.js";
+import { alertLater, credits as nCredits, day, money, months as nMonths } from "../notifications/alerts.service.js";
 import { AppError, notFound } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { encryptSecret, decryptSecret } from "../../shared/crypto.js";
@@ -302,7 +303,38 @@ async function settle(id, { actor, decidedBy = null, from, automatic = false }) 
     return { ...o, status: "paid" };
   });
   if (result.status === "paid") { clearMirrorAuth(); clearContractAccessCache(); } // clientes voltam na hora
+  orderAlerts(result).catch(() => {});
   return result;
+}
+
+const orderWhat = (o) => (o.kind === "credits" ? nCredits(o.credits) : o.kind === "monthly" ? `mensalidade (${nMonths(o.credits)})` : `${nMonths(o.credits)} de painel`);
+
+/** Sino: quem pagou vê a confirmação; quem vendeu (Master acima) vê o dinheiro que entrou. Uma vez por pedido. */
+async function orderAlerts(o) {
+  if (!["paid", "waiting"].includes(o.status)) return;
+  const [buyer, seller] = await Promise.all([
+    Partner.findByPk(o.partner_id, { attributes: ["id", "name", "endsAt"] }),
+    o.seller_partner_id ? Partner.findByPk(o.seller_partner_id, { attributes: ["id", "name"] }) : null,
+  ]);
+  const code = o.id.slice(0, 8);
+  if (o.status === "waiting") {
+    alertLater(o.partner_id, { kind: "payment", severity: "info", link: "#/creditos", key: `order-waiting:${o.id}`,
+      title: "Pagamento recebido, aguardando entrega",
+      message: `O seu pagamento de ${money(o.amount_cents)} (${orderWhat(o)}) foi recebido. A entrega acontece assim que ${seller?.name || "a revenda acima"} tiver créditos.` });
+    if (seller) alertLater(seller.id, { kind: "payment", severity: "warning", link: "#/creditos", key: `order-waiting:${o.id}`,
+      title: "Pagamento recebido: falta crédito para entregar",
+      message: `${buyer?.name || "Uma revenda"} pagou ${money(o.amount_cents)} (${orderWhat(o)}), mas você não tem créditos suficientes. Compre créditos: a entrega é feita sozinha.` });
+    return;
+  }
+  const renewal = o.kind !== "credits";
+  alertLater(o.partner_id, { kind: "payment", severity: "success", link: renewal ? "#/painel" : "#/creditos", key: `order-paid:${o.id}`,
+    title: renewal ? "Pagamento confirmado: painel renovado" : `Pagamento confirmado: ${nCredits(o.credits)}`,
+    message: renewal
+      ? `Recebemos ${money(o.amount_cents)} (pedido ${code}). O seu painel foi renovado por ${nMonths(o.credits)}${buyer?.endsAt ? `, até ${day(buyer.endsAt)}` : ""}.`
+      : `Recebemos ${money(o.amount_cents)} (pedido ${code}). ${nCredits(o.credits)} já ${Number(o.credits) === 1 ? "está" : "estão"} na sua conta.` });
+  if (seller) alertLater(seller.id, { kind: "payment", severity: "success", link: "#/recebimentos", key: `order-paid:${o.id}`,
+    title: `Pagamento recebido de ${buyer?.name || "uma revenda"}`,
+    message: `${buyer?.name || "Uma revenda"} pagou ${money(o.amount_cents)} (${orderWhat(o)}). Já foi entregue.` });
 }
 
 /** Pedidos já pagos que esperavam o vendedor ter saldo. */
@@ -373,6 +405,12 @@ export async function claimOrder(partnerId, id) {
   const order = await orderById(id);
   if (!order || order.partner_id !== partnerId || order.method !== "pix_key") throw notFound("Pedido");
   await execute(`UPDATE revenda_pro_orders SET status='claimed' WHERE id=:id AND status='pending'`, { id });
+  if (order.status === "pending" && order.seller_partner_id) {
+    const buyer = await Partner.findByPk(partnerId, { attributes: ["name"] });
+    alertLater(order.seller_partner_id, { kind: "payment", severity: "important", link: "#/recebimentos", key: `order-claim:${id}`,
+      title: "Pix informado: confira e confirme",
+      message: `${buyer?.name || "Uma revenda"} avisou que pagou ${money(order.amount_cents)} (${orderWhat(order)}) na sua chave Pix. Confira no seu banco e confirme em Recebimentos.` });
+  }
   return getCharge(partnerId, id);
 }
 
@@ -416,5 +454,8 @@ export async function rejectOrder(by, id, reason, actor) {
   const row = Array.isArray(changed) ? changed[0] : changed;
   if (!row) throw new AppError(409, "INVALID_STATE", "Este pedido não está aguardando pagamento.");
   await audit({ actor, action: "revenda.order.reject", entityType: "revenda_order", entityId: id, metadata: { reason } });
+  alertLater(row.partner_id, { kind: "payment", severity: "warning", link: "#/creditos", key: `order-reject:${id}`,
+    title: "Pagamento não confirmado",
+    message: `O pedido de ${money(row.amount_cents)} (${orderWhat(row)}) foi recusado${reason ? `: ${reason}` : "."} Se você já pagou, fale com quem está acima de você.` });
   return view(row);
 }

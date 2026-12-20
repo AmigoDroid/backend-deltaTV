@@ -1,5 +1,6 @@
 import { Op, QueryTypes, UniqueConstraintError } from "sequelize";
 import { sequelize, Partner, PartnerProvider, PartnerCode, Activation, AdminUser, ResellerClient } from "../../db/models/index.js";
+import { alertLater, credits as nCredits, day, money, months as nMonths } from "../notifications/alerts.service.js";
 import { AppError, notFound } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { hashPassword } from "../../shared/crypto.js";
@@ -253,6 +254,8 @@ export async function adjustCredits(id, { delta, note }, actor, scope) {
     await audit({ actor, action: "revenda.credits.adjust", entityType: "partner", entityId: id, metadata: { delta, note }, transaction });
     return value;
   });
+  if (delta > 0) alertLater(id, { kind: "credits", severity: "success", link: "#/creditos",
+    title: `Você recebeu ${nCredits(delta)}`, message: `A DeltaTV adicionou ${nCredits(delta)} na sua conta${note ? ` (${note})` : ""}.` });
   return { credits: balance };
 }
 

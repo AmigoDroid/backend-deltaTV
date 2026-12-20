@@ -4,6 +4,7 @@ import { env } from "../../config/env.js";
 import { sequelize, Partner, AdminUser } from "../../db/models/index.js";
 import { AppError, notFound } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
+import { alertLater } from "../notifications/alerts.service.js";
 import { paged } from "../../shared/pagination.js";
 import { panelState } from "./panel.policy.js";
 import { loadPanelAccount } from "./revenda-pro.service.js";
@@ -91,6 +92,13 @@ export async function update(id, { status, resolution }, actor, scope) {
     await audit({ actor, action: "revenda.ticket.update", entityType: "revenda_ticket", entityId: id, metadata: { status }, transaction });
   });
   const ticket = await detail(id, scope);
+  const n = ticket.number ? `#${ticket.number}` : `"${ticket.subject}"`;
+  if (status === "resolved") alertLater(ticket.partnerId, { kind: "ticket", severity: "success", link: "#/suporte",
+    title: `Chamado ${n} resolvido`, message: resolution ? `Resposta do suporte: ${resolution}` : `O suporte marcou o chamado "${ticket.subject}" como resolvido.` });
+  else if (status === "in_progress") alertLater(ticket.partnerId, { kind: "ticket", severity: "info", link: "#/suporte",
+    title: `Chamado ${n} em atendimento`, message: `O suporte começou a atender o chamado "${ticket.subject}". Acompanhe a conversa em Suporte.` });
+  else if (status === "open") alertLater(ticket.partnerId, { kind: "ticket", severity: "info", link: "#/suporte",
+    title: `Chamado ${n} reaberto`, message: `O chamado "${ticket.subject}" foi reaberto pelo suporte.` });
   // Resolvido trava a conversa para a revenda; reaberto libera. Se o DeltaChat estiver fora, acerta na próxima abertura.
   if (ticket.chatStartedAt && chatAvailable()) await chatLink(ticket, { id: `admin:${actor.id}`, name: actor.name }).catch(() => {});
   return ticket;

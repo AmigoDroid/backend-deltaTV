@@ -1,5 +1,6 @@
 import { Op } from "sequelize";
 import { sequelize, Partner, Invoice, PixCharge, Device, Activation, License, Customer, Renewal, PixRefundCase } from "../../db/models/index.js";
+import { alertLater, credits as nCredits, day, money, months as nMonths } from "../notifications/alerts.service.js";
 import { env } from "../../config/env.js";
 import { AppError, notFound } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
@@ -312,7 +313,22 @@ async function fulfil(chargeId, info, actor) {
     throw e;
   }
   if (outcome.reactivated) clearMirrorAuth(); // parceria reativada pelo pagamento: o espelho não pode seguir negando pelo cache
-  return reload(chargeId);
+  const charge = await reload(chargeId);
+  if (!outcome.already) pixAlert(charge).catch(() => {});
+  return charge;
+}
+
+/** Sino: Pix da plataforma confirmado (créditos ou painel). Uma vez por cobrança. */
+async function pixAlert(c) {
+  if (!c || c.status !== "paid" || !["credit", "panel"].includes(c.purpose)) return;
+  if (c.purpose === "credit") {
+    alertLater(c.partnerId, { kind: "payment", severity: "success", link: "#/creditos", key: `pix-paid:${c.id}`,
+      title: `Pagamento confirmado: ${nCredits(c.quantity)}`, message: `Recebemos o seu Pix de ${money(c.amountCents)}. ${nCredits(c.quantity)} já ${Number(c.quantity) === 1 ? "está" : "estão"} na sua conta.` });
+  } else {
+    const p = await Partner.findByPk(c.partnerId, { attributes: ["endsAt"] });
+    alertLater(c.partnerId, { kind: "payment", severity: "success", link: "#/painel", key: `pix-paid:${c.id}`,
+      title: "Pagamento confirmado: painel renovado", message: `Recebemos o seu Pix de ${money(c.amountCents)}. O seu painel foi renovado por ${nMonths(c.quantity)}${p?.endsAt ? `, até ${day(p.endsAt)}` : ""}.` });
+  }
 }
 
 /**

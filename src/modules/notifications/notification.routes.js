@@ -8,6 +8,7 @@ import { authenticate, requirePartnerRole } from "../../middleware/authenticate.
 import { validate } from "../../shared/validate.js";
 import { AppError } from "../../shared/errors.js";
 import { broadcastPartnerNotification, broadcastNotificationRefresh } from "../../realtime/socket.js";
+import { ensureExpiryAlerts, listAlerts, readAlert, readAllAlerts } from "./alerts.service.js";
 
 export const adminNotificationRoutes = Router();
 adminNotificationRoutes.use(authenticate);
@@ -99,19 +100,30 @@ adminNotificationRoutes.get("/campaigns/:id/recipients", validate({ params: z.ob
 
 export const partnerNotificationRoutes = Router();
 partnerNotificationRoutes.use(authenticate, requirePartnerRole);
+/**
+ * Sino da revenda: comunicados do Superadmin + avisos automáticos do painel (pagamentos, créditos, chamados,
+ * vencimento...), do mais novo para o mais antigo. `unread` soma os dois.
+ */
 partnerNotificationRoutes.get("/", validate({ query: z.object({ page: z.coerce.number().int().min(1).default(1), limit: z.coerce.number().int().min(1).max(50).default(20) }) }), async (req, res) => {
   const { page, limit } = req.valid.query;
   const where = { partnerId: req.user.partnerId };
-  const [{ rows, count }, unread] = await Promise.all([
-    PartnerNotification.findAndCountAll({ where, include: [{ model: NotificationCampaign, as: "campaign", required: true, attributes: ["title", "message", "severity"] }], limit, offset: (page - 1) * limit, order: [["createdAt", "DESC"]] }),
+  const partner = await Partner.findByPk(req.user.partnerId, { attributes: ["id", "status", "panelPlan", "endsAt", "panelGraceDays", "parentPartnerId", "revendaHouse"] });
+  await ensureExpiryAlerts(partner).catch(() => {});
+  const take = page * limit; // junta as duas listas e corta a página depois
+  const [{ rows, count }, unread, alerts] = await Promise.all([
+    PartnerNotification.findAndCountAll({ where, include: [{ model: NotificationCampaign, as: "campaign", required: true, attributes: ["title", "message", "severity"] }], limit: take, order: [["createdAt", "DESC"]] }),
     PartnerNotification.count({ where: { ...where, readAt: null } }),
+    listAlerts(req.user.partnerId, take),
   ]);
-  res.set("Cache-Control", "no-store").json({ data: rows.map(r => {
+  const campaigns = rows.map(r => {
     const { campaign, ...delivery } = r.get({ plain: true });
-    return { ...delivery, title: campaign.title, message: campaign.message, severity: campaign.severity };
-  }), unread, meta: { page, total: count, pages: Math.ceil(count / limit) } });
+    return { ...delivery, kind: "comunicado", link: null, title: campaign.title, message: campaign.message, severity: campaign.severity };
+  });
+  const all = [...campaigns, ...alerts.rows].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  res.set("Cache-Control", "no-store").json({ data: all.slice((page - 1) * limit, page * limit), unread: unread + alerts.unread, meta: { page, total: count + all.length - campaigns.length } });
 });
 partnerNotificationRoutes.patch("/:id/read", validate({ params: z.object({ id: z.string().uuid() }) }), async (req, res) => {
+  if (await readAlert(req.user.partnerId, req.valid.params.id)) return res.json({ ok: true }); // aviso automático
   const [affected] = await PartnerNotification.update({ readAt: new Date() }, { where: { id: req.valid.params.id, partnerId: req.user.partnerId, readAt: null } });
   if (!affected) {
     const exists = await PartnerNotification.findOne({ where: { id: req.valid.params.id, partnerId: req.user.partnerId } });
@@ -121,5 +133,5 @@ partnerNotificationRoutes.patch("/:id/read", validate({ params: z.object({ id: z
 });
 partnerNotificationRoutes.post("/read-all", async (req, res) => {
   const [updated] = await PartnerNotification.update({ readAt: new Date() }, { where: { partnerId: req.user.partnerId, readAt: null } });
-  res.json({ updated });
+  res.json({ updated: updated + await readAllAlerts(req.user.partnerId) });
 });
