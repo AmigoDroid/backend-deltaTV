@@ -13,6 +13,7 @@ import cors from "cors";
 import { env } from "./config/env.js";
 import { AppError, errorHandler } from "./shared/errors.js";
 import { requestContext, apiLimiter, mirrorLimiter, clientLimiter } from "./middleware/security.js";
+import { securityShield } from "./modules/security/shield.js";
 import { publicRouter as whiteLabelPublic } from "./modules/white-label/white-label.routes.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import contentPartnerRoutes from "./modules/provider-monitor/monitor.routes.js";
@@ -41,6 +42,8 @@ export function createApp() {
   app.disable("x-powered-by");
   app.set("trust proxy", env.trustProxy);
   app.use(requestContext);
+  // Escudo: bloqueia IPs que atacam a API (painel admin → Segurança). Rotas dos aparelhos nunca são bloqueadas.
+  app.use(securityShield());
   // Interface e configuração pública do Media Station X: servida na raiz "/" (domínio dedicado x.deltatv.com.br) e também em "/msx".
   // IMPORTANTE: fica ANTES do helmet e do CORS da API. O MSX (msx.benzac.de) busca start.json/menu.json de OUTRA origem; o CORS da API
   // só aceita as origens do painel e respondia 403 sem Access-Control-Allow-Origin, que o navegador mostra como "status: 0".
