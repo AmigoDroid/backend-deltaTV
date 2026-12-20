@@ -61,7 +61,7 @@ export async function dnsHealthExtras(partnerId, providerIds) {
          count(*) FILTER (WHERE d.last_seen_at >= now() - (:w * interval '1 second'))::int AS online
        FROM activations a JOIN partner_providers pp ON pp.id = a.provider_id AND pp.partner_id = :partnerId
        LEFT JOIN devices d ON d.id = a.device_id
-       WHERE a.status = 'active' AND a.provider_id IN (:ids) GROUP BY a.provider_id`,
+       WHERE a.status = 'active' AND a.partner_id = :partnerId AND a.provider_id IN (:ids) GROUP BY a.provider_id`,
     { ids, partnerId, w: env.presenceWindowSeconds }).catch(() => []),
     q(`SELECT cf.original_provider_id AS "providerId", count(*)::int AS n FROM code_failovers cf
        JOIN partner_codes pc ON pc.id = cf.code_id AND pc.partner_id = :partnerId AND pc.deleted_at IS NULL

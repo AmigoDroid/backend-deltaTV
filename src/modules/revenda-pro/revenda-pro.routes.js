@@ -37,6 +37,7 @@ import { queueRemoteCommand, remoteControlOverview } from "../../realtime/remote
 import { overview as dnsOverview } from "../provider-monitor/monitor.service.js";
 import { providerQuality, recentQualityAlerts } from "../provider-monitor/quality.service.js";
 import { dnsHealthDetail, dnsHealthExtras } from "./dns-health.service.js";
+import { migrateTvs, migrationTvs, previewMigration } from "./dns-migrate.service.js";
 import { PartnerProvider, ProviderHealthEvent, Device } from "../../db/models/index.js";
 import { sequelize } from "../../db/sequelize.js";
 import { QueryTypes } from "sequelize";
@@ -339,6 +340,20 @@ router.get("/dns-health/:providerId/history", validate({ params: providerParams 
   if (!provider) throw new AppError(404, "NOT_FOUND", "Servidor não encontrado.");
   noStore(res).json({ data: await ProviderHealthEvent.findAll({ where: { providerId: provider.id }, order: [["occurredAt", "DESC"]], limit: 50, raw: true }) });
 });
+// Migrar TVs de um DNS para outro (prévia com teste de contas no destino; depois executa).
+const migrateBody = z.object({ toId: z.string().uuid(), activationIds: z.array(z.string().uuid()).min(1).max(2000).nullable().optional(),
+  codeIds: z.array(z.string().uuid()).min(1).max(500).nullable().optional(), force: z.boolean().optional() }).strict()
+  .refine((b) => !(b.activationIds && b.codeIds), { message: "Escolha TVs ou códigos, não os dois." });
+router.get("/dns-health/:providerId/migrate/tvs", validate({ params: providerParams,
+  query: z.object({ q: z.string().trim().max(60).optional(), page: z.coerce.number().int().min(1).default(1) }) }),
+async (req, res) => noStore(res).json(await migrationTvs(req.user.partnerId, req.valid.params.providerId, req.valid.query)));
+router.post("/dns-health/:providerId/migrate/preview", validate({ params: providerParams, body: migrateBody }),
+  async (req, res) => noStore(res).json(await previewMigration(req.user.partnerId, req.valid.params.providerId,
+    { toId: req.valid.body.toId, activationIds: req.valid.body.activationIds || null, codeIds: req.valid.body.codeIds || null })));
+router.post("/dns-health/:providerId/migrate", macWriteLimiter, validate({ params: providerParams, body: migrateBody }),
+  async (req, res) => noStore(res).json(await migrateTvs(req.user.partnerId, req.valid.params.providerId,
+    { toId: req.valid.body.toId, activationIds: req.valid.body.activationIds || null, codeIds: req.valid.body.codeIds || null,
+      force: !!req.valid.body.force }, actorOf(req))));
 router.get("/devices/:id", validate({ params: id }), async (req, res) => res.json(await devices.getActivation(req.valid.params.id, scope(req))));
 for (const action of ["block", "unblock", "revoke"]) {
   router.post(`/devices/:id/${action}`, macWriteLimiter, validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(500).optional() }) }), async (req, res) => {
