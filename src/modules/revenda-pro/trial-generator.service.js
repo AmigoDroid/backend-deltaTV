@@ -1,0 +1,378 @@
+/*
+ * Gerador de teste do Revenda Pro.
+ *
+ * Fluxo: o revendedor lê o QR code da TV → "Gerar teste" → o servidor chama a API do painel IPTV (a mesma usada pelos bots
+ * de WhatsApp) → recebe usuário/senha de teste → ativa a TV com o código do DNS (mesmo caminho da ativação manual, que já
+ * confere a conta no servidor). Ninguém digita nada na TV.
+ *
+ * Tipos de painel (o revendedor escolhe ao cadastrar):
+ *  - xui:     XUI.one, API oficial (?api_key=…&action=create_line). Nós criamos usuário/senha e o painel cria a linha de teste.
+ *  - xtream:  Xtream UI antigo (api.php?action=user&sub=create). Exige o IP da VPS DeltaTV liberado na API do painel.
+ *  - chatbot: "link de teste"/chatbot dos painéis de revenda (Sigma, kOffice, PlayFast, Warez, GOAT, Club…). O painel devolve
+ *             JSON ou o texto pronto do bot ("Usuário: … Senha: …"); a leitura é automática.
+ *  - custom:  qualquer outra API: método, cabeçalhos e corpo com variáveis {mac} {phone} {name} {hours} {username} {password} {exp}.
+ *
+ * Segurança: URL e token ficam cifrados no banco e nunca voltam ao navegador; chamadas só para endereços públicos
+ * (proteção SSRF a cada conexão); limites por dia e por TV; a senha gerada nunca é gravada no histórico nem no log.
+ */
+import http from "node:http";
+import https from "node:https";
+import crypto from "node:crypto";
+import { QueryTypes } from "sequelize";
+import { sequelize } from "../../db/sequelize.js";
+import { Device } from "../../db/models/index.js";
+import { AppError } from "../../shared/errors.js";
+import { audit } from "../../shared/audit.js";
+import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
+import { normalizeMac } from "../../shared/mac.js";
+import { assertPublicUrl, parseHttpUrl, safeLookup } from "../../shared/ssrf.js";
+import * as reseller from "../devices/reseller-devices.service.js";
+import * as clientSvc from "../clients/client.service.js";
+
+const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
+const MAX_BODY = 256 * 1024;
+const TIMEOUT_MS = 20_000;
+
+export const PANELS = {
+  xui: { label: "XUI.one", fields: ["url", "apiKey", "packageId"],
+    help: "Endereço da API com o código de acesso (ex.: http://painel.com:8080/AbCdEf/) e a API Key do seu usuário no XUI." },
+  xtream: { label: "Xtream UI (antigo)", fields: ["url", "bouquets"],
+    help: "Endereço do painel (ex.: http://painel.com:25500). Libere o IP da VPS DeltaTV na API do painel." },
+  chatbot: { label: "Link de teste / Chatbot (Sigma, kOffice, PlayFast, Warez, GOAT, Club e outros)", fields: ["url", "method", "message"],
+    help: "No seu painel procure por “Chatbot”, “API de teste” ou “Teste automático” e cole aqui o link completo (com o token)." },
+  custom: { label: "Outro painel (personalizado)", fields: ["url", "method", "headers", "body"],
+    help: "Use as variáveis {mac} {phone} {name} {hours} {username} {password} {exp} no link ou no corpo." },
+};
+
+/* ------------------------------------------------------------------ leitura de usuário e senha da resposta */
+
+const USER_KEYS = ["username", "user_name", "usuario", "usuário", "user", "login", "line_username"];
+const PASS_KEYS = ["password", "senha", "pass", "pwd", "line_password"];
+const clean = (v) => String(v ?? "").trim().replace(/^[*_`~"'«»]+|[*_`~"'.,;!)»]+$/g, "");
+
+function walkJson(node, out, depth = 0) {
+  if (depth > 8 || node == null) return;
+  if (Array.isArray(node)) { for (const x of node) walkJson(x, out, depth + 1); return; }
+  if (typeof node === "object") {
+    for (const [k, v] of Object.entries(node)) {
+      const key = k.toLowerCase();
+      if ((typeof v === "string" || typeof v === "number") && String(v).trim()) {
+        if (!out.username && USER_KEYS.includes(key)) out.username = clean(v);
+        else if (!out.password && PASS_KEYS.includes(key)) out.password = clean(v);
+        else if (typeof v === "string" && v.length > 8) out.texts.push(v);
+      } else walkJson(v, out, depth + 1);
+    }
+    return;
+  }
+  if (typeof node === "string" && node.length > 8) out.texts.push(node);
+}
+
+function fromText(text) {
+  const t = String(text)
+    .replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, " ")
+    .replace(/\\n/g, "\n").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&");
+  // Links de lista: get.php?username=X&password=Y ou /live/X/Y/…
+  let m = /[?&]username=([^&\s"'<>]+)&password=([^&\s"'<>]+)/i.exec(t);
+  if (m) return { username: decodeURIComponent(m[1]), password: decodeURIComponent(m[2]) };
+  const SEP = "\\s*[*_`]*\\s*(?:[:=：>➜→-]|é)\\s*[*_`]*\\s*";
+  const VAL = "([^\\s|,;<>\"'`]{1,128})";
+  const user = new RegExp("(?:^|[^a-z0-9])(?:usu[aá]rio|username|user|login)" + SEP + VAL, "i").exec(t);
+  const pass = new RegExp("(?:^|[^a-z0-9])(?:senha|password|pass|pwd)" + SEP + VAL, "i").exec(t);
+  if (user && pass) return { username: clean(user[1]), password: clean(pass[1]) };
+  m = /\/(?:live|movie|series)\/([^/\s"'<>]+)\/([^/\s"'<>]+)\//i.exec(t);
+  if (m) return { username: decodeURIComponent(m[1]), password: decodeURIComponent(m[2]) };
+  return null;
+}
+
+/** Lê usuário e senha de qualquer formato: JSON (em qualquer nível), texto do bot, HTML ou link de lista. */
+export function parseCredentials(raw) {
+  const text = String(raw ?? "");
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* não é JSON */ }
+  if (json != null && typeof json === "object") {
+    const out = { texts: [] };
+    walkJson(json, out);
+    if (out.username && out.password) return { username: out.username, password: out.password };
+    for (const s of out.texts) { const r = fromText(s); if (r) return r; }
+    return null;
+  }
+  return fromText(text);
+}
+
+/* ------------------------------------------------------------------ chamada HTTP segura */
+
+function request({ method, url, headers = {}, body = null }, redirects = 2) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = parseHttpUrl(url); } catch (e) { return reject(e); }
+    const client = u.protocol === "https:" ? https : http;
+    const req = client.request(u, { method, headers: { "user-agent": "DeltaTV-Revenda/1.0", accept: "application/json, text/plain, */*", ...headers },
+      lookup: safeLookup, timeout: TIMEOUT_MS }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
+        res.resume();
+        let next;
+        try { next = new URL(res.headers.location, u); } catch { return reject(new AppError(502, "TRIAL_BAD_REDIRECT", "O painel respondeu com um redirecionamento inválido.")); }
+        const keep = res.statusCode === 307 || res.statusCode === 308;
+        const h = { ...headers };
+        if (next.origin !== u.origin) delete h.authorization;
+        return request({ method: keep ? method : "GET", url: next.href, headers: h, body: keep ? body : null }, redirects - 1).then(resolve, reject);
+      }
+      let size = 0;
+      const chunks = [];
+      res.on("data", (c) => { size += c.length; if (size > MAX_BODY) { res.destroy(); return; } chunks.push(c); });
+      res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
+      res.on("error", reject);
+    });
+    req.on("timeout", () => req.destroy(new AppError(504, "TRIAL_TIMEOUT", "O painel IPTV demorou demais para responder.")));
+    req.on("error", (e) => reject(e instanceof AppError ? e : new AppError(502, "TRIAL_UNREACHABLE", "Não foi possível conectar ao painel IPTV.")));
+    if (body != null) req.write(body);
+    req.end();
+  });
+}
+
+const form = (obj) => new URLSearchParams(Object.entries(obj).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => [k, String(x)]) : [[k, String(v)]]))).toString();
+const randUser = () => `dtv${crypto.randomInt(10_000_000, 99_999_999)}`;
+const randPass = () => crypto.randomBytes(12).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 10).padEnd(10, "7");
+
+function fill(template, vars, encode) {
+  return String(template ?? "").replace(/\{(mac|phone|name|hours|username|password|exp)\}/g, (_, k) => (encode ? encodeURIComponent(vars[k] ?? "") : String(vars[k] ?? "")));
+}
+
+/** Pede o teste ao painel e devolve { username, password, raw }. Erros explicam o que aconteceu em português simples. */
+export async function callPanel(type, cfg, { hours, maxConnections, mac = "", phone = "", name = "" }) {
+  const exp = Math.floor(Date.now() / 1000) + hours * 3600;
+  const vars = { mac, phone, name: name || "Teste DeltaTV", hours: String(hours), username: randUser(), password: randPass(), exp: String(exp) };
+  let res, ours = null;
+
+  if (type === "xui") {
+    const base = new URL(cfg.url.endsWith("/") ? cfg.url : `${cfg.url}/`);
+    base.searchParams.set("api_key", cfg.apiKey || "");
+    base.searchParams.set("action", "create_line");
+    ours = { username: vars.username, password: vars.password };
+    const data = { username: ours.username, password: ours.password, max_connections: maxConnections, exp_date: exp, is_trial: 1, notes: `Teste DeltaTV ${mac}`.trim() };
+    if (cfg.packageId) data.package = cfg.packageId;
+    res = await request({ method: "POST", url: base.href, headers: { "content-type": "application/x-www-form-urlencoded" }, body: form(data) });
+    let j = null; try { j = JSON.parse(res.text); } catch { /* */ }
+    if (j && j.status && j.status !== "STATUS_SUCCESS") throw new AppError(502, "TRIAL_PANEL_REFUSED", `O XUI recusou: ${String(j.error || j.message || j.status).slice(0, 160)}`);
+  } else if (type === "xtream") {
+    const base = cfg.url.replace(/\/+$/, "");
+    ours = { username: vars.username, password: vars.password };
+    const data = { "user_data[username]": ours.username, "user_data[password]": ours.password, "user_data[max_connections]": maxConnections,
+      "user_data[exp_date]": exp, "user_data[is_trial]": 1 };
+    if (cfg.bouquets) data["user_data[bouquet]"] = JSON.stringify(String(cfg.bouquets).split(/[,\s]+/).filter(Boolean).map(Number));
+    res = await request({ method: "POST", url: `${base}/api.php?action=user&sub=create`, headers: { "content-type": "application/x-www-form-urlencoded" }, body: form(data) });
+    let j = null; try { j = JSON.parse(res.text); } catch { /* */ }
+    if (j && j.result === false) throw new AppError(502, "TRIAL_PANEL_REFUSED", `O Xtream UI recusou: ${String(j.error || "sem detalhe").slice(0, 160)}. Confira se o IP da VPS está liberado na API.`);
+  } else if (type === "chatbot") {
+    const url = fill(cfg.url, vars, true);
+    const message = cfg.message || "teste";
+    // Formato dos apps de resposta automática do WhatsApp, que estes links de painel costumam esperar.
+    const botBody = JSON.stringify({ appPackageName: "tkstudio.autoresponderforwa", messengerPackageName: "com.whatsapp",
+      query: { sender: phone || name || "DeltaTV", message, isGroup: false, groupParticipant: "", ruleId: 1, isTestMessage: false } });
+    const method = cfg.method || "auto";
+    if (method === "GET") res = await request({ method: "GET", url });
+    else {
+      res = await request({ method: "POST", url, headers: { "content-type": "application/json" }, body: botBody });
+      // "Automático": se o painel não aceita POST, tenta GET (um 4xx/405 não cria teste).
+      if (method === "auto" && [404, 405, 415].includes(res.status)) res = await request({ method: "GET", url });
+    }
+  } else if (type === "custom") {
+    const url = fill(cfg.url, vars, true);
+    let headers = {};
+    if (cfg.headers) { try { headers = JSON.parse(fill(cfg.headers, vars, false)); } catch { throw new AppError(422, "TRIAL_BAD_HEADERS", "Os cabeçalhos precisam ser um JSON, ex.: {\"Authorization\": \"Bearer …\"}."); } }
+    const method = (cfg.method || "GET").toUpperCase();
+    let body = null;
+    if (method !== "GET" && cfg.body) {
+      body = fill(cfg.body, vars, false);
+      if (!Object.keys(headers).some((h) => h.toLowerCase() === "content-type"))
+        headers["content-type"] = /^\s*[{[]/.test(body) ? "application/json" : "application/x-www-form-urlencoded";
+    }
+    if (/\{(username|password)\}/.test(`${cfg.url}${cfg.body || ""}`)) ours = { username: vars.username, password: vars.password };
+    res = await request({ method, url, headers, body });
+  } else throw new AppError(422, "TRIAL_BAD_TYPE", "Tipo de painel inválido.");
+
+  if (res.status === 401 || res.status === 403) throw new AppError(502, "TRIAL_PANEL_AUTH", "O painel recusou o acesso: confira o token/API Key (e, no Xtream UI, o IP liberado).");
+  if (res.status === 429) throw new AppError(429, "TRIAL_PANEL_LIMIT", "O painel IPTV limitou os testes agora (limite de testes ou de créditos).");
+  if (res.status >= 400) throw new AppError(502, "TRIAL_PANEL_ERROR", `O painel IPTV respondeu com erro ${res.status}.`, { raw: mask(res.text) });
+  const parsed = parseCredentials(res.text) || ours;
+  if (!parsed?.username || !parsed?.password) {
+    throw new AppError(502, "TRIAL_NO_CREDENTIALS", "O painel respondeu, mas não encontrei usuário e senha na resposta.", { raw: mask(res.text) });
+  }
+  return { username: parsed.username, password: parsed.password, raw: res.text };
+}
+
+/** Trecho da resposta para mostrar ao revendedor, sem senhas e tokens. */
+function mask(text, secrets = []) {
+  let t = String(text ?? "").slice(0, 900);
+  for (const s of secrets.filter((x) => x && String(x).length >= 3)) t = t.split(String(s)).join("••••");
+  return t.replace(/((?:senha|password|pass|pwd|api_key|token)["']?\s*[:=]\s*["']?)[^\s"',&<]+/gi, "$1••••");
+}
+
+/* ------------------------------------------------------------------ configuração por DNS */
+
+const VIEW = `g.id, g.provider_id AS "providerId", g.panel_type AS "panelType", g.hours, g.max_connections AS "maxConnections",
+  g.daily_limit AS "dailyLimit", g.cooldown_days AS "cooldownDays", g.enabled, g.last_ok_at AS "lastOkAt", g.last_error AS "lastError",
+  g.config_enc AS "configEnc", g.updated_at AS "updatedAt"`;
+
+function publicView(row) {
+  let cfg = {};
+  try { cfg = JSON.parse(decryptSecret(row.configEnc)); } catch { /* chave trocada: tratar como vazio */ }
+  const { configEnc, ...rest } = row;
+  let host = "";
+  try { host = new URL(cfg.url.replace(/\{[a-z]+\}/g, "x")).host; } catch { /* */ }
+  return { ...rest, host, hasKey: !!cfg.apiKey, packageId: cfg.packageId || "", bouquets: cfg.bouquets || "", method: cfg.method || "",
+    message: cfg.message || "", hasHeaders: !!cfg.headers, body: cfg.body || "" };
+}
+
+async function providerOf(partnerId, providerId) {
+  const [p] = await q(`SELECT id, name, base_url AS "baseUrl", status FROM partner_providers WHERE id = :providerId AND partner_id = :partnerId AND deleted_at IS NULL`, { providerId, partnerId });
+  if (!p) throw new AppError(404, "NOT_FOUND", "DNS não encontrado.");
+  return p;
+}
+
+export async function listGenerators(partnerId) {
+  const [rows, today, recent] = await Promise.all([
+    q(`SELECT ${VIEW} FROM trial_generators g WHERE g.partner_id = :partnerId`, { partnerId }),
+    q(`SELECT generator_id AS "generatorId", count(*)::int AS n FROM trial_generations WHERE partner_id = :partnerId AND status = 'ok' AND NOT is_check
+       AND created_at > now() - interval '24 hours' GROUP BY generator_id`, { partnerId }),
+    q(`SELECT t.mac, t.username, t.status, t.error, t.is_check AS "isCheck", t.created_at AS "createdAt", p.name AS "providerName"
+       FROM trial_generations t LEFT JOIN partner_providers p ON p.id = t.provider_id
+       WHERE t.partner_id = :partnerId ORDER BY t.created_at DESC LIMIT 30`, { partnerId }),
+  ]);
+  const used = new Map(today.map((r) => [r.generatorId, r.n]));
+  return { panels: Object.fromEntries(Object.entries(PANELS).map(([k, v]) => [k, { label: v.label, fields: v.fields, help: v.help }])),
+    generators: rows.map((r) => ({ ...publicView(r), usedToday: used.get(r.id) || 0 })), recent };
+}
+
+export async function saveGenerator(partnerId, providerId, input, actor) {
+  await providerOf(partnerId, providerId);
+  const type = input.panelType;
+  if (!PANELS[type]) throw new AppError(422, "TRIAL_BAD_TYPE", "Escolha o tipo do painel.");
+  const [existing] = await q(`SELECT ${VIEW} FROM trial_generators g WHERE g.provider_id = :providerId AND g.partner_id = :partnerId`, { providerId, partnerId });
+  let old = {};
+  if (existing) { try { old = JSON.parse(decryptSecret(existing.configEnc)); } catch { /* */ } }
+  // Segredos em branco = manter os que já estavam salvos.
+  const cfg = {
+    url: (input.url || "").trim() || old.url || "",
+    apiKey: input.apiKey ? input.apiKey.trim() : (existing?.panelType === type ? old.apiKey : "") || "",
+    packageId: (input.packageId ?? old.packageId ?? "").toString().trim(),
+    bouquets: (input.bouquets ?? old.bouquets ?? "").toString().trim(),
+    method: input.method ?? old.method ?? "",
+    message: (input.message ?? old.message ?? "").trim(),
+    headers: input.headers !== undefined ? (input.headers || "").trim() : old.headers || "",
+    body: input.body !== undefined ? (input.body || "") : old.body || "",
+  };
+  if (!cfg.url) throw new AppError(422, "TRIAL_URL_REQUIRED", "Informe o endereço (URL) da API do painel.");
+  await assertPublicUrl(cfg.url.replace(/\{[a-z]+\}/g, "x"));
+  if (type === "xui" && !cfg.apiKey) throw new AppError(422, "TRIAL_KEY_REQUIRED", "Informe a API Key do XUI.");
+  if (type === "custom" && cfg.headers) { try { JSON.parse(cfg.headers.replace(/\{[a-z]+\}/g, "x")); } catch { throw new AppError(422, "TRIAL_BAD_HEADERS", "Os cabeçalhos precisam ser um JSON válido."); } }
+  const values = { partnerId, providerId, type, enc: encryptSecret(JSON.stringify(cfg)), hours: input.hours, maxConnections: input.maxConnections,
+    dailyLimit: input.dailyLimit, cooldownDays: input.cooldownDays, enabled: input.enabled !== false };
+  await sequelize.query(`INSERT INTO trial_generators (partner_id, provider_id, panel_type, config_enc, hours, max_connections, daily_limit, cooldown_days, enabled)
+    VALUES (:partnerId, :providerId, :type, :enc, :hours, :maxConnections, :dailyLimit, :cooldownDays, :enabled)
+    ON CONFLICT (provider_id) DO UPDATE SET panel_type = EXCLUDED.panel_type, config_enc = EXCLUDED.config_enc, hours = EXCLUDED.hours,
+      max_connections = EXCLUDED.max_connections, daily_limit = EXCLUDED.daily_limit, cooldown_days = EXCLUDED.cooldown_days,
+      enabled = EXCLUDED.enabled, last_error = NULL, updated_at = now()`, { replacements: values });
+  await audit({ actor, action: "trial_generator.save", entityType: "partner_provider", entityId: providerId,
+    metadata: { panelType: type, host: (() => { try { return new URL(cfg.url.replace(/\{[a-z]+\}/g, "x")).host; } catch { return null; } })(), hours: input.hours, enabled: values.enabled } });
+  return (await listGenerators(partnerId)).generators.find((g) => g.providerId === providerId);
+}
+
+export async function removeGenerator(partnerId, providerId, actor) {
+  const rows = await q(`DELETE FROM trial_generators WHERE provider_id = :providerId AND partner_id = :partnerId RETURNING id`, { providerId, partnerId });
+  if (!rows.length) throw new AppError(404, "NOT_FOUND", "Gerador não encontrado.");
+  await audit({ actor, action: "trial_generator.remove", entityType: "partner_provider", entityId: providerId });
+  return { ok: true };
+}
+
+async function loadGenerator(partnerId, providerId) {
+  const [g] = await q(`SELECT ${VIEW} FROM trial_generators g WHERE g.partner_id = :partnerId
+    ${providerId ? "AND g.provider_id = :providerId" : "AND g.enabled"} ORDER BY g.updated_at DESC LIMIT 1`, { partnerId, providerId: providerId || null });
+  if (!g) throw new AppError(404, "TRIAL_NOT_CONFIGURED", "Configure o gerador de teste em “DNS e códigos” primeiro.");
+  let cfg;
+  try { cfg = JSON.parse(decryptSecret(g.configEnc)); } catch { throw new AppError(409, "TRIAL_CONFIG_UNREADABLE", "Não consegui ler a configuração do gerador. Salve de novo a URL e o token."); }
+  return { g, cfg };
+}
+
+const logRun = (row) => sequelize.query(`INSERT INTO trial_generations (partner_id, generator_id, provider_id, mac, username, status, error, activation_id, is_check, created_by)
+  VALUES (:partnerId, :generatorId, :providerId, :mac, :username, :status, :error, :activationId, :isCheck, :createdBy)`,
+{ replacements: { username: null, error: null, activationId: null, mac: null, isCheck: false, createdBy: null, ...row } }).catch(() => {});
+const note = (id, ok, error = null) => sequelize.query(`UPDATE trial_generators SET ${ok ? "last_ok_at = now(), last_error = NULL" : "last_error = :error"} WHERE id = :id`,
+  { replacements: { id, error: error ? String(error).slice(0, 300) : null } }).catch(() => {});
+
+/** Botão "Testar gerador": cria um teste de verdade no painel (sem ativar TV) e mostra o que foi lido. */
+export async function checkGenerator(partnerId, providerId, actor) {
+  const { g, cfg } = await loadGenerator(partnerId, providerId);
+  try {
+    const r = await callPanel(g.panelType, cfg, { hours: g.hours, maxConnections: g.maxConnections, name: "Teste do gerador" });
+    await note(g.id, true);
+    await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, username: r.username, status: "ok", isCheck: true, createdBy: actor?.id || null });
+    return { ok: true, username: r.username, passwordLength: r.password.length, raw: mask(r.raw, [r.password, cfg.apiKey]) };
+  } catch (e) {
+    await note(g.id, false, e.message);
+    await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, status: "error", error: e.message?.slice(0, 300), isCheck: true, createdBy: actor?.id || null });
+    if (e instanceof AppError) { e.details = { ...(e.details || {}), raw: e.details?.raw ? mask(e.details.raw, [cfg.apiKey]) : undefined }; throw e; }
+    throw new AppError(502, "TRIAL_FAILED", "Não foi possível gerar o teste no painel.");
+  }
+}
+
+/** Gera o teste e já ativa a TV. */
+export async function generateTrialForMac(partnerId, { mac: macInput, providerId = null, client = null }, actor) {
+  const mac = normalizeMac(macInput);
+  if (!mac) throw new AppError(400, "INVALID_MAC", "MAC inválido.");
+  const { g, cfg } = await loadGenerator(partnerId, providerId);
+  if (!g.enabled) throw new AppError(409, "TRIAL_DISABLED", "O gerador de teste deste DNS está desligado.");
+  const provider = await providerOf(partnerId, g.providerId);
+  if (provider.status !== "active") throw new AppError(409, "DNS_INACTIVE", `O DNS “${provider.name}” está desativado.`);
+  const [code] = await q(`SELECT code FROM partner_codes WHERE partner_id = :partnerId AND provider_id = :providerId AND deleted_at IS NULL
+    AND status = 'active' AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC LIMIT 1`, { partnerId, providerId: g.providerId });
+  if (!code) throw new AppError(409, "CODE_REQUIRED", `Crie o código do DNS “${provider.name}” em “DNS e códigos”.`);
+
+  // Antes de gastar um teste no painel: a TV existe, não tem acesso ativo desta conta e não ganhou teste recentemente.
+  const device = await Device.findOne({ where: { mac }, attributes: ["id"] });
+  if (!device) throw new AppError(404, "DEVICE_NOT_FOUND", "MAC não encontrado. Abra o aplicativo DeltaTV na TV e leia o QR code de novo.");
+  const [live] = await q(`SELECT id FROM activations WHERE device_id = :deviceId AND partner_id = :partnerId AND status = 'active' LIMIT 1`, { deviceId: device.id, partnerId });
+  if (live) throw new AppError(409, "TV_ALREADY_ACTIVE", "Esta TV já tem acesso ativo com você. Use “Trocar o acesso” se quiser mudar.");
+  const [prev] = await q(`SELECT created_at AS "createdAt" FROM trial_generations WHERE partner_id = :partnerId AND mac = :mac AND status = 'ok' AND NOT is_check
+    AND created_at > now() - (:days * interval '1 day') ORDER BY created_at DESC LIMIT 1`, { partnerId, mac, days: g.cooldownDays });
+  if (prev) throw new AppError(409, "TRIAL_ALREADY_USED", `Esta TV já ganhou teste em ${new Date(prev.createdAt).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" })}. Novo teste só depois de ${g.cooldownDays} dias.`);
+  const [{ n }] = await q(`SELECT count(*)::int AS n FROM trial_generations WHERE partner_id = :partnerId AND status = 'ok' AND NOT is_check AND created_at > now() - interval '24 hours'`, { partnerId });
+  if (n >= g.dailyLimit) throw new AppError(429, "TRIAL_DAILY_LIMIT", `Limite de ${g.dailyLimit} testes em 24 horas atingido. Ajuste o limite no gerador se precisar.`);
+
+  let creds;
+  try {
+    creds = await callPanel(g.panelType, cfg, { hours: g.hours, maxConnections: g.maxConnections, mac, phone: client?.phone || "", name: client?.name || "" });
+    await note(g.id, true);
+  } catch (e) {
+    await note(g.id, false, e.message);
+    await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, mac, status: "error", error: e.message?.slice(0, 300), createdBy: actor?.id || null });
+    if (e instanceof AppError) { if (e.details?.raw) e.details.raw = mask(e.details.raw, [cfg.apiKey]); throw e; }
+    throw new AppError(502, "TRIAL_FAILED", "Não foi possível gerar o teste no painel.");
+  }
+
+  // Alguns painéis levam um instante para liberar a linha nova.
+  await new Promise((r) => setTimeout(r, 1500));
+  const partner = await reseller.loadReseller(partnerId);
+  reseller.assertReseller(partner);
+  let out;
+  try {
+    out = await reseller.configureByMac({ partner, actor, mac, input: { mode: "partner", confirm: true, code: code.code, username: creds.username, password: creds.password } });
+  } catch (e) {
+    await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, mac, username: creds.username, status: "error",
+      error: `Teste criado (${creds.username}), mas a TV não ativou: ${e.message}`.slice(0, 300), createdBy: actor?.id || null });
+    throw new AppError(e.status || 502, e.code || "TRIAL_ACTIVATION_FAILED",
+      `O teste foi criado no painel (usuário ${creds.username}), mas a TV não aceitou: ${e.message}`);
+  }
+  await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, mac, username: creds.username, status: "ok", activationId: out?.activationId || null, createdBy: actor?.id || null });
+  await audit({ actor, action: "trial.generate", entityType: "device", entityId: device.id,
+    metadata: { mac, providerId: g.providerId, provider: provider.name, username: creds.username, hours: g.hours, panelType: g.panelType } });
+
+  let clientError = null;
+  if (client?.name?.trim()) {
+    const due = new Date(Date.now() + g.hours * 3600e3).toLocaleDateString("sv-SE", { timeZone: "America/Fortaleza" });
+    try { await clientSvc.upsertClientByMac({ partnerId, actor, input: { name: client.name.trim(), phone: client.phone || null, dueDate: due, mac } }); }
+    catch (e) { clientError = e.message; }
+  }
+  return { ok: true, mac, provider: provider.name, username: creds.username, hours: g.hours,
+    endsAt: new Date(Date.now() + g.hours * 3600e3).toISOString(), clientError };
+}

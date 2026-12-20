@@ -38,6 +38,7 @@ import { overview as dnsOverview } from "../provider-monitor/monitor.service.js"
 import { providerQuality, recentQualityAlerts } from "../provider-monitor/quality.service.js";
 import { dnsHealthDetail, dnsHealthExtras } from "./dns-health.service.js";
 import { migrateTvs, migrationTvs, previewMigration } from "./dns-migrate.service.js";
+import * as trialGen from "./trial-generator.service.js";
 import { PartnerProvider, ProviderHealthEvent, Device } from "../../db/models/index.js";
 import { sequelize } from "../../db/sequelize.js";
 import { QueryTypes } from "sequelize";
@@ -263,6 +264,29 @@ router.post("/mac/configure", macWriteLimiter, validate({ body: z.object({
   }
   res.json(out);
 });
+
+/* ---------- Gerador de teste: API do painel IPTV (a dos bots de WhatsApp) cria o teste e a TV já ativa ---------- */
+const genBody = z.object({
+  panelType: z.enum(["xui", "xtream", "chatbot", "custom"]),
+  url: z.string().trim().max(1000).optional(), apiKey: z.string().trim().max(500).optional(),
+  packageId: z.string().trim().max(40).optional(), bouquets: z.string().trim().max(300).optional(),
+  method: z.enum(["", "auto", "GET", "POST"]).optional(), message: z.string().trim().max(200).optional(),
+  headers: z.string().max(2000).optional(), body: z.string().max(4000).optional(),
+  hours: z.number().int().min(1).max(72).default(4), maxConnections: z.number().int().min(1).max(5).default(1),
+  dailyLimit: z.number().int().min(1).max(500).default(20), cooldownDays: z.number().int().min(0).max(365).default(30),
+  enabled: z.boolean().optional(),
+}).strict();
+router.get("/trial-generators", async (req, res) => noStore(res).json(await trialGen.listGenerators(req.user.partnerId)));
+router.put("/trial-generators/:providerId", validate({ params: providerParams, body: genBody }), async (req, res) =>
+  noStore(res).json(await trialGen.saveGenerator(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+router.delete("/trial-generators/:providerId", validate({ params: providerParams }), async (req, res) =>
+  noStore(res).json(await trialGen.removeGenerator(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
+router.post("/trial-generators/:providerId/check", macWriteLimiter, validate({ params: providerParams }), async (req, res) =>
+  noStore(res).json(await trialGen.checkGenerator(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
+router.post("/mac/trial", macWriteLimiter, validate({ body: z.object({
+  mac: z.string().trim().min(12).max(17), providerId: z.string().uuid().nullable().optional(),
+  client: z.object({ name: z.string().max(120), phone: z.string().max(60).nullable().optional() }).strict().optional(),
+}).strict() }), async (req, res) => noStore(res).json(await trialGen.generateTrialForMac(req.user.partnerId, req.valid.body, actorOf(req))));
 
 // Botão "Ler QR Code da TV": o QR traz um código temporário do aparelho; aqui ele vira o MAC (não concede nada).
 router.post("/pair/resolve", pairingResolveLimiter, validate({ body: z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{20,200}$/) }).strict() }),
