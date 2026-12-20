@@ -23,6 +23,7 @@ import { noteProbe, noteProbes, pruneAvailability, availabilityForIds } from "./
 const int = (name, fallback, min, max) => Math.max(min,Math.min(max,Number(process.env[name])||fallback));
 const INTERVAL = int("PROVIDER_MONITOR_INTERVAL_SECONDS",60,10,3600);
 const SLOW = int("PROVIDER_MONITOR_SLOW_MS",1200,300,5000);
+export const MONITOR_SLOW_MS = SLOW;
 const TIMEOUT = int("PROVIDER_MONITOR_TIMEOUT_MS",2000,800,10000);
 const CONCURRENCY = int("PROVIDER_MONITOR_CONCURRENCY",6,1,8);
 const MAX_PER_CYCLE = int("PROVIDER_MONITOR_MAX_PER_CYCLE",60,5,250);

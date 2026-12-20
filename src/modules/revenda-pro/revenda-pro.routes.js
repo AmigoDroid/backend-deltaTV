@@ -36,6 +36,7 @@ import { broadcastRouter } from "../broadcast/broadcast.routes.js";
 import { queueRemoteCommand, remoteControlOverview } from "../../realtime/remote-control.service.js";
 import { overview as dnsOverview } from "../provider-monitor/monitor.service.js";
 import { providerQuality, recentQualityAlerts } from "../provider-monitor/quality.service.js";
+import { dnsHealthDetail, dnsHealthExtras } from "./dns-health.service.js";
 import { PartnerProvider, ProviderHealthEvent, Device } from "../../db/models/index.js";
 import { sequelize } from "../../db/sequelize.js";
 import { QueryTypes } from "sequelize";
@@ -316,12 +317,22 @@ router.get("/dns-health", async (req, res) => {
     recentQualityAlerts(req.user.partnerId).catch(() => []),
   ]);
   const q = new Map((Array.isArray(quality) ? quality : []).map((x) => [x.providerId ?? x.id, x]));
+  const extras = await dnsHealthExtras(req.user.partnerId, ov.providers.map((p) => p.id))
+    .catch(() => ({ byId: new Map(), totals: null, slowMs: null }));
   noStore(res).json({
     monitorEnabled: ov.monitorEnabled,
-    providers: ov.providers.map((p) => ({ id: p.id, name: p.name, baseUrl: p.baseUrl, priority: p.priority, effectivePriority: p.effectivePriority,
-      health: p.health, availability: p.availability, quality: q.get(p.id) ?? null })),
+    autoPriority: ov.autoPriority,
+    slowMs: extras.slowMs,
+    totals: extras.totals,
+    providers: ov.providers.map((p) => ({ id: p.id, name: p.name, baseUrl: p.baseUrl, status: p.status, priority: p.priority, effectivePriority: p.effectivePriority,
+      health: p.health, availability: p.availability, quality: q.get(p.id) ?? null, ...(extras.byId.get(p.id) || {}) })),
     alerts: Array.isArray(alerts) ? alerts : [],
   });
+});
+router.get("/dns-health/:providerId/detail", validate({ params: providerParams }), async (req, res) => {
+  const provider = await PartnerProvider.findOne({ where: { id: req.valid.params.providerId, partnerId: req.user.partnerId, deletedAt: null }, attributes: ["id"] });
+  if (!provider) throw new AppError(404, "NOT_FOUND", "Servidor não encontrado.");
+  noStore(res).json(await dnsHealthDetail(provider.id));
 });
 router.get("/dns-health/:providerId/history", validate({ params: providerParams }), async (req, res) => {
   const provider = await PartnerProvider.findOne({ where: { id: req.valid.params.providerId, partnerId: req.user.partnerId, deletedAt: null }, attributes: ["id"] });
