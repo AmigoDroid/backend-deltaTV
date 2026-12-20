@@ -198,7 +198,7 @@ function observe(req, res, ip, path) {
   };
   fire("flood");
   if (isScanPath(path)) fire("scan");
-  if (req.method === "POST" && LOGIN_PATHS.has(path) && [401, 403, 423, 429].includes(status)) fire("login");
+  if (req.method === "POST" && LOGIN_PATHS.has(path) && [400, 401, 403, 423, 429].includes(status)) fire("login");
   if (TOKEN_RE.test(path) && [400, 401, 403, 404, 410, 429].includes(status)) fire("token");
   if (status === 404 && path.startsWith("/api/")) fire("notfound");
   if (status === 429 && !/\/auth\/refresh$/.test(path)) fire("ratelimit");
