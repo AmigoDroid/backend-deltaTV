@@ -100,10 +100,7 @@ r.get("/servers/:id/history",validate({params:z.object({id:z.string().uuid()})})
   res.set("Cache-Control","no-store").json({data:events});
 });
 r.get("/commercial",async(req,res)=>res.set("Cache-Control","no-store").json(await commerce.dashboard(req.user.partnerId)));
-r.get("/devices",validate({query:z.object({codeId:z.string().uuid().optional(),q:z.string().max(40).optional(),page:z.coerce.number().int().min(1).default(1),pageSize:z.coerce.number().int().min(1).max(50).default(20)})}),
-  async(req,res)=>res.set("Cache-Control","no-store").json(await commerce.listDevices(req.user.partnerId,req.valid.query)));
-r.post("/devices/:id/revoke",validate({params:z.object({id:z.string().uuid()}),body:z.object({reason:z.string().trim().min(3).max(500)})}),
-  async(req,res)=>{await devices.changeActivation(req.valid.params.id,"revoke",{scope:{partnerId:req.user.partnerId},actor:actorOf(req),reason:req.valid.body.reason});res.status(204).end();});
+// GET /devices e POST /devices/:id/revoke do parceiro de conteúdo ficam em partner-operations.routes.js (montado antes).
 r.post("/codes/:id/credits",validate({params:z.object({id:z.string().uuid()}),body:z.object({quantity:z.number().int().min(-100000).max(100000).refine(n=>n!==0)})}),
   async(req,res)=>res.json(await commerce.allocate(req.user.partnerId,req.valid.params.id,req.valid.body,actorOf(req))));
 const deleteRequest = z.object({

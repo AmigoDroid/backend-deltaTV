@@ -43,8 +43,6 @@ superadminRevenda.put("/settings", validate({ body: settingsBody }), async (req,
 superadminRevenda.get("/accounts", validate({ query: accountsInput }), async (req, res) => res.json(await svc.listAccounts(req.valid.query)));
 superadminRevenda.post("/masters", validate({ body: newAccountBody }), async (req, res) =>
   res.status(201).json(await svc.createMaster(req.valid.body, actorOf(req))));
-superadminRevenda.post("/accounts/:id/grant-months", validate({ params: id, body: z.object({ months: z.number().int().min(1).max(36) }).strict() }),
-  async (req, res) => res.json(await svc.grantMonths(req.valid.params.id, req.valid.body.months, actorOf(req))));
 
 // "Minha conta": sem mensalidade nem créditos, e a rede dela paga pela DeltaTV.
 superadminRevenda.put("/accounts/:id/house", noImpersonationRoute, validate({ params: id, body: z.object({ enabled: z.boolean() }).strict() }),
