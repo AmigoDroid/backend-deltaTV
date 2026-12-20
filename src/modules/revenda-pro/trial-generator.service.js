@@ -139,7 +139,7 @@ function fill(template, vars, encode) {
 }
 
 /** Pede o teste ao painel e devolve { username, password, raw }. Erros explicam o que aconteceu em português simples. */
-export async function callPanel(type, cfg, { hours, maxConnections, mac = "", phone = "", name = "" }) {
+export async function callPanel(type, cfg, { hours, maxConnections, mac = "", phone = "", name = "" }, retried = false) {
   const exp = Math.floor(Date.now() / 1000) + hours * 3600;
   const vars = { mac, phone, name: name || "Teste DeltaTV", hours: String(hours), username: randUser(), password: randPass(), exp: String(exp) };
   let res, ours = null;
@@ -191,14 +191,35 @@ export async function callPanel(type, cfg, { hours, maxConnections, mac = "", ph
     res = await request({ method, url, headers, body });
   } else throw new AppError(422, "TRIAL_BAD_TYPE", "Tipo de painel inválido.");
 
-  if (res.status === 401 || res.status === 403) throw new AppError(502, "TRIAL_PANEL_AUTH", "O painel recusou o acesso: confira o token/API Key (e, no Xtream UI, o IP liberado).");
-  if (res.status === 429) throw new AppError(429, "TRIAL_PANEL_LIMIT", "O painel IPTV limitou os testes agora (limite de testes ou de créditos).");
-  if (res.status >= 400) throw new AppError(502, "TRIAL_PANEL_ERROR", `O painel IPTV respondeu com erro ${res.status}.`, { raw: mask(res.text) });
+  // Limite momentâneo do painel sem explicação: espera um pouco e tenta UMA vez (um 429 não cria teste).
+  if (res.status === 429 && !retried && /^(|too many requests|rate limit(ed)?|429)$/i.test(panelSays(res.text))) {
+    await new Promise((r) => setTimeout(r, 6000));
+    return callPanel(type, cfg, { hours, maxConnections, mac, phone, name }, true);
+  }
+  const said = panelSays(res.text);
+  const why = said ? ` O painel disse: “${said}”` : "";
+  if (res.status === 401 || res.status === 403) throw new AppError(502, "TRIAL_PANEL_AUTH", `O painel recusou o acesso: confira o token/API Key (e, no Xtream UI, o IP liberado).${why}`, { raw: mask(res.text) });
+  if (res.status === 429) throw new AppError(429, "TRIAL_PANEL_LIMIT", `O painel IPTV limitou os testes agora (intervalo entre testes, limite do dia ou créditos).${why}`, { raw: mask(res.text) });
+  if (res.status >= 400) throw new AppError(502, "TRIAL_PANEL_ERROR", `O painel IPTV respondeu com erro ${res.status}.${why}`, { raw: mask(res.text) });
   const parsed = parseCredentials(res.text) || ours;
   if (!parsed?.username || !parsed?.password) {
     throw new AppError(502, "TRIAL_NO_CREDENTIALS", "O painel respondeu, mas não encontrei usuário e senha na resposta.", { raw: mask(res.text) });
   }
   return { username: parsed.username, password: parsed.password, raw: res.text };
+}
+
+/** O motivo que o painel escreveu na resposta de erro (JSON message/error/replies ou texto curto), sem segredos. */
+export function panelSays(text) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return "";
+  let msg = "";
+  try {
+    const j = JSON.parse(raw);
+    msg = j?.message || j?.error || j?.msg || j?.mensagem || j?.erro || j?.detail || j?.reason
+      || (Array.isArray(j?.replies) ? j.replies.map((r) => r?.message).filter(Boolean).join(" ") : "") || "";
+    if (typeof msg !== "string") msg = JSON.stringify(msg);
+  } catch { msg = /<html|<!doctype/i.test(raw) ? "" : raw; }
+  return mask(msg.replace(/\s+/g, " ").trim(), []).slice(0, 180);
 }
 
 /** Trecho da resposta para mostrar ao revendedor, sem senhas e tokens. */
