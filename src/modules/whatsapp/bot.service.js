@@ -27,6 +27,7 @@ export const DEFAULTS = {
   menu: "Escolha uma opção e mande só o número:\n\n1️⃣ Teste grátis\n2️⃣ Como instalar o app\n3️⃣ Falar com atendente\n4️⃣ Encerrar atendimento",
   install: "📲 *Como instalar o DeltaTV*\n\nNa TV ou no celular, baixe o app na Loja DeltaTV:\nhttps://loja.deltatv.com.br\n\nDepois abra o app, escolha *Código de parceiro* e digite o código, o usuário e a senha que eu te mandar.\n\nPara pedir seu teste, digite *1*.",
   trial: "✅ *Seu teste grátis está pronto!* ({horas} h)\n\n📺 Abra o app *DeltaTV*, escolha *Código de parceiro* e digite:\n\n🔑 *Código:* {codigo}\n👤 *Usuário:* {usuario}\n🔒 *Senha:* {senha}\n\n⏰ Vale até {fim}.\nNão tem o app? Digite *2*.",
+  trialFail: "Só um instante! 🙂 Já chamei o atendente para liberar o seu teste, ele te responde por aqui.",
   attendant: "👍 Já chamei o atendente. Ele vai te responder por aqui em breve.\n\nSe quiser voltar ao menu, digite *menu*.",
   close: "✅ Atendimento encerrado. Obrigado pelo contato! 😊\n\nQuando precisar de novo, é só mandar *menu*.",
   thanks: "Por nada! 😊 Quando precisar, é só mandar *menu*.",
@@ -301,9 +302,13 @@ async function trialFor(bot, chat, jid, s) {
   } catch (e) {
     await note(g.id, false, e.message);
     await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, phone, source: "whatsapp", status: "error", error: e.message?.slice(0, 300) });
-    await alertPartner(partnerId, { kind: "whatsapp", severity: "warning", title: "Teste pelo WhatsApp falhou",
-      message: `Não consegui gerar o teste para ${chat.name || formatPhone(phone)}: ${e.message}`.slice(0, 400), link: "#/codigos" });
-    return say(bot, jid, "Não consegui gerar seu teste agora 😕 Já avisei o atendente, ele te responde em breve.");
+    // O cliente NÃO recebe o motivo técnico: o bot passa a conversa para a revenda, que conversa com ele.
+    await exec(`UPDATE whatsapp_chats SET paused_until = now() + (:h * interval '1 hour'), wants_attendant_at = now() WHERE id = :id`,
+      { id: chat.id, h: Math.max(1, Math.min(72, Number(s.pauseHours) || 12)) });
+    await alertPartner(partnerId, { kind: "whatsapp", severity: "important", title: "Teste não saiu — fale com o cliente",
+      message: `${chat.name || "Cliente"} (${formatPhone(phone)}) pediu teste no WhatsApp e o painel IPTV recusou. O bot passou a conversa para você. Motivo: ${e.message}`.slice(0, 600),
+      link: "#/whatsapp", key: `wa-trialfail:${chat.id}:${new Date().toISOString().slice(0, 13)}` });
+    return say(bot, jid, s.trialFail);
   }
   await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, phone, source: "whatsapp", status: "ok", username: creds.username });
   const ends = new Date(Date.now() + g.hours * 3600e3);
