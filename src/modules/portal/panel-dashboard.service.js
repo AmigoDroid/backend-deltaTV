@@ -38,10 +38,12 @@ export async function panelDashboard(partnerId) {
              WHERE a.status = 'active'
                AND (a.partner_id IN (SELECT id FROM tree) OR l.owner_partner_id IN (SELECT id FROM tree))
                AND (l.id IS NULL OR (l.status = 'active' AND l.expires_at > now()))`, r),
-    select(`SELECT count(*)::int AS total, count(*) FILTER (WHERE due_date < ${TODAY})::int AS overdue
+    select(`SELECT count(*) FILTER (WHERE NOT is_trial)::int AS total, count(*) FILTER (WHERE due_date < ${TODAY} AND NOT is_trial)::int AS overdue,
+                   count(*) FILTER (WHERE is_trial AND (trial_ends_at IS NULL OR trial_ends_at > now()))::int AS trials_active,
+                   count(*) FILTER (WHERE is_trial AND trial_ends_at <= now())::int AS trials_ended
               FROM reseller_clients WHERE partner_id = :p`, r),
     select(`SELECT mac, name, phone, (due_date - ${TODAY})::int AS days_left
-              FROM reseller_clients WHERE partner_id = :p AND due_date < ${TODAY}
+              FROM reseller_clients WHERE partner_id = :p AND due_date < ${TODAY} AND NOT is_trial
              ORDER BY due_date DESC LIMIT 20`, r),
   ]);
   const active = platforms.reduce((n, p) => n + p.active, 0);
@@ -52,6 +54,7 @@ export async function panelDashboard(partnerId) {
     accessesToday: presence.today,
     clients: clients.total,
     overdueTotal: clients.overdue,
+    trials: { active: clients.trials_active, ended: clients.trials_ended },
     platforms: Object.fromEntries(platforms.map((p) => [p.platform ?? "other", { active: p.active }])),
     overdue: overdue.map((c) => ({ mac: String(c.mac).trim(), name: c.name, phone: c.phone, daysLeft: c.days_left })),
   };

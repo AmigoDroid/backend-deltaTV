@@ -8,7 +8,7 @@ import { authenticate, requirePartnerRole } from "../../middleware/authenticate.
 import { validate } from "../../shared/validate.js";
 import { AppError } from "../../shared/errors.js";
 import { broadcastPartnerNotification, broadcastNotificationRefresh } from "../../realtime/socket.js";
-import { ensureExpiryAlerts, listAlerts, readAlert, readAllAlerts } from "./alerts.service.js";
+import { ensureExpiryAlerts, ensureTrialAlerts, listAlerts, readAlert, readAllAlerts } from "./alerts.service.js";
 
 export const adminNotificationRoutes = Router();
 adminNotificationRoutes.use(authenticate);
@@ -109,6 +109,7 @@ partnerNotificationRoutes.get("/", validate({ query: z.object({ page: z.coerce.n
   const where = { partnerId: req.user.partnerId };
   const partner = await Partner.findByPk(req.user.partnerId, { attributes: ["id", "status", "panelPlan", "endsAt", "panelGraceDays", "parentPartnerId", "revendaHouse"] });
   await ensureExpiryAlerts(partner).catch(() => {});
+  await ensureTrialAlerts(req.user.partnerId).catch(() => {});
   const take = page * limit; // junta as duas listas e corta a página depois
   const [{ rows, count }, unread, alerts] = await Promise.all([
     PartnerNotification.findAndCountAll({ where, include: [{ model: NotificationCampaign, as: "campaign", required: true, attributes: ["title", "message", "severity"] }], limit: take, order: [["createdAt", "DESC"]] }),

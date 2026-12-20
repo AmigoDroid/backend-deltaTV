@@ -367,12 +367,15 @@ export async function generateTrialForMac(partnerId, { mac: macInput, providerId
   await audit({ actor, action: "trial.generate", entityType: "device", entityId: device.id,
     metadata: { mac, providerId: g.providerId, provider: provider.name, username: creds.username, hours: g.hours, panelType: g.panelType } });
 
+  // Todo teste vira ficha de cliente com a etiqueta "Teste" e a hora em que acaba (sem nome: "Teste AA:BB:…").
+  const endsAt = new Date(Date.now() + g.hours * 3600e3);
   let clientError = null;
-  if (client?.name?.trim()) {
-    const due = new Date(Date.now() + g.hours * 3600e3).toLocaleDateString("sv-SE", { timeZone: "America/Fortaleza" });
-    try { await clientSvc.upsertClientByMac({ partnerId, actor, input: { name: client.name.trim(), phone: client.phone || null, dueDate: due, mac } }); }
-    catch (e) { clientError = e.message; }
-  }
+  try {
+    const due = endsAt.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" });
+    const name = client?.name?.trim() || `Teste ${mac}`;
+    await clientSvc.upsertClientByMac({ partnerId, actor, input: { name, phone: client?.phone || null, dueDate: due, mac } });
+    await clientSvc.markTrial({ partnerId, mac, endsAt });
+  } catch (e) { clientError = e.message; }
   return { ok: true, mac, provider: provider.name, username: creds.username, hours: g.hours,
-    endsAt: new Date(Date.now() + g.hours * 3600e3).toISOString(), clientError };
+    endsAt: endsAt.toISOString(), clientError };
 }

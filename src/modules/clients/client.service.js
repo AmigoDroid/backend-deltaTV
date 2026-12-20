@@ -26,6 +26,7 @@ export function rowView(r) {
     mac: String(r.mac).trim(), clientId: r.client_id ?? null, deviceId: r.linked_device_id ?? r.activation_device_id ?? null,
     name: r.name ?? null, phone: r.phone ?? null, address: r.address ?? null, notes: r.notes ?? null,
     priceCents: r.price_cents ?? null, dueDate: r.due_date ?? null, daysLeft: r.days_left == null ? null : Number(r.days_left),
+    isTrial: !!r.is_trial, trialEndsAt: r.trial_ends_at ?? null, trialConvertedAt: r.trial_converted_at ?? null,
     device: r.activation_status ? {
       activationId: r.activation_id, status: r.activation_status, activatedAt: r.activated_at,
       licenseStatus: r.license_status ?? null, licenseExpiresAt: expires,
@@ -42,14 +43,21 @@ export async function listClients({ partnerId, q, filter = "all", page, pageSize
 /** Cartões do topo: só fichas cadastradas (a receita prevista soma o valor mensal cobrado de cada cliente). */
 export async function summary(partnerId) {
   const [r] = await sql(
-    `SELECT count(*)::int AS clients,
-            count(*) FILTER (WHERE due_date < ${TODAY})::int AS overdue,
-            count(*) FILTER (WHERE due_date >= ${TODAY} AND due_date <= ${TODAY} + ${DUE_SOON_DAYS})::int AS due_soon,
-            COALESCE(sum(price_cents), 0)::bigint AS monthly_cents
+    `SELECT count(*) FILTER (WHERE NOT is_trial)::int AS clients,
+            count(*) FILTER (WHERE due_date < ${TODAY} AND NOT is_trial)::int AS overdue,
+            count(*) FILTER (WHERE due_date >= ${TODAY} AND due_date <= ${TODAY} + ${DUE_SOON_DAYS} AND NOT is_trial)::int AS due_soon,
+            COALESCE(sum(price_cents) FILTER (WHERE NOT is_trial), 0)::bigint AS monthly_cents,
+            count(*) FILTER (WHERE is_trial AND (trial_ends_at IS NULL OR trial_ends_at > now()))::int AS trials_active,
+            count(*) FILTER (WHERE is_trial AND trial_ends_at <= now())::int AS trials_ended,
+            count(*) FILTER (WHERE trial_converted_at >= date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo')::int AS converted_month
        FROM reseller_clients WHERE partner_id = :partnerId`,
     { partnerId },
   );
-  return { clients: Number(r.clients), overdue: Number(r.overdue), dueSoon: Number(r.due_soon), dueSoonDays: DUE_SOON_DAYS, monthlyCents: Number(r.monthly_cents) };
+  const [t] = await sql(
+    `SELECT count(*)::int AS n FROM trial_generations WHERE partner_id = :partnerId AND status = 'ok' AND NOT is_check
+       AND created_at >= date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo'`, { partnerId }).catch(() => [{ n: 0 }]);
+  return { clients: Number(r.clients), overdue: Number(r.overdue), dueSoon: Number(r.due_soon), dueSoonDays: DUE_SOON_DAYS, monthlyCents: Number(r.monthly_cents),
+    trials: { active: Number(r.trials_active), ended: Number(r.trials_ended), month: Number(t?.n || 0), convertedMonth: Number(r.converted_month) } };
 }
 
 /** Valida/normaliza os campos enviados. Só devolve as chaves que vieram (PATCH parcial); `create` exige nome e MAC. */
@@ -167,4 +175,26 @@ export async function credentialsOf({ partnerId, activationId, actor }) {
   }
   await audit({ actor, action: "client.credentials.view", entityType: "activation", entityId: a.id, metadata: { mac: a.mac } });
   return { mac: a.mac, server: a.PartnerProvider?.name ?? null, username: creds.username ?? "", password: creds.password ?? "" };
+}
+
+/** "Virou cliente": tira a etiqueta de teste e define o vencimento (padrão: 1 mês a partir de hoje). */
+export async function convertTrial({ partnerId, id, actor, input = {} }) {
+  const due = parseDueDate(input.dueDate);
+  if (due.error) throw invalid(due.error);
+  if (input.priceCents != null && (!Number.isInteger(input.priceCents) || input.priceCents < 0 || input.priceCents > 100_000_000)) throw invalid("Valor inválido.");
+  const rows = await sql(`UPDATE reseller_clients SET is_trial = false, trial_converted_at = now(), updated_at = now(),
+      due_date = COALESCE(CAST(:due AS date), (${TODAY} + interval '1 month')::date),
+      price_cents = COALESCE(:price, price_cents)
+    WHERE id = :id AND partner_id = :partnerId AND is_trial RETURNING id, mac, to_char(due_date, 'YYYY-MM-DD') AS due_date`,
+  { id, partnerId, due: due.value ?? null, price: input.priceCents ?? null });
+  if (!rows.length) throw new AppError(404, "NOT_FOUND", "Cliente em teste não encontrado.");
+  await audit({ actor, action: "client.trial.convert", entityType: "reseller_client", entityId: id, metadata: { dueDate: rows[0].due_date } });
+  broadcastExpiryForClient(partnerId, String(rows[0].mac).trim());
+  return { id, dueDate: rows[0].due_date };
+}
+
+/** Marca a ficha (criada/atualizada na geração do teste) como teste grátis, com a hora em que acaba. */
+export async function markTrial({ partnerId, mac, endsAt }) {
+  await sql(`UPDATE reseller_clients SET is_trial = true, trial_ends_at = :endsAt, trial_converted_at = NULL, trial_notified_at = NULL, updated_at = now()
+    WHERE partner_id = :partnerId AND mac = :mac RETURNING id`, { partnerId, mac, endsAt });
 }

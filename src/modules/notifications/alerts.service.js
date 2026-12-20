@@ -109,3 +109,22 @@ export async function ensureExpiryAlerts(partner, now = new Date()) {
     });
   }
 }
+
+/** Testes grátis que acabaram: um aviso por teste ("chame para fechar"). Chamado quando o sino consulta. */
+export async function ensureTrialAlerts(partnerId) {
+  if (!partnerId) return 0;
+  const rows = await sequelize.query(
+    `UPDATE reseller_clients SET trial_notified_at = now()
+      WHERE partner_id = :partnerId AND is_trial AND trial_notified_at IS NULL
+        AND trial_ends_at <= now() AND trial_ends_at > now() - interval '3 days'
+      RETURNING id, name, mac, trial_ends_at AS "endsAt"`,
+    { replacements: { partnerId }, type: QueryTypes.SELECT });
+  for (const r of rows) {
+    await alertPartner(partnerId, {
+      kind: "trial", severity: "important", title: "Teste grátis acabou",
+      message: `O teste de ${r.name || String(r.mac).trim()} acabou. Chame no WhatsApp para fechar a venda.`,
+      link: "#/clientes/teste-acabou", key: `trial-ended:${r.id}:${new Date(r.endsAt).getTime()}`,
+    });
+  }
+  return rows.length;
+}

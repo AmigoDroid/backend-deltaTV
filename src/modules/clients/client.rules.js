@@ -3,7 +3,7 @@
  * Convenção dos parse*: { value } quando ok (undefined = campo não enviado; null = limpar o campo) ou { error }.
  */
 export const DUE_SOON_DAYS = 7;
-export const FILTERS = ["all", "overdue", "due_soon", "no_due", "unregistered"];
+export const FILTERS = ["all", "overdue", "due_soon", "no_due", "unregistered", "trial", "trial_ended"];
 
 /** Texto livre: apara e colapsa espaços; vazio vira null; undefined = não enviado. */
 export function cleanText(v) {

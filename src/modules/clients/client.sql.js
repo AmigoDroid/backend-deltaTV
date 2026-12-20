@@ -7,12 +7,16 @@ import { cleanText, DUE_SOON_DAYS, FILTERS } from "./client.rules.js";
  */
 export const TODAY = `(now() AT TIME ZONE 'America/Sao_Paulo')::date`;
 
+// Clientes em teste grátis ficam fora de "vencidos"/"vencem em breve" (não são cobrança) e têm filtros próprios.
+const PAYING = "NOT COALESCE(c.is_trial, false)";
 const FILTER_SQL = {
   all: "TRUE",
-  overdue: `c.due_date < ${TODAY}`,
-  due_soon: `c.due_date >= ${TODAY} AND c.due_date <= ${TODAY} + ${DUE_SOON_DAYS}`,
-  no_due: "c.id IS NOT NULL AND c.due_date IS NULL",
+  overdue: `c.due_date < ${TODAY} AND ${PAYING}`,
+  due_soon: `c.due_date >= ${TODAY} AND c.due_date <= ${TODAY} + ${DUE_SOON_DAYS} AND ${PAYING}`,
+  no_due: `c.id IS NOT NULL AND c.due_date IS NULL AND ${PAYING}`,
   unregistered: "c.id IS NULL",
+  trial: "c.is_trial AND (c.trial_ends_at IS NULL OR c.trial_ends_at > now())",
+  trial_ended: "c.is_trial AND c.trial_ends_at <= now()",
 };
 
 /**
@@ -70,6 +74,7 @@ export function buildListSql({ partnerId, q, filter = "all", limit, offset, onli
     rowsSql: `${cte}
       SELECT k.mac, c.id AS client_id, c.device_id AS linked_device_id, act.device_id AS activation_device_id, c.name, c.phone, c.address, c.price_cents, c.notes,
              to_char(c.due_date, 'YYYY-MM-DD') AS due_date, (c.due_date - ${TODAY}) AS days_left,
+             COALESCE(c.is_trial, false) AS is_trial, c.trial_ends_at, c.trial_converted_at,
              act.id AS activation_id, act.status AS activation_status, act.activated_at,
              l.status AS license_status, l.expires_at AS license_expires_at
       ${from}

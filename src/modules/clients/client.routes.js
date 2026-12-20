@@ -56,6 +56,10 @@ router.put('/expiry-notice-settings', clientWriteLimiter,
 
 router.post("/", clientWriteLimiter, validate({ body: clientBody }), async (req, res) =>
   res.status(201).json(await svc.createClient({ partnerId: req.user.partnerId, actor: actorOf(req), input: req.valid.body })));
+// "Virou cliente": tira a etiqueta de teste e define o vencimento (padrão: 1 mês).
+router.post("/:id/convert-trial", clientWriteLimiter, validate({ params: id, body: z.object({ dueDate: z.string().max(10).nullable().optional(),
+  priceCents: z.number().int().nullable().optional() }).strict() }), async (req, res) =>
+  res.json(await svc.convertTrial({ partnerId: req.user.partnerId, id: req.valid.params.id, actor: actorOf(req), input: req.valid.body })));
 router.patch("/:id", clientWriteLimiter, validate({ params: id, body: clientBody.partial().refine((b) => Object.keys(b).length > 0, "Nada para alterar.") }), async (req, res) =>
   res.json(await svc.updateClient({ partnerId: req.user.partnerId, id: req.valid.params.id, actor: actorOf(req), input: req.valid.body })));
 router.delete("/:id", clientWriteLimiter, validate({ params: id }), async (req, res) => {
