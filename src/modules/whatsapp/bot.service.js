@@ -24,14 +24,19 @@ const exec = (sql, replacements = {}) => sequelize.query(sql, { replacements });
 
 export const DEFAULTS = {
   welcome: "Olá{nome}! 👋 Aqui é o atendimento automático da *{revenda}*.",
-  menu: "Escolha uma opção e mande só o número:\n\n1️⃣ Teste grátis\n2️⃣ Como instalar o app\n3️⃣ Falar com atendente",
+  menu: "Escolha uma opção e mande só o número:\n\n1️⃣ Teste grátis\n2️⃣ Como instalar o app\n3️⃣ Falar com atendente\n4️⃣ Encerrar atendimento",
   install: "📲 *Como instalar o DeltaTV*\n\nNa TV ou no celular, baixe o app na Loja DeltaTV:\nhttps://loja.deltatv.com.br\n\nDepois abra o app, escolha *Código de parceiro* e digite o código, o usuário e a senha que eu te mandar.\n\nPara pedir seu teste, digite *1*.",
   trial: "✅ *Seu teste grátis está pronto!* ({horas} h)\n\n📺 Abra o app *DeltaTV*, escolha *Código de parceiro* e digite:\n\n🔑 *Código:* {codigo}\n👤 *Usuário:* {usuario}\n🔒 *Senha:* {senha}\n\n⏰ Vale até {fim}.\nNão tem o app? Digite *2*.",
   attendant: "👍 Já chamei o atendente. Ele vai te responder por aqui em breve.\n\nSe quiser voltar ao menu, digite *menu*.",
+  close: "✅ Atendimento encerrado. Obrigado pelo contato! 😊\n\nQuando precisar de novo, é só mandar *menu*.",
+  thanks: "Por nada! 😊 Quando precisar, é só mandar *menu*.",
   pauseHours: 12,
+  closedHours: 24,
   trialProviderId: null,
 };
-const MENU_COOLDOWN_MS = 45_000;
+const MENU_COOLDOWN_MS = 10 * 60_000; // mensagem que o bot não entende: no máximo 1 menu a cada 10 min
+const THANKS = /^(muito )?(obrigad[oa]|obg|brigad[oa]|vlw|valeu|ok|okay|blz|beleza|show|top|certo|ta bom|ta otimo|perfeito|massa|joia|tmj|👍|🙏|❤️|😊)[\s!.👍🙏😊❤️]*$/;
+const CLOSE = /^(4|encerrar|encerra|finalizar|finaliza|sair|tchau|fim|parar)\b/;
 const fill = (t, vars) => String(t).replace(/\{(\w+)\}/g, (m, k) => (vars[k] ?? m));
 const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 const settingsOf = (bot) => ({ ...DEFAULTS, ...(bot?.settings || {}) });
@@ -140,6 +145,18 @@ export async function resumeChat(partnerId, chatId) {
   return { ok: true };
 }
 
+/** Revendedor terminou o atendimento pelo painel: o bot se despede e fica quieto até o cliente mandar "menu". */
+export async function closeChat(partnerId, chatId) {
+  const [row] = await q(`SELECT c.id, c.jid, b.id AS "botId", b.instance_name AS "instanceName", b.settings FROM whatsapp_chats c JOIN whatsapp_bots b ON b.id = c.bot_id
+    WHERE c.id = :chatId AND b.partner_id = :partnerId`, { chatId, partnerId });
+  if (!row) throw new AppError(404, "NOT_FOUND", "Conversa não encontrada.");
+  const s = settingsOf(row);
+  await exec(`UPDATE whatsapp_chats SET paused_until = now() + (:h * interval '1 hour'), wants_attendant_at = NULL WHERE id = :id`,
+    { id: row.id, h: Math.max(1, Math.min(168, Number(s.closedHours) || 24)) });
+  await say({ instanceName: row.instanceName }, row.jid, s.close);
+  return { ok: true };
+}
+
 /* ------------------------------------------------------------------ webhook (mensagens que chegam) */
 
 const sentIds = new Map(); // ids das mensagens que o BOT mandou: o eco "fromMe" delas não pausa a conversa
@@ -221,6 +238,13 @@ async function onMessage(bot, data) {
   }
   const first = (chat.name || name || "").split(" ")[0];
   const vars = { nome: first ? `, ${first}` : "", revenda: bot.partnerName || "nossa revenda" };
+
+  const closedHours = Math.max(1, Math.min(168, Number(s.closedHours) || 24));
+  const quiet = (h) => exec(`UPDATE whatsapp_chats SET paused_until = now() + (:h * interval '1 hour'), wants_attendant_at = NULL WHERE id = :id`, { id: chat.id, h });
+  // 4 / "encerrar": despede e fica quieto até o cliente mandar "menu" (ou passar o prazo).
+  if (CLOSE.test(t)) { await quiet(closedHours); return say(bot, jid, s.close); }
+  // "obrigado", "ok", "👍"… depois de ser atendido: agradece uma vez e encerra, sem mandar o menu de novo.
+  if (THANKS.test(t) && chat.messages > 1) { await quiet(closedHours); return say(bot, jid, s.thanks); }
 
   if (t === "1" || /\bteste\b|\btestar\b|\bgratis\b/.test(t)) return trialFor(bot, chat, jid, s);
   if (t === "2" || /instal|baixar|\bapp\b|aplicativo|download/.test(t)) return say(bot, jid, s.install);
