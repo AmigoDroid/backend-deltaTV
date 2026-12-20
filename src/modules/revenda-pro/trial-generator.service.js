@@ -167,8 +167,9 @@ export async function callPanel(type, cfg, { hours, maxConnections, mac = "", ph
     const url = fill(cfg.url, vars, true);
     const message = cfg.message || "teste";
     // Formato dos apps de resposta automática do WhatsApp, que estes links de painel costumam esperar.
+    // O "remetente" precisa ser único por cliente: painéis com "1 teste por número" recusariam um remetente fixo.
     const botBody = JSON.stringify({ appPackageName: "tkstudio.autoresponderforwa", messengerPackageName: "com.whatsapp",
-      query: { sender: phone || name || "DeltaTV", message, isGroup: false, groupParticipant: "", ruleId: 1, isTestMessage: false } });
+      query: { sender: phone || (mac ? `DeltaTV ${mac}` : `DeltaTV ${crypto.randomBytes(3).toString("hex")}`), message, isGroup: false, groupParticipant: "", ruleId: 1, isTestMessage: false } });
     const method = cfg.method || "auto";
     if (method === "GET") res = await request({ method: "GET", url });
     else {
