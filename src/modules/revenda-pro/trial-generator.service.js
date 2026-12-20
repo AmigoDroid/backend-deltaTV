@@ -159,6 +159,7 @@ function retryAfterMs(headers) {
   if (reset > 0 && reset < 3600) return reset * 1000;
   return null;
 }
+const serverIp = () => process.env.SERVER_PUBLIC_IP || "";
 const waitText = (ms) => (ms >= 90_000 ? `${Math.ceil(ms / 60_000)} min` : `${Math.ceil(ms / 1000)} s`);
 
 /** Pede o teste ao painel e devolve { username, password, raw }. Erros explicam o que aconteceu em português simples. */
@@ -251,6 +252,10 @@ async function callPanelOnce(type, cfg, { hours, maxConnections, mac = "", phone
   }
   const said = panelSays(res.text);
   const why = said ? ` O painel disse: “${said}”` : "";
+  // Limite por rede/IP: todos os testes saem do servidor DeltaTV (um IP só), então o painel precisa liberar esse IP.
+  if (res.status >= 400 && /\b(rede|ip|network|endere[cç]o)\b/i.test(said)) {
+    throw new AppError(429, "TRIAL_PANEL_NETWORK_LIMIT", `O painel IPTV limita testes por rede (IP) e todos os testes do DeltaTV saem do mesmo servidor${serverIp() ? ` (IP ${serverIp()})` : ""}. No painel IPTV, libere esse IP ou aumente o limite de testes por rede.${why}`);
+  }
   if (res.status === 401 || res.status === 403) throw new AppError(502, "TRIAL_PANEL_AUTH", `O painel recusou o acesso: confira o token/API Key (e, no Xtream UI, o IP liberado).${why}`, { raw: mask(res.text) });
   if (res.status === 429) throw new AppError(429, "TRIAL_PANEL_LIMIT", `O painel IPTV limitou os testes agora (intervalo entre testes, limite do dia ou créditos).${why}`, { raw: mask(res.text) });
   if (res.status >= 400) throw new AppError(502, "TRIAL_PANEL_ERROR", `O painel IPTV respondeu com erro ${res.status}.${why}`, { raw: mask(res.text) });
