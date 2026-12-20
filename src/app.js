@@ -14,6 +14,7 @@ import { env } from "./config/env.js";
 import { AppError, errorHandler } from "./shared/errors.js";
 import { requestContext, apiLimiter, mirrorLimiter, clientLimiter } from "./middleware/security.js";
 import { securityShield } from "./modules/security/shield.js";
+import { whatsappWebhook } from "./modules/whatsapp/whatsapp.routes.js";
 import { publicRouter as whiteLabelPublic } from "./modules/white-label/white-label.routes.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import contentPartnerRoutes from "./modules/provider-monitor/monitor.routes.js";
@@ -125,6 +126,8 @@ export function createApp() {
 
   // Sessões de players white-label têm limite próprio por token (não por IP público compartilhado).
   app.use("/api/v1/player-apps", whiteLabelPublic);
+  // WhatsApp (Evolution API): webhook das mensagens, autenticado pelo segredo na URL; fora do limitador por IP.
+  app.use("/api/v1/whatsapp/webhook", whatsappWebhook);
   app.use("/api/v1/client/tv-messages",clientMessages);
   app.use("/api/v1/client/messages", clientMessages);
   // App (TVs): limite por aparelho (token), antes do limitador global por IP.

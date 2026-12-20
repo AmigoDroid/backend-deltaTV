@@ -1,0 +1,291 @@
+/*
+ * Chatbot de WhatsApp do Revenda Pro.
+ *
+ * Cada conta conecta o PRÓPRIO número (QR code, Evolution API). O bot responde com um menu:
+ *   1 Teste grátis   → gera o teste no painel IPTV (gerador da conta) e manda código de parceiro + usuário + senha
+ *   2 Como instalar  → texto da revenda (ou o padrão com a Loja DeltaTV)
+ *   3 Atendente      → pausa o bot naquela conversa e avisa a revenda no sino
+ * Quando a própria revenda responde pelo celular, o bot fica quieto naquela conversa por algumas horas.
+ *
+ * Proteção do número: o bot só RESPONDE (nunca dispara mensagens sozinho), ignora grupos/status, não repete o menu
+ * em sequência e respeita os mesmos limites de teste do gerador (por dia e por telefone).
+ */
+import crypto from "node:crypto";
+import { QueryTypes } from "sequelize";
+import { sequelize } from "../../db/sequelize.js";
+import { AppError } from "../../shared/errors.js";
+import { audit } from "../../shared/audit.js";
+import { alertPartner } from "../notifications/alerts.service.js";
+import * as evo from "./evolution.client.js";
+import { callPanel, loadGenerator, logRun, note } from "../revenda-pro/trial-generator.service.js";
+
+const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
+const exec = (sql, replacements = {}) => sequelize.query(sql, { replacements });
+
+export const DEFAULTS = {
+  welcome: "Olá{nome}! 👋 Aqui é o atendimento automático da *{revenda}*.",
+  menu: "Escolha uma opção e mande só o número:\n\n1️⃣ Teste grátis\n2️⃣ Como instalar o app\n3️⃣ Falar com atendente",
+  install: "📲 *Como instalar o DeltaTV*\n\nNa TV ou no celular, baixe o app na Loja DeltaTV:\nhttps://loja.deltatv.com.br\n\nDepois abra o app, escolha *Código de parceiro* e digite o código, o usuário e a senha que eu te mandar.\n\nPara pedir seu teste, digite *1*.",
+  trial: "✅ *Seu teste grátis está pronto!* ({horas} h)\n\n📺 Abra o app *DeltaTV*, escolha *Código de parceiro* e digite:\n\n🔑 *Código:* {codigo}\n👤 *Usuário:* {usuario}\n🔒 *Senha:* {senha}\n\n⏰ Vale até {fim}.\nNão tem o app? Digite *2*.",
+  attendant: "👍 Já chamei o atendente. Ele vai te responder por aqui em breve.\n\nSe quiser voltar ao menu, digite *menu*.",
+  pauseHours: 12,
+  trialProviderId: null,
+};
+const MENU_COOLDOWN_MS = 45_000;
+const fill = (t, vars) => String(t).replace(/\{(\w+)\}/g, (m, k) => (vars[k] ?? m));
+const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+const settingsOf = (bot) => ({ ...DEFAULTS, ...(bot?.settings || {}) });
+
+/* ------------------------------------------------------------------ painel */
+
+async function botOf(partnerId) {
+  const [b] = await q(`SELECT id, partner_id AS "partnerId", instance_name AS "instanceName", webhook_secret AS "secret", status, phone,
+    profile_name AS "profileName", enabled, settings, last_event_at AS "lastEventAt" FROM whatsapp_bots WHERE partner_id = :partnerId`, { partnerId });
+  return b || null;
+}
+
+export async function overview(partnerId) {
+  const bot = await botOf(partnerId);
+  const [gens, tests, waiting] = await Promise.all([
+    q(`SELECT g.provider_id AS "providerId", p.name, g.hours, g.enabled FROM trial_generators g JOIN partner_providers p ON p.id = g.provider_id
+       WHERE g.partner_id = :partnerId AND p.deleted_at IS NULL ORDER BY p.name`, { partnerId }),
+    q(`SELECT phone, username, status, error, created_at AS "createdAt" FROM trial_generations WHERE partner_id = :partnerId AND source = 'whatsapp'
+       ORDER BY created_at DESC LIMIT 20`, { partnerId }),
+    bot ? q(`SELECT id, phone, name, wants_attendant_at AS "wantsAt", paused_until AS "pausedUntil" FROM whatsapp_chats
+       WHERE bot_id = :botId AND wants_attendant_at IS NOT NULL AND paused_until > now() ORDER BY wants_attendant_at DESC LIMIT 30`, { botId: bot.id }) : [],
+  ]);
+  const [{ today }] = await q(`SELECT count(*)::int AS today FROM trial_generations WHERE partner_id = :partnerId AND source = 'whatsapp' AND status = 'ok'
+    AND created_at > now() - interval '24 hours'`, { partnerId });
+  return {
+    configured: evo.evolutionConfigured(),
+    bot: bot ? { status: bot.status, phone: bot.phone, profileName: bot.profileName, enabled: bot.enabled, settings: settingsOf(bot), lastEventAt: bot.lastEventAt } : null,
+    defaults: DEFAULTS, generators: gens, tests, waiting, testsToday: today,
+  };
+}
+
+/** Cria (ou reaproveita) a instância e devolve o QR code para ler no celular. */
+export async function connect(partnerId, actor) {
+  if (!evo.evolutionConfigured()) throw new AppError(503, "WHATSAPP_NOT_CONFIGURED", "O WhatsApp ainda não foi ativado neste servidor.");
+  let bot = await botOf(partnerId);
+  if (!bot) {
+    const name = `dtv-${partnerId.slice(0, 8)}-${crypto.randomBytes(3).toString("hex")}`;
+    await exec(`INSERT INTO whatsapp_bots (partner_id, instance_name, webhook_secret, status) VALUES (:partnerId, :name, :secret, 'connecting')`,
+      { partnerId, name, secret: crypto.randomBytes(24).toString("hex") });
+    bot = await botOf(partnerId);
+  }
+  const state = await evo.connectionState(bot.instanceName);
+  if (state === "missing") await evo.createInstance(bot.instanceName);
+  await evo.setWebhook(bot.instanceName, `${evo.webhookBase()}/api/v1/whatsapp/webhook/${bot.id}/${bot.secret}`);
+  if (state === "open") { await refreshProfile(bot); return { status: "connected" }; }
+  const qr = await evo.connect(bot.instanceName);
+  await exec(`UPDATE whatsapp_bots SET status = 'connecting', updated_at = now() WHERE id = :id`, { id: bot.id });
+  await audit({ actor, action: "whatsapp.connect", entityType: "whatsapp_bot", entityId: bot.id });
+  return { status: "connecting", qr: qr?.base64 || null, pairingCode: qr?.pairingCode || null };
+}
+
+/** O painel consulta enquanto mostra o QR: estado atual e QR novo quando o anterior vence. */
+export async function poll(partnerId) {
+  const bot = await botOf(partnerId);
+  if (!bot) return { status: "disconnected" };
+  const state = await evo.connectionState(bot.instanceName);
+  if (state === "open") { await refreshProfile(bot); return { status: "connected", phone: (await botOf(partnerId)).phone }; }
+  if (state === "missing") { await exec(`UPDATE whatsapp_bots SET status = 'disconnected' WHERE id = :id`, { id: bot.id }); return { status: "disconnected" }; }
+  const qr = await evo.connect(bot.instanceName).catch(() => null);
+  return { status: "connecting", qr: qr?.base64 || null, pairingCode: qr?.pairingCode || null };
+}
+
+async function refreshProfile(bot) {
+  const info = await evo.fetchInstance(bot.instanceName);
+  await exec(`UPDATE whatsapp_bots SET status = 'connected', phone = COALESCE(:phone, phone), profile_name = COALESCE(:name, profile_name), updated_at = now() WHERE id = :id`,
+    { id: bot.id, phone: info?.phone || null, name: info?.profileName || null });
+}
+
+export async function disconnect(partnerId, actor) {
+  const bot = await botOf(partnerId);
+  if (!bot) return { status: "disconnected" };
+  await evo.logout(bot.instanceName);
+  await evo.removeInstance(bot.instanceName);
+  await exec(`UPDATE whatsapp_bots SET status = 'disconnected', phone = NULL, profile_name = NULL, updated_at = now() WHERE id = :id`, { id: bot.id });
+  await audit({ actor, action: "whatsapp.disconnect", entityType: "whatsapp_bot", entityId: bot.id });
+  return { status: "disconnected" };
+}
+
+export async function saveSettings(partnerId, input, actor) {
+  let bot = await botOf(partnerId);
+  if (!bot) {
+    await exec(`INSERT INTO whatsapp_bots (partner_id, instance_name, webhook_secret) VALUES (:partnerId, :name, :secret)`,
+      { partnerId, name: `dtv-${partnerId.slice(0, 8)}-${crypto.randomBytes(3).toString("hex")}`, secret: crypto.randomBytes(24).toString("hex") });
+    bot = await botOf(partnerId);
+  }
+  if (input.trialProviderId) {
+    const [g] = await q(`SELECT 1 FROM trial_generators WHERE partner_id = :partnerId AND provider_id = :p`, { partnerId, p: input.trialProviderId });
+    if (!g) throw new AppError(422, "TRIAL_NOT_CONFIGURED", "Esse DNS não tem gerador de teste. Configure em “DNS e códigos”.");
+  }
+  const { enabled, ...texts } = input;
+  const settings = { ...(bot.settings || {}) };
+  for (const [k, v] of Object.entries(texts)) {
+    if (v === undefined) continue;
+    if (v === null || v === "") delete settings[k]; else settings[k] = v;
+  }
+  await exec(`UPDATE whatsapp_bots SET settings = CAST(:s AS jsonb), enabled = COALESCE(:enabled, enabled), updated_at = now() WHERE id = :id`,
+    { id: bot.id, s: JSON.stringify(settings), enabled: enabled ?? null });
+  await audit({ actor, action: "whatsapp.settings", entityType: "whatsapp_bot", entityId: bot.id, metadata: { enabled, keys: Object.keys(texts) } });
+  return overview(partnerId);
+}
+
+export async function resumeChat(partnerId, chatId) {
+  const rows = await q(`UPDATE whatsapp_chats c SET paused_until = NULL, wants_attendant_at = NULL FROM whatsapp_bots b
+    WHERE c.id = :chatId AND c.bot_id = b.id AND b.partner_id = :partnerId RETURNING c.id`, { chatId, partnerId });
+  if (!rows.length) throw new AppError(404, "NOT_FOUND", "Conversa não encontrada.");
+  return { ok: true };
+}
+
+/* ------------------------------------------------------------------ webhook (mensagens que chegam) */
+
+const sentIds = new Map(); // ids das mensagens que o BOT mandou: o eco "fromMe" delas não pausa a conversa
+function rememberSent(id) {
+  if (!id) return;
+  sentIds.set(id, Date.now());
+  if (sentIds.size > 5000) for (const k of [...sentIds.keys()].slice(0, 1000)) sentIds.delete(k);
+}
+
+async function say(bot, jid, text) {
+  const r = await evo.sendText(bot.instanceName, jid, text).catch((e) => { console.warn(`[whatsapp] envio falhou (${bot.instanceName}):`, e.message); return null; });
+  rememberSent(r?.key?.id);
+  return r;
+}
+
+function textOf(message) {
+  if (!message) return "";
+  return message.conversation || message.extendedTextMessage?.text || message.buttonsResponseMessage?.selectedDisplayText
+    || message.listResponseMessage?.title || message.templateButtonReplyMessage?.selectedDisplayText
+    || message.imageMessage?.caption || message.videoMessage?.caption || "";
+}
+
+const phoneOf = (data) => {
+  const alt = data?.key?.remoteJidAlt || data?.key?.senderPn || data?.senderPn || "";
+  const jid = data?.key?.remoteJid || "";
+  const digits = (alt.includes("@s.whatsapp.net") ? alt : jid).split("@")[0].replace(/\D/g, "");
+  return digits.length >= 10 && digits.length <= 15 ? digits : null;
+};
+
+/** Valida o segredo da URL e trata o evento. Responde rápido; o trabalho segue em segundo plano. */
+export async function handleWebhook(botId, secret, payload) {
+  const [bot] = await q(`SELECT b.id, b.partner_id AS "partnerId", b.instance_name AS "instanceName", b.webhook_secret AS "secret", b.status, b.enabled, b.settings,
+    p.name AS "partnerName" FROM whatsapp_bots b JOIN partners p ON p.id = b.partner_id WHERE b.id = :botId`, { botId }).catch(() => []);
+  if (!bot || !secret || bot.secret.length !== secret.length || !crypto.timingSafeEqual(Buffer.from(bot.secret), Buffer.from(secret))) return false;
+  const event = String(payload?.event || "").toLowerCase().replace(/_/g, ".");
+  void exec(`UPDATE whatsapp_bots SET last_event_at = now() WHERE id = :id`, { id: bot.id }).catch(() => {});
+  if (event === "connection.update") {
+    const state = payload?.data?.state;
+    const status = state === "open" ? "connected" : state === "connecting" ? "connecting" : "disconnected";
+    await exec(`UPDATE whatsapp_bots SET status = :status, updated_at = now() WHERE id = :id`, { id: bot.id, status });
+    if (status === "connected") void refreshProfile(bot).catch(() => {});
+    if (status === "disconnected" && bot.status === "connected")
+      void alertPartner(bot.partnerId, { kind: "whatsapp", severity: "warning", title: "WhatsApp desconectado",
+        message: "O WhatsApp do atendimento automático desconectou. Abra “WhatsApp” no painel e leia o QR code de novo.", link: "#/whatsapp" });
+    return true;
+  }
+  if (event !== "messages.upsert") return true;
+  const items = Array.isArray(payload?.data) ? payload.data : [payload?.data];
+  for (const data of items) await onMessage(bot, data).catch((e) => console.warn("[whatsapp] falha ao responder:", e.message));
+  return true;
+}
+
+async function onMessage(bot, data) {
+  const jid = data?.key?.remoteJid || "";
+  if (!jid || jid.endsWith("@g.us") || jid === "status@broadcast" || jid.endsWith("@newsletter") || jid.endsWith("@broadcast")) return;
+  const s = settingsOf(bot);
+  const pauseHours = Math.max(1, Math.min(72, Number(s.pauseHours) || 12));
+  // Mensagem que a própria revenda mandou pelo celular (não pelo bot): o bot fica quieto nesta conversa.
+  if (data?.key?.fromMe) {
+    if (sentIds.has(data.key.id)) return;
+    await exec(`INSERT INTO whatsapp_chats (bot_id, jid, phone, paused_until) VALUES (:botId, :jid, :phone, now() + (:h * interval '1 hour'))
+      ON CONFLICT (bot_id, jid) DO UPDATE SET paused_until = GREATEST(COALESCE(whatsapp_chats.paused_until, now()), EXCLUDED.paused_until)`,
+    { botId: bot.id, jid, phone: phoneOf(data), h: pauseHours });
+    return;
+  }
+  if (!bot.enabled || bot.status === "disconnected") return;
+  const text = textOf(data.message);
+  const name = String(data.pushName || "").slice(0, 120) || null;
+  const [chat] = await q(`INSERT INTO whatsapp_chats (bot_id, jid, phone, name, last_in_at, messages) VALUES (:botId, :jid, :phone, :name, now(), 1)
+    ON CONFLICT (bot_id, jid) DO UPDATE SET last_in_at = now(), messages = whatsapp_chats.messages + 1,
+      name = COALESCE(EXCLUDED.name, whatsapp_chats.name), phone = COALESCE(EXCLUDED.phone, whatsapp_chats.phone)
+    RETURNING id, phone, name, paused_until AS "pausedUntil", last_menu_at AS "lastMenuAt", messages`,
+  { botId: bot.id, jid, phone: phoneOf(data), name });
+  const t = norm(text);
+  const paused = chat.pausedUntil && new Date(chat.pausedUntil) > new Date();
+  if (paused) {
+    if (["menu", "0", "voltar", "bot"].includes(t)) await exec(`UPDATE whatsapp_chats SET paused_until = NULL, wants_attendant_at = NULL WHERE id = :id`, { id: chat.id });
+    else return;
+  }
+  const first = (chat.name || name || "").split(" ")[0];
+  const vars = { nome: first ? `, ${first}` : "", revenda: bot.partnerName || "nossa revenda" };
+
+  if (t === "1" || /\bteste\b|\btestar\b|\bgratis\b/.test(t)) return trialFor(bot, chat, jid, s);
+  if (t === "2" || /instal|baixar|\bapp\b|aplicativo|download/.test(t)) return say(bot, jid, s.install);
+  if (t === "3" || /atendente|humano|pessoa|falar com|suporte|ajuda/.test(t)) {
+    await exec(`UPDATE whatsapp_chats SET paused_until = now() + (:h * interval '1 hour'), wants_attendant_at = now() WHERE id = :id`, { id: chat.id, h: pauseHours });
+    await say(bot, jid, s.attendant);
+    await alertPartner(bot.partnerId, { kind: "whatsapp", severity: "important", title: "Cliente quer falar com você",
+      message: `${chat.name || name || "Um cliente"} (${formatPhone(chat.phone)}) pediu atendente no WhatsApp.`, link: "#/whatsapp",
+      key: `wa-attendant:${chat.id}:${new Date().toISOString().slice(0, 13)}` });
+    return;
+  }
+  // Qualquer outra coisa: boas-vindas + menu, sem repetir em sequência (pedir "menu" mostra sempre).
+  const asked = ["menu", "0", "voltar", "inicio"].includes(t);
+  if (!asked && chat.lastMenuAt && Date.now() - new Date(chat.lastMenuAt).getTime() < MENU_COOLDOWN_MS) return;
+  await exec(`UPDATE whatsapp_chats SET last_menu_at = now() WHERE id = :id`, { id: chat.id });
+  const intro = chat.messages <= 1 || !chat.lastMenuAt || Date.now() - new Date(chat.lastMenuAt).getTime() > 6 * 3600e3 ? `${fill(s.welcome, vars)}\n\n` : "";
+  await say(bot, jid, `${intro}${s.menu}`);
+}
+
+const formatPhone = (p) => {
+  const d = String(p || "").replace(/\D/g, "");
+  if (d.length === 13 && d.startsWith("55")) return `(${d.slice(2, 4)}) ${d.slice(4, 9)}-${d.slice(9)}`;
+  if (d.length === 12 && d.startsWith("55")) return `(${d.slice(2, 4)}) ${d.slice(4, 8)}-${d.slice(8)}`;
+  return d ? `+${d}` : "sem número";
+};
+
+/** Opção 1: gera o teste no painel IPTV e manda código + usuário + senha. */
+async function trialFor(bot, chat, jid, s) {
+  const partnerId = bot.partnerId;
+  let gen;
+  try { gen = await loadGenerator(partnerId, s.trialProviderId || null); }
+  catch { return say(bot, jid, "No momento os testes estão indisponíveis. Digite *3* para falar com o atendente."); }
+  const { g, cfg } = gen;
+  if (!g.enabled) return say(bot, jid, "No momento os testes estão indisponíveis. Digite *3* para falar com o atendente.");
+  const phone = chat.phone || jid.slice(0, 30);
+  if (phone) {
+    const [prev] = await q(`SELECT created_at AS "createdAt" FROM trial_generations WHERE partner_id = :partnerId AND phone = :phone AND status = 'ok'
+      AND created_at > now() - (:days * interval '1 day') ORDER BY created_at DESC LIMIT 1`, { partnerId, phone, days: g.cooldownDays });
+    if (prev) return say(bot, jid, `Você já fez um teste em ${new Date(prev.createdAt).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" })} 🙂\nPara assinar ou tirar dúvidas, digite *3* e fale com o atendente.`);
+  }
+  const [{ n }] = await q(`SELECT count(*)::int AS n FROM trial_generations WHERE partner_id = :partnerId AND status = 'ok' AND NOT is_check
+    AND created_at > now() - interval '24 hours'`, { partnerId });
+  if (n >= g.dailyLimit) return say(bot, jid, "Os testes de hoje já acabaram 😕 Digite *3* para falar com o atendente.");
+  const [code] = await q(`SELECT code FROM partner_codes WHERE partner_id = :partnerId AND provider_id = :providerId AND deleted_at IS NULL
+    AND status = 'active' AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC LIMIT 1`, { partnerId, providerId: g.providerId });
+  if (!code) return say(bot, jid, "No momento os testes estão indisponíveis. Digite *3* para falar com o atendente.");
+
+  await say(bot, jid, "⏳ Gerando seu teste, só um instante…");
+  let creds;
+  try {
+    creds = await callPanel(g.panelType, cfg, { hours: g.hours, maxConnections: g.maxConnections, phone: phone || "", name: chat.name || "" });
+    await note(g.id, true);
+  } catch (e) {
+    await note(g.id, false, e.message);
+    await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, phone, source: "whatsapp", status: "error", error: e.message?.slice(0, 300) });
+    await alertPartner(partnerId, { kind: "whatsapp", severity: "warning", title: "Teste pelo WhatsApp falhou",
+      message: `Não consegui gerar o teste para ${chat.name || formatPhone(phone)}: ${e.message}`.slice(0, 400), link: "#/codigos" });
+    return say(bot, jid, "Não consegui gerar seu teste agora 😕 Já avisei o atendente, ele te responde em breve.");
+  }
+  await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, phone, source: "whatsapp", status: "ok", username: creds.username });
+  const ends = new Date(Date.now() + g.hours * 3600e3);
+  const fim = ends.toLocaleString("pt-BR", { timeZone: "America/Fortaleza", hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" }).replace(",", " às");
+  await say(bot, jid, fill(s.trial, { horas: String(g.hours), codigo: code.code, usuario: creds.username, senha: creds.password, fim }));
+  await alertPartner(partnerId, { kind: "whatsapp", severity: "info", title: "Novo teste pelo WhatsApp",
+    message: `${chat.name || "Cliente"} (${formatPhone(phone)}) pegou um teste de ${g.hours} h. Usuário ${creds.username}.`, link: "#/whatsapp" });
+}
+
+export const _test = { textOf, phoneOf, norm };

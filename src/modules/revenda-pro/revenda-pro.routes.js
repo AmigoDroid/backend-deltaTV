@@ -39,6 +39,7 @@ import { providerQuality, recentQualityAlerts } from "../provider-monitor/qualit
 import { dnsHealthDetail, dnsHealthExtras } from "./dns-health.service.js";
 import { migrateTvs, migrationTvs, previewMigration } from "./dns-migrate.service.js";
 import * as trialGen from "./trial-generator.service.js";
+import { whatsappPanel } from "../whatsapp/whatsapp.routes.js";
 import { PartnerProvider, ProviderHealthEvent, Device } from "../../db/models/index.js";
 import { sequelize } from "../../db/sequelize.js";
 import { QueryTypes } from "sequelize";
@@ -276,6 +277,7 @@ const genBody = z.object({
   dailyLimit: z.number().int().min(1).max(500).default(20), cooldownDays: z.number().int().min(0).max(365).default(30),
   enabled: z.boolean().optional(),
 }).strict();
+router.use("/whatsapp", whatsappPanel);
 router.get("/trial-generators", async (req, res) => noStore(res).json(await trialGen.listGenerators(req.user.partnerId)));
 router.put("/trial-generators/:providerId", validate({ params: providerParams, body: genBody }), async (req, res) =>
   noStore(res).json(await trialGen.saveGenerator(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));

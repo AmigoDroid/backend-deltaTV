@@ -47,7 +47,7 @@ const LOGIN_PATHS = new Set(["/api/v1/auth/login", "/api/v1/auth/admin/login", "
 const TOKEN_RE = /^\/api\/v1\/(auth\/[\w-]*invite(\/[\w-]+)*\/(verify|complete|register)|auth\/password-reset\/complete|auth\/revenda-pro\/invite\/(verify|register)|revenda-pro\/pair\/resolve)$/;
 
 // Rotas dos aparelhos: sempre passam (nem bloqueio, nem contagem).
-const DEVICE_RE = /^\/(api\/v1\/(play|client|msx|player-apps)(\/|$)|(dl|loja-dl|loja-arquivos|hls|live|movie|series|pair|msx)(\/|$)|(player_api|get|xmltv)\.php$|health$|$)/;
+const DEVICE_RE = /^\/(api\/v1\/(play|client|msx|player-apps|whatsapp\/webhook)(\/|$)|(dl|loja-dl|loja-arquivos|hls|live|movie|series|pair|msx)(\/|$)|(player_api|get|xmltv)\.php$|health$|$)/;
 const JWT_SEG = /^\/[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}\//;
 const STATIC_FILE = /^\/[\w.-]+\.(html|js|css|json|png|jpg|svg|ico|webp|woff2?)$/i;
 export function isDeviceLane(path) {

@@ -235,7 +235,7 @@ export async function listGenerators(partnerId) {
     q(`SELECT ${VIEW} FROM trial_generators g WHERE g.partner_id = :partnerId`, { partnerId }),
     q(`SELECT generator_id AS "generatorId", count(*)::int AS n FROM trial_generations WHERE partner_id = :partnerId AND status = 'ok' AND NOT is_check
        AND created_at > now() - interval '24 hours' GROUP BY generator_id`, { partnerId }),
-    q(`SELECT t.mac, t.username, t.status, t.error, t.is_check AS "isCheck", t.created_at AS "createdAt", p.name AS "providerName"
+    q(`SELECT t.mac, t.phone, t.source, t.username, t.status, t.error, t.is_check AS "isCheck", t.created_at AS "createdAt", p.name AS "providerName"
        FROM trial_generations t LEFT JOIN partner_providers p ON p.id = t.provider_id
        WHERE t.partner_id = :partnerId ORDER BY t.created_at DESC LIMIT 30`, { partnerId }),
   ]);
@@ -285,7 +285,7 @@ export async function removeGenerator(partnerId, providerId, actor) {
   return { ok: true };
 }
 
-async function loadGenerator(partnerId, providerId) {
+export async function loadGenerator(partnerId, providerId) {
   const [g] = await q(`SELECT ${VIEW} FROM trial_generators g WHERE g.partner_id = :partnerId
     ${providerId ? "AND g.provider_id = :providerId" : "AND g.enabled"} ORDER BY g.updated_at DESC LIMIT 1`, { partnerId, providerId: providerId || null });
   if (!g) throw new AppError(404, "TRIAL_NOT_CONFIGURED", "Configure o gerador de teste em “DNS e códigos” primeiro.");
@@ -294,10 +294,10 @@ async function loadGenerator(partnerId, providerId) {
   return { g, cfg };
 }
 
-const logRun = (row) => sequelize.query(`INSERT INTO trial_generations (partner_id, generator_id, provider_id, mac, username, status, error, activation_id, is_check, created_by)
-  VALUES (:partnerId, :generatorId, :providerId, :mac, :username, :status, :error, :activationId, :isCheck, :createdBy)`,
-{ replacements: { username: null, error: null, activationId: null, mac: null, isCheck: false, createdBy: null, ...row } }).catch(() => {});
-const note = (id, ok, error = null) => sequelize.query(`UPDATE trial_generators SET ${ok ? "last_ok_at = now(), last_error = NULL" : "last_error = :error"} WHERE id = :id`,
+export const logRun = (row) => sequelize.query(`INSERT INTO trial_generations (partner_id, generator_id, provider_id, mac, username, status, error, activation_id, is_check, created_by, phone, source)
+  VALUES (:partnerId, :generatorId, :providerId, :mac, :username, :status, :error, :activationId, :isCheck, :createdBy, :phone, :source)`,
+{ replacements: { username: null, error: null, activationId: null, mac: null, isCheck: false, createdBy: null, phone: null, source: "qr", ...row } }).catch(() => {});
+export const note = (id, ok, error = null) => sequelize.query(`UPDATE trial_generators SET ${ok ? "last_ok_at = now(), last_error = NULL" : "last_error = :error"} WHERE id = :id`,
   { replacements: { id, error: error ? String(error).slice(0, 300) : null } }).catch(() => {});
 
 /** Botão "Testar gerador": cria um teste de verdade no painel (sem ativar TV) e mostra o que foi lido. */
