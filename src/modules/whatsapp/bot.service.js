@@ -212,8 +212,13 @@ const phoneOf = (data) => {
 export async function handleWebhook(botId, secret, payload) {
   const [bot] = await q(`SELECT b.id, b.partner_id AS "partnerId", b.instance_name AS "instanceName", b.webhook_secret AS "secret", b.status, b.enabled, b.settings,
     p.name AS "partnerName" FROM whatsapp_bots b JOIN partners p ON p.id = b.partner_id WHERE b.id = :botId`, { botId }).catch(() => []);
-  if (!bot || !secret || bot.secret.length !== secret.length || !crypto.timingSafeEqual(Buffer.from(bot.secret), Buffer.from(secret))) return false;
   const event = String(payload?.event || "").toLowerCase().replace(/_/g, ".");
+  const debug = process.env.WHATSAPP_DEBUG === "true";
+  if (!bot || !secret || bot.secret.length !== secret.length || !crypto.timingSafeEqual(Buffer.from(bot.secret), Buffer.from(secret))) {
+    if (debug) console.info(`[whatsapp] evento ${event || "?"} IGNORADO: ${bot ? "segredo da URL não confere" : "número não existe mais no DeltaTV"} (bot ${String(botId).slice(0, 8)})`);
+    return false;
+  }
+  if (debug && event !== "messages.upsert") console.info(`[whatsapp] evento ${event || "?"} · ${bot.instanceName}${payload?.data?.state ? ` · estado=${payload.data.state}` : ""}`);
   void exec(`UPDATE whatsapp_bots SET last_event_at = now() WHERE id = :id`, { id: bot.id }).catch(() => {});
   if (event === "connection.update") {
     const state = payload?.data?.state;
