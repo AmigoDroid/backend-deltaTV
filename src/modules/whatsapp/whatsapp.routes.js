@@ -22,7 +22,7 @@ whatsappPix.post("/:id/:secret", (req, res) => {
   const { id, secret } = req.params;
   if (!/^[0-9a-f-]{36}$/i.test(id) || !/^[0-9a-f]{20,64}$/i.test(secret)) return res.status(404).end();
   res.status(200).json({ ok: true });
-  renew.onPixWebhook(id, secret).catch((e) => console.warn("[whatsapp] pix:", e.message));
+  renew.onPixWebhook(id, secret, req.body).catch((e) => console.warn("[whatsapp] pix:", e.message));
 });
 
 /** Painel Revenda Pro → WhatsApp (o partnerId vem sempre do token). */
@@ -45,7 +45,9 @@ whatsappPanel.put("/renew", validate({ body: z.object({
   enabled: z.boolean().optional(), reminder: z.boolean().optional(), reminderDays: z.number().int().min(1).max(10).optional(),
   prices: z.object({ 1: z.number().int().min(0).max(10_000_000).optional(), 3: z.number().int().min(0).max(10_000_000).optional(),
     6: z.number().int().min(0).max(10_000_000).optional(), 12: z.number().int().min(0).max(10_000_000).optional() }).optional(),
-  mpToken: z.string().trim().max(200).regex(/^(|APP_USR-[A-Za-z0-9-]+|TEST-[A-Za-z0-9-]+)$/, "Access Token inválido: ele começa com APP_USR-").optional(),
+  mpToken: z.string().trim().max(200).optional(),
+  provider: z.enum(["mercadopago", "infinitepay"]).optional(), ipHandle: z.string().trim().max(61).optional(),
+  ipKey: z.string().trim().max(200).optional(),
 }).strict() }), async (req, res) => noStore(res).json(await bot.saveRenew(req.user.partnerId, req.valid.body, actorOf(req))));
 whatsappPanel.post("/renewals/:id/line-done", validate({ params: z.object({ id: z.string().uuid() }) }), async (req, res) =>
   noStore(res).json(await renew.markLineDone(req.user.partnerId, req.valid.params.id, actorOf(req))));

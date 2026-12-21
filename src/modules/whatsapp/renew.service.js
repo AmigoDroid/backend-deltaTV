@@ -2,7 +2,8 @@
  * Renovação pelo WhatsApp (Revenda Pro).
  *
  * Conversa: cliente manda "5" / "renovar" → o bot acha a assinatura pelo número do WhatsApp (ou pelo MAC da TV) →
- * mostra os planos (1, 3, 6 e 12 meses, preços da revenda) → gera um Pix copia e cola NA CONTA MERCADO PAGO DA REVENDA →
+ * mostra os planos (1, 3, 6 e 12 meses, preços da revenda) → cobra NA CONTA DA REVENDA: Pix copia e cola do Mercado Pago, ou
+ * link do Checkout InfinitePay (Pix ou cartão; o aviso da InfinitePay é conferido na API dela) →
  * quando o Pix cai (aviso do Mercado Pago ou conferência a cada minuto), renova sozinho:
  *   - o vencimento do cliente no DeltaTV (ficha do Revenda Pro; a TV recebe o aviso de vencimento novo);
  *   - a linha no painel IPTV, quando o gerador do DNS tem "link de renovação"; senão a revenda recebe o aviso para renovar à mão.
@@ -22,6 +23,7 @@ import { alertPartner } from "../notifications/alerts.service.js";
 import { createMercadoPago } from "../pix/providers/mercadopago.js";
 import { broadcastExpiryForClient } from "../clients/expiry-notice.service.js";
 import { renewLine } from "../revenda-pro/trial-generator.service.js";
+import * as ip from "./infinitepay.client.js";
 import * as evo from "./evolution.client.js";
 import { say, jidOf, formatPhone } from "./send.js";
 
@@ -35,7 +37,7 @@ const PIX_MINUTES = 30;
 const MP_BASE = () => (process.env.NODE_ENV !== "production" && process.env.MP_API_BASE) || "https://api.mercadopago.com";
 const mpFetch = (url, opts) => globalThis.fetch(String(url).replace("https://api.mercadopago.com", MP_BASE()), opts);
 
-export const RENEW_DEFAULTS = { enabled: false, prices: {}, reminder: false, reminderDays: 2 };
+export const RENEW_DEFAULTS = { enabled: false, prices: {}, reminder: false, reminderDays: 2, provider: "mercadopago", ipHandle: "" };
 export const renewSettings = (bot) => ({ ...RENEW_DEFAULTS, ...(bot?.settings?.renew || {}) });
 
 const money = (cents) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }).replace(/\s/g, " ");
@@ -172,7 +174,18 @@ async function mpOf(botId) {
   try { return createMercadoPago({ accessToken: decryptSecret(r.enc), fetchImpl: mpFetch }); } catch { return null; }
 }
 
+/** InfinitePay da revenda (InfiniteTag + API Key opcional), quando é ela que recebe. */
+async function ipOf(botId) {
+  const [r] = await q(`SELECT settings, ip_key_enc AS enc FROM whatsapp_bots WHERE id = :botId`, { botId });
+  const rs = { ...RENEW_DEFAULTS, ...(r?.settings?.renew || {}) };
+  if (rs.provider !== "infinitepay" || !ip.validHandle(rs.ipHandle)) return null;
+  let apiKey = "";
+  if (r.enc) { try { apiKey = decryptSecret(r.enc); } catch { /* chave trocada: segue sem API Key */ } }
+  return { handle: ip.cleanHandle(rs.ipHandle), apiKey };
+}
+
 async function createPix(bot, chat, jid, s, client, opt) {
+  if (renewSettings(bot).provider === "infinitepay") return createInfiniteLink(bot, chat, jid, s, client, opt);
   const mp = await mpOf(bot.id);
   const secret = crypto.randomBytes(24).toString("hex");
   const [row] = await q(`INSERT INTO whatsapp_renewals (partner_id, bot_id, chat_id, client_id, jid, phone, mac, client_name, months, amount_cents, status, webhook_secret)
@@ -203,6 +216,35 @@ async function createPix(bot, chat, jid, s, client, opt) {
   await say(bot, jid, charge.qrCode);
 }
 
+/** InfinitePay: manda o link do checkout (Pix ou cartão). A confirmação vem pelo aviso da InfinitePay, conferido na API dela. */
+async function createInfiniteLink(bot, chat, jid, s, client, opt) {
+  const acc = await ipOf(bot.id);
+  const secret = crypto.randomBytes(24).toString("hex");
+  const [row] = await q(`INSERT INTO whatsapp_renewals (partner_id, bot_id, chat_id, client_id, jid, phone, mac, client_name, months, amount_cents, status, webhook_secret, provider)
+    VALUES (:partnerId, :botId, :chatId, :clientId, :jid, :phone, :mac, :name, :months, :cents, :status, :secret, 'infinitepay') RETURNING id`,
+  { partnerId: bot.partnerId, botId: bot.id, chatId: chat.id, clientId: client.id, jid, phone: chat.phone, mac: client.mac, name: client.name,
+    months: opt.months, cents: opt.cents, status: acc ? "pending" : "manual", secret });
+  if (!acc) {
+    return handoff(bot, chat, jid, s, `Anotado: renovação de *${plural(opt.months)}* por *${money(opt.cents)}*. 👍 Já chamei o atendente para te passar o pagamento.`,
+      "Renovação pedida no WhatsApp", `quer renovar ${client.name || client.mac} por ${plural(opt.months)} (${money(opt.cents)}). Informe a InfiniteTag em “WhatsApp → Renovação” para o link sair sozinho.`);
+  }
+  let link;
+  try {
+    link = await ip.createLink({ handle: acc.handle, apiKey: acc.apiKey, orderNsu: row.id, cents: opt.cents,
+      description: `Renovação ${plural(opt.months)} - ${bot.partnerName || "assinatura"}`,
+      webhookUrl: `${evo.webhookBase()}/api/v1/whatsapp/pix/${row.id}/${secret}`,
+      customer: { name: chat.name || client.name || "", phone: digitsOf(chat.phone) ? `55${digitsOf(chat.phone)}` : "" } });
+  } catch (e) {
+    await exec(`UPDATE whatsapp_renewals SET status = 'failed', error = :e, updated_at = now() WHERE id = :id`, { id: row.id, e: e.message?.slice(0, 300) });
+    return handoff(bot, chat, jid, s, "Não consegui gerar o pagamento agora 😕 Já chamei o atendente para te ajudar com a renovação.",
+      "Pagamento da renovação não saiu", `quer renovar ${plural(opt.months)} (${money(opt.cents)}), mas a InfinitePay recusou: ${e.message}`);
+  }
+  await exec(`UPDATE whatsapp_renewals SET pay_url = :url, ip_slug = COALESCE(:slug, ip_slug), expires_at = now() + interval '24 hours', updated_at = now() WHERE id = :id`,
+    { id: row.id, url: link.url, slug: link.slug });
+  await say(bot, jid, `💳 *Pagamento da renovação de ${plural(opt.months)}*\nValor: *${money(opt.cents)}*\n\nToque no link abaixo e pague com *Pix* (ou cartão). Vale por 24 horas.\n\nAssim que o pagamento cair, eu renovo e te aviso aqui ✅`);
+  await say(bot, jid, link.url);
+}
+
 /* ------------------------------------------------------------------ pagamento confirmado */
 
 async function renewalRow(id) {
@@ -214,7 +256,15 @@ async function renewalRow(id) {
 /** Confere no Mercado Pago (da revenda) e aplica a renovação se o Pix foi pago. Seguro para chamar várias vezes. */
 export async function checkRenewal(id) {
   const r = await renewalRow(id);
-  if (!r || r.status !== "pending" || !r.mp_payment_id || !r.bot_id) return r?.status || null;
+  if (!r || r.status !== "pending" || !r.bot_id) return r?.status || null;
+  if (r.provider === "infinitepay") {
+    if (!r.ip_slug || !r.ip_transaction_nsu) return "pending"; // ainda não chegou o aviso de pagamento
+    const acc = await ipOf(r.bot_id);
+    if (!acc) return "pending";
+    const p = await ip.checkPayment({ handle: acc.handle, apiKey: acc.apiKey, orderNsu: r.id, transactionNsu: r.ip_transaction_nsu, slug: r.ip_slug });
+    return p.paid ? applyPaid(r) : "pending";
+  }
+  if (!r.mp_payment_id) return r.status;
   const mp = await mpOf(r.bot_id);
   if (!mp) return "pending";
   const p = await mp.getPayment(r.mp_payment_id);
@@ -275,19 +325,30 @@ async function applyPaid(r) {
 }
 
 /** Aviso do Mercado Pago (o segredo na URL identifica a renovação; o status sempre é conferido na API). */
-export async function onPixWebhook(id, secret) {
-  const [r] = await q(`SELECT webhook_secret AS s FROM whatsapp_renewals WHERE id = :id`, { id }).catch(() => []);
+export async function onPixWebhook(id, secret, body = {}) {
+  const [r] = await q(`SELECT webhook_secret AS s, provider FROM whatsapp_renewals WHERE id = :id`, { id }).catch(() => []);
   if (!r || !secret || r.s.length !== secret.length || !crypto.timingSafeEqual(Buffer.from(r.s), Buffer.from(secret))) return false;
+  // InfinitePay: o aviso traz slug e transaction_nsu; só servem para perguntar à InfinitePay se foi pago (o aviso em si não vale como prova).
+  if (r.provider === "infinitepay") {
+    const slug = String(body?.invoice_slug || body?.slug || "").slice(0, 120);
+    const nsu = String(body?.transaction_nsu || "").slice(0, 120);
+    if (!slug || !nsu || (body?.order_nsu && String(body.order_nsu) !== id)) return true;
+    await exec(`UPDATE whatsapp_renewals SET ip_slug = :slug, ip_transaction_nsu = :nsu, updated_at = now() WHERE id = :id AND status = 'pending'`, { id, slug, nsu });
+  }
   await checkRenewal(id).catch((e) => console.warn("[whatsapp] renovação:", e.message));
   return true;
 }
 
 /** A cada minuto: confere os Pix pendentes (caso o aviso do Mercado Pago não chegue). */
 export async function pollPending() {
-  const rows = await q(`SELECT id FROM whatsapp_renewals WHERE status = 'pending' AND mp_payment_id IS NOT NULL
-    AND created_at > now() - interval '3 hours' ORDER BY created_at LIMIT 60`);
+  // Mercado Pago: dá para perguntar pelo id do pagamento. InfinitePay: só depois que o aviso trouxe slug e transaction_nsu.
+  const rows = await q(`SELECT id FROM whatsapp_renewals WHERE status = 'pending' AND (
+      (provider = 'mercadopago' AND mp_payment_id IS NOT NULL AND created_at > now() - interval '3 hours')
+      OR (provider = 'infinitepay' AND ip_transaction_nsu IS NOT NULL AND created_at > now() - interval '25 hours'))
+    ORDER BY created_at LIMIT 60`);
   for (const r of rows) await checkRenewal(r.id).catch((e) => console.warn("[whatsapp] renovação pendente:", e.message));
-  await exec(`UPDATE whatsapp_renewals SET status = 'expired', updated_at = now() WHERE status = 'pending' AND created_at <= now() - interval '3 hours'`);
+  await exec(`UPDATE whatsapp_renewals SET status = 'expired', updated_at = now() WHERE status = 'pending'
+    AND created_at <= now() - CASE WHEN provider = 'infinitepay' THEN interval '25 hours' ELSE interval '3 hours' END`);
 }
 
 /* ------------------------------------------------------------------ lembrete de vencimento */
@@ -329,15 +390,15 @@ export async function sendReminders({ perRun = 20, gapMs = 9000, anyHour = false
 
 export async function renewOverview(partnerId, bot) {
   const [rows, stats] = await Promise.all([
-    q(`SELECT id, client_name AS "clientName", phone, mac, months, amount_cents AS "amountCents", status, line_status AS "lineStatus",
+    q(`SELECT id, client_name AS "clientName", phone, mac, months, amount_cents AS "amountCents", status, provider, line_status AS "lineStatus",
          line_error AS "lineError", to_char(renewed_until, 'YYYY-MM-DD') AS "renewedUntil", paid_at AS "paidAt", created_at AS "createdAt"
        FROM whatsapp_renewals WHERE partner_id = :partnerId ORDER BY created_at DESC LIMIT 30`, { partnerId }),
     q(`SELECT count(*) FILTER (WHERE status = 'paid')::int AS paid, COALESCE(sum(amount_cents) FILTER (WHERE status = 'paid'), 0)::bigint AS cents,
          count(*) FILTER (WHERE status = 'paid' AND line_status <> 'renewed')::int AS "lineTodo"
        FROM whatsapp_renewals WHERE partner_id = :partnerId AND created_at >= date_trunc('month', now() AT TIME ZONE :tz) AT TIME ZONE :tz`, { partnerId, tz: TZ }),
   ]);
-  const [tok] = bot ? await q(`SELECT mp_token_enc IS NOT NULL AS has FROM whatsapp_bots WHERE id = :id`, { id: bot.id }) : [];
-  return { settings: renewSettings(bot), hasMpToken: !!tok?.has, renewals: rows,
+  const [tok] = bot ? await q(`SELECT mp_token_enc IS NOT NULL AS has, ip_key_enc IS NOT NULL AS "hasIp" FROM whatsapp_bots WHERE id = :id`, { id: bot.id }) : [];
+  return { settings: renewSettings(bot), hasMpToken: !!tok?.has, hasIpKey: !!tok?.hasIp, renewals: rows,
     month: { paid: Number(stats[0]?.paid || 0), cents: Number(stats[0]?.cents || 0), lineTodo: Number(stats[0]?.lineTodo || 0) } };
 }
 
@@ -353,11 +414,19 @@ async function checkMpToken(token) {
 export async function saveRenewSettings(partnerId, botId, input, actor) {
   const [b] = await q(`SELECT settings FROM whatsapp_bots WHERE id = :botId AND partner_id = :partnerId`, { botId, partnerId });
   if (!b) throw new AppError(404, "NOT_FOUND", "Conecte o WhatsApp primeiro.");
+  if (input.mpToken && !/^(APP_USR|TEST)-[A-Za-z0-9-]+$/.test(input.mpToken)) throw new AppError(422, "MP_TOKEN_INVALID", "Access Token inválido: o de produção começa com APP_USR-.");
+  if (input.ipKey && !/^inchk_[A-Za-z0-9_-]+$/.test(input.ipKey)) throw new AppError(422, "INFINITEPAY_KEY_INVALID", "API Key inválida: a do Checkout InfinitePay começa com inchk_.");
   const cur = { ...RENEW_DEFAULTS, ...(b.settings?.renew || {}) };
   const next = { ...cur };
   if (input.enabled !== undefined) next.enabled = !!input.enabled;
   if (input.reminder !== undefined) next.reminder = !!input.reminder;
   if (input.reminderDays !== undefined) next.reminderDays = input.reminderDays;
+  if (input.provider !== undefined) next.provider = input.provider;
+  if (input.ipHandle !== undefined) {
+    if (input.ipHandle && !ip.validHandle(input.ipHandle)) throw new AppError(422, "INFINITEPAY_HANDLE_INVALID", "InfiniteTag inválida: use o seu nome de usuário do app InfinitePay, sem o $.");
+    next.ipHandle = ip.cleanHandle(input.ipHandle);
+  }
+  if (next.enabled && next.provider === "infinitepay" && !next.ipHandle) throw new AppError(422, "INFINITEPAY_HANDLE_REQUIRED", "Informe a sua InfiniteTag para receber pela InfinitePay.");
   if (input.prices !== undefined) {
     next.prices = {};
     for (const m of PERIODS) { const v = Number(input.prices?.[m]); if (v > 0) next.prices[m] = Math.round(v); }
@@ -369,10 +438,12 @@ export async function saveRenewSettings(partnerId, botId, input, actor) {
       await exec(`UPDATE whatsapp_bots SET mp_token_enc = :enc WHERE id = :id`, { id: botId, enc: encryptSecret(input.mpToken) });
     } else await exec(`UPDATE whatsapp_bots SET mp_token_enc = NULL WHERE id = :id`, { id: botId });
   }
+  if (input.ipKey !== undefined) await exec(`UPDATE whatsapp_bots SET ip_key_enc = :enc WHERE id = :id`, { id: botId, enc: input.ipKey ? encryptSecret(input.ipKey) : null });
   await exec(`UPDATE whatsapp_bots SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{renew}', CAST(:r AS jsonb)), updated_at = now() WHERE id = :id`,
     { id: botId, r: JSON.stringify(next) });
   await audit({ actor, action: "whatsapp.renew.settings", entityType: "whatsapp_bot", entityId: botId,
-    metadata: { enabled: next.enabled, reminder: next.reminder, periods: Object.keys(next.prices), mpToken: input.mpToken === undefined ? "kept" : input.mpToken ? "set" : "removed" } });
+    metadata: { enabled: next.enabled, reminder: next.reminder, periods: Object.keys(next.prices), mpToken: input.mpToken === undefined ? "kept" : input.mpToken ? "set" : "removed",
+      provider: next.provider, ipKey: input.ipKey === undefined ? "kept" : input.ipKey ? "set" : "removed" } });
   return { account };
 }
 

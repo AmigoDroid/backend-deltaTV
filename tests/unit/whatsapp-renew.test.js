@@ -17,3 +17,11 @@ test("renovação: planos vêm da tabela da revenda; sem tabela, 1 mês pelo val
   assert.deepEqual(planOptions({ prices: {} }, { priceCents: 3000 }), [{ months: 1, cents: 3000 }]);
   assert.deepEqual(planOptions({ prices: {} }, { priceCents: null }), []);
 });
+
+test("InfinitePay: InfiniteTag aceita com ou sem $ e recusa formato estranho", async () => {
+  const { cleanHandle, validHandle } = await import("../../src/modules/whatsapp/infinitepay.client.js");
+  assert.equal(cleanHandle("$LojaTeste"), "lojateste");
+  assert.ok(validHandle("$minha_loja"));
+  assert.ok(!validHandle("minha loja"));
+  assert.ok(!validHandle("https://x"));
+});
