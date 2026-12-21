@@ -225,8 +225,13 @@ export async function handleWebhook(botId, secret, payload) {
         message: "O WhatsApp do atendimento automático desconectou. Abra “WhatsApp” no painel e leia o QR code de novo.", link: "#/whatsapp" });
     return true;
   }
+  const items0 = Array.isArray(payload?.data) ? payload.data : [payload?.data];
+  // Diagnóstico (WHATSAPP_DEBUG=true no .env): o que chegou da Evolution, sem o texto das mensagens.
+  if (process.env.WHATSAPP_DEBUG === "true") {
+    for (const d of items0) console.info(`[whatsapp] evento ${event} · ${bot.instanceName} · jid=${String(d?.key?.remoteJid || "-").replace(/^(\d{4})\d+/, "$1…")} · fromMe=${!!d?.key?.fromMe} · tipo=${d?.messageType || Object.keys(d?.message || {})[0] || "-"}`);
+  }
   if (event !== "messages.upsert") return true;
-  const items = Array.isArray(payload?.data) ? payload.data : [payload?.data];
+  const items = items0;
   for (const data of items) await onMessage(bot, data).catch((e) => console.warn("[whatsapp] falha ao responder:", e.message));
   return true;
 }

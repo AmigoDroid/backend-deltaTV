@@ -13,7 +13,8 @@ export function requestContext(req, res, next) {
     const safePath = req.originalUrl.split("?")[0]
       .replace(/[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, ":token")
       .replace(/\/_?hls\/.*$/, "/hls/:blob")
-      .replace(/\/(live|movie|series)\/[^/]+\/[^/]+\//, "/$1/:user/:pass/");
+      .replace(/\/(live|movie|series)\/[^/]+\/[^/]+\//, "/$1/:user/:pass/")
+      .replace(/(\/whatsapp\/(?:webhook|pix)\/[0-9a-f-]{36})\/[^/]+/i, "$1/:secret");
     // Não escrever no stdout milhares de linhas por minuto para heartbeats e
     // mídia bem-sucedida. Erros e chamadas lentas continuam observáveis.
     const elapsed = Date.now() - start;
