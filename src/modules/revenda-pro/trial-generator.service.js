@@ -179,24 +179,6 @@ function retryAfterMs(headers) {
   if (reset > 0 && reset < 3600) return reset * 1000;
   return null;
 }
-// IP público do servidor DeltaTV (de onde saem os pedidos aos painéis): SERVER_PUBLIC_IP no .env ou descoberto uma vez.
-let detectedIp = "";
-let detecting = null;
-const serverIp = () => process.env.SERVER_PUBLIC_IP || detectedIp;
-export async function publicServerIp() {
-  if (serverIp()) return serverIp();
-  detecting ??= (async () => {
-    for (const url of ["https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"]) {
-      try {
-        const r = await fetch(url, { signal: AbortSignal.timeout(4000), headers: { accept: "text/plain", "user-agent": "curl/8" } });
-        const ip = (await r.text()).trim();
-        if (r.ok && /^[0-9a-f.:]{7,45}$/i.test(ip)) { detectedIp = ip; return ip; }
-      } catch { /* tenta o próximo */ }
-    }
-    return "";
-  })().finally(() => { if (!detectedIp) detecting = null; });
-  return detecting;
-}
 const waitText = (ms) => (ms >= 90_000 ? `${Math.ceil(ms / 60_000)} min` : `${Math.ceil(ms / 1000)} s`);
 
 /** Pede o teste ao painel e devolve { username, password, raw }. Erros explicam o que aconteceu em português simples. */
@@ -292,10 +274,9 @@ async function callPanelOnce(type, cfg, { hours, maxConnections, mac = "", phone
   }
   const said = panelSays(res.text);
   const why = said ? ` O painel disse: “${said}”` : "";
-  // Limite por rede/IP: todos os testes saem do servidor DeltaTV (um IP só), então o painel precisa liberar esse IP.
+  // "Limite desta rede": o painel acha que o cliente (número/aparelho) já pegou teste. Enviamos phone/mac para ele distinguir.
   if (res.status >= 400 && /\b(rede|ip|network|endere[cç]o)\b/i.test(said)) {
-    const ip = await publicServerIp().catch(() => "");
-    throw new AppError(429, "TRIAL_PANEL_NETWORK_LIMIT", `O painel IPTV barrou por "limite desta rede": ele achou que o pedido veio de um aparelho que já pegou teste. O DeltaTV envia o número do WhatsApp/MAC do cliente; se continuar, peça ao dono do painel para liberar o servidor do DeltaTV${ip ? ` (IP ${ip})` : ""} ou contar o limite pelo número do cliente.${why}`);
+    throw new AppError(429, "TRIAL_PANEL_NETWORK_LIMIT", `O painel IPTV barrou por "limite desta rede": ele achou que este cliente (número do WhatsApp ou aparelho) já pegou teste. Se acontecer com clientes novos, peça ao dono do painel para contar o limite pelo número do cliente.${why}`);
   }
   if (res.status === 401 || res.status === 403) throw new AppError(502, "TRIAL_PANEL_AUTH", `O painel recusou o acesso: confira o token/API Key (e, no Xtream UI, o IP liberado).${why}`, { raw: mask(res.text) });
   if (res.status === 429) throw new AppError(429, "TRIAL_PANEL_LIMIT", `O painel IPTV limitou os testes agora (intervalo entre testes, limite do dia ou créditos).${why}`, { raw: mask(res.text) });
@@ -360,7 +341,7 @@ export async function listGenerators(partnerId) {
        WHERE t.partner_id = :partnerId ORDER BY t.created_at DESC LIMIT 30`, { partnerId }),
   ]);
   const used = new Map(today.map((r) => [r.generatorId, r.n]));
-  return { serverIp: await publicServerIp().catch(() => ""), panels: Object.fromEntries(Object.entries(PANELS).map(([k, v]) => [k, { label: v.label, fields: v.fields, help: v.help }])),
+  return { panels: Object.fromEntries(Object.entries(PANELS).map(([k, v]) => [k, { label: v.label, fields: v.fields, help: v.help }])),
     generators: rows.map((r) => ({ ...publicView(r), usedToday: used.get(r.id) || 0 })), recent };
 }
 
