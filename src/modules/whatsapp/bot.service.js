@@ -337,8 +337,13 @@ async function trialFor(bot, chat, jid, s) {
 export const _test = { textOf, phoneOf, norm };
 
 export async function saveRenew(partnerId, input, actor) {
-  const b = await botOf(partnerId);
-  if (!b) throw new AppError(404, "NOT_FOUND", "Conecte o WhatsApp primeiro.");
+  let b = await botOf(partnerId);
+  // Preços e pagamento podem ser configurados antes de conectar o número: cria o cadastro do bot (ainda desconectado).
+  if (!b) {
+    await exec(`INSERT INTO whatsapp_bots (partner_id, instance_name, webhook_secret) VALUES (:partnerId, :name, :secret) ON CONFLICT (partner_id) DO NOTHING`,
+      { partnerId, name: `dtv-${partnerId.slice(0, 8)}-${crypto.randomBytes(3).toString("hex")}`, secret: crypto.randomBytes(24).toString("hex") });
+    b = await botOf(partnerId);
+  }
   const r = await renew.saveRenewSettings(partnerId, b.id, input, actor);
   return { ...(await overview(partnerId)), mpAccount: r.account };
 }
