@@ -2,7 +2,7 @@
  * Diagnóstico do WhatsApp do Revenda Pro: para cada número, de quem é, se o bot está ligado, o estado no banco,
  * o estado REAL na Evolution e para onde a Evolution manda as mensagens. Não mostra segredos.
  *   node scripts/whatsapp-check.mjs          → só mostra
- *   node scripts/whatsapp-check.mjs --fix    → corrige o estado e reaponta o webhook dos números conectados
+ *   node scripts/whatsapp-check.mjs --fix    → corrige o estado, reaponta o webhook e reinicia o número que estiver travado
  */
 const { sequelize } = await import("../src/db/sequelize.js");
 const evo = await import("../src/modules/whatsapp/evolution.client.js");
@@ -16,12 +16,13 @@ console.log(`Endereço público para o webhook: ${evo.webhookBase()}\n`);
 for (const b of rows) {
   const state = await evo.connectionState(b.instanceName).catch((e) => `erro: ${e.message}`);
   const hook = await evo.findWebhook(b.instanceName).catch(() => null);
+  const alive = state === "open" ? await evo.socketAlive(b.instanceName, b.phone) : null;
   const hookOk = hook?.url?.startsWith(expected(b)) && hook?.url?.endsWith(b.secret);
   const ago = b.lastEventAt ? `${Math.round((Date.now() - new Date(b.lastEventAt)) / 60000)} min atrás` : "nunca";
   console.log(`■ ${b.revenda} (${b.phone || "sem número"})`);
-  console.log(`  bot ligado: ${b.enabled ? "sim" : "NÃO"} · banco: ${b.status} · Evolution: ${state} · último sinal: ${ago}`);
+  console.log(`  bot ligado: ${b.enabled ? "sim" : "NÃO"} · banco: ${b.status} · Evolution: ${state}${alive === false ? " (TRAVADA: não recebe mensagens)" : alive ? " (respondendo)" : ""} · último sinal: ${ago}`);
   console.log(`  webhook: ${hook?.url ? (hookOk ? "certo" : `ERRADO → ${hook.url.replace(/\/[0-9a-f]{20,}$/i, "/***")}`) : "NÃO CONFIGURADO"}${hook && hook.enabled === false ? " (desligado)" : ""}`);
-  if (fix) console.log(`  → corrigido: ${await bot.syncBot(b)}`);
+  if (fix) console.log(`  → corrigido: ${await bot.syncBot(b, { checkSocket: true })}`);
 }
 if (!rows.length) console.log("Nenhum número cadastrado.");
 if (!fix) console.log("\nPara corrigir estado e webhook: node scripts/whatsapp-check.mjs --fix");

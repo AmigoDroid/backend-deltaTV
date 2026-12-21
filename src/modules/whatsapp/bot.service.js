@@ -58,11 +58,19 @@ async function botOf(partnerId) {
  * Confere o estado REAL do número na Evolution e corrige o banco (o aviso de conexão pode se perder, ex.: Evolution
  * reiniciada). Com o número conectado, reaponta o webhook para o DeltaTV — se ele tiver se perdido, as mensagens voltam a chegar.
  */
-export async function syncBot(bot) {
+export async function syncBot(bot, { checkSocket = false } = {}) {
   if (!bot || !evo.evolutionConfigured()) return bot?.status || null;
   const state = await evo.connectionState(bot.instanceName).catch(() => null);
   if (!state) return bot.status; // Evolution fora do ar: não mexe
-  const status = state === "open" ? "connected" : state === "connecting" ? "connecting" : "disconnected";
+  let status = state === "open" ? "connected" : state === "connecting" ? "connecting" : "disconnected";
+  // Vigia: "open" mas o socket morto (depois de "stream errored out") = número que não recebe nada. Reinicia só ele.
+  if (status === "connected" && checkSocket && !(await evo.socketAlive(bot.instanceName, bot.phone))) {
+    console.warn(`[whatsapp] conexão travada em ${bot.instanceName}: reiniciando a instância`);
+    await evo.restartInstance(bot.instanceName).catch((e) => console.warn("[whatsapp] reinício falhou:", e.message));
+    await exec(`UPDATE whatsapp_bots SET updated_at = now() WHERE id = :id`, { id: bot.id });
+    const again = await evo.connectionState(bot.instanceName).catch(() => null);
+    status = again === "open" ? "connected" : again === "connecting" ? "connecting" : "disconnected";
+  }
   if (status === "connected") await evo.setWebhook(bot.instanceName, `${evo.webhookBase()}/api/v1/whatsapp/webhook/${bot.id}/${bot.secret}`).catch(() => {});
   if (status !== bot.status) await exec(`UPDATE whatsapp_bots SET status = :status, updated_at = now() WHERE id = :id`, { id: bot.id, status });
   return status;
@@ -70,8 +78,8 @@ export async function syncBot(bot) {
 
 /** A cada 5 min (scheduler): sincroniza todos os números com a Evolution. */
 export async function syncAllBots() {
-  const bots = await q(`SELECT id, instance_name AS "instanceName", webhook_secret AS "secret", status FROM whatsapp_bots WHERE enabled`);
-  for (const b of bots) await syncBot(b).catch((e) => console.warn("[whatsapp] sync:", e.message));
+  const bots = await q(`SELECT id, instance_name AS "instanceName", webhook_secret AS "secret", status, phone FROM whatsapp_bots WHERE enabled`);
+  for (const b of bots) await syncBot(b, { checkSocket: true }).catch((e) => console.warn("[whatsapp] sync:", e.message));
 }
 
 export async function overview(partnerId) {

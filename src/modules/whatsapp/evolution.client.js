@@ -55,6 +55,31 @@ export async function setWebhook(name, url) {
   }
 }
 
+/**
+ * A conexão com o WhatsApp está viva de verdade? Pergunta ao WhatsApp se o próprio número existe — isso exige o
+ * socket funcionando. Depois de um "stream errored out" a Evolution segue dizendo "open", mas essa consulta falha.
+ */
+export async function socketAlive(name, phone) {
+  if (!phone) return true; // sem o número não dá para testar: considera vivo
+  try {
+    const r = await call("POST", `/chat/whatsappNumbers/${enc(name)}`, { numbers: [String(phone)] }, { timeoutMs: 20000 });
+    return Array.isArray(r) || Array.isArray(r?.numbers) || r != null;
+  } catch (e) {
+    // 4xx de formato/rota não prova que o socket caiu (versões diferentes da API): só falha de conexão/5xx/timeout conta.
+    if (e.httpStatus && e.httpStatus < 500 && e.httpStatus !== 408) return true;
+    return false;
+  }
+}
+
+/** Reinicia só esta instância (a sessão salva é reaproveitada: não precisa ler o QR de novo). */
+export async function restartInstance(name) {
+  try { return await call("POST", `/instance/restart/${enc(name)}`, {}, { timeoutMs: 30000 }); }
+  catch (e) {
+    if (e.httpStatus !== 404 && e.httpStatus !== 405) throw e;
+    return call("PUT", `/instance/restart/${enc(name)}`, {}, { timeoutMs: 30000 });
+  }
+}
+
 /** Para onde a instância está mandando os eventos (diagnóstico). */
 export async function findWebhook(name) {
   const r = await call("GET", `/webhook/find/${enc(name)}`, null, { allow404: true }).catch(() => null);
