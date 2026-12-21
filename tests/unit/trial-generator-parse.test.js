@@ -30,3 +30,15 @@ test("link de chatbot recebe o número e o MAC do cliente (phone/mac) sem apagar
   const kept = new URL(withIdentity("https://painel.exemplo/t/X?phone=111", who));
   assert.equal(kept.searchParams.get("phone"), "111");
 });
+
+test("link de chatbot também leva o nome do cliente (name e nome), limpo e curto", async () => {
+  const { chatbotIdentity, withIdentity } = await import("../../src/modules/revenda-pro/trial-generator.service.js");
+  const who = chatbotIdentity({ phone: "5585988220145", name: "  Ivo\nSilva 😎  " });
+  assert.equal(who.name, "Ivo Silva 😎");
+  const url = new URL(withIdentity("https://painel.exemplo/api/chatbot/t/TOKEN", who));
+  assert.equal(url.searchParams.get("name"), "Ivo Silva 😎");
+  assert.equal(url.searchParams.get("nome"), "Ivo Silva 😎");
+  assert.equal(url.searchParams.get("phone"), "5585988220145");
+  assert.equal(chatbotIdentity({ name: "Teste DeltaTV" }).name, undefined);
+  assert.equal(chatbotIdentity({ name: "x".repeat(100) }).name.length, 60);
+});

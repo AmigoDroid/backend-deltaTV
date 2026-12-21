@@ -141,15 +141,20 @@ export function chatbotIdentity({ phone, mac, name } = {}) {
   if (digits.length === 10 || digits.length === 11) digits = `55${digits}`;
   if (digits.length >= 10) out.phone = digits;
   if (mac) out.mac = String(mac).toUpperCase();
-  if (name && !/^Teste DeltaTV$/i.test(name)) out.name = String(name).slice(0, 60);
+  const clean = cleanName(name);
+  if (clean && !/^Teste (DeltaTV|do gerador)$/i.test(clean)) { out.name = clean; out.nome = clean; }
   out.app = "DeltaTV";
   return out;
 }
-/* Acrescenta phone/mac/app ao link sem sobrescrever o que o revendedor já colocou nele. */
+/** Nome do cliente para mandar ao painel: sem quebras de linha nem caracteres de controle, no máximo 60 letras. */
+export function cleanName(name) {
+  return String(name || "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+}
+/* Acrescenta phone/mac/name/nome/app ao link sem sobrescrever o que o revendedor já colocou nele. */
 export function withIdentity(url, who) {
   try {
     const u = new URL(url);
-    for (const k of ["phone", "mac", "app"]) if (who[k] && !u.searchParams.has(k)) u.searchParams.set(k, who[k]);
+    for (const k of ["phone", "mac", "name", "nome", "app"]) if (who[k] && !u.searchParams.has(k)) u.searchParams.set(k, who[k]);
     return u.href;
   } catch { return url; }
 }
@@ -435,9 +440,10 @@ export async function loadGenerator(partnerId, providerId) {
   return { g, cfg };
 }
 
-export const logRun = (row) => sequelize.query(`INSERT INTO trial_generations (partner_id, generator_id, provider_id, mac, username, status, error, activation_id, is_check, created_by, phone, source)
-  VALUES (:partnerId, :generatorId, :providerId, :mac, :username, :status, :error, :activationId, :isCheck, :createdBy, :phone, :source)`,
-{ replacements: { username: null, error: null, activationId: null, mac: null, isCheck: false, createdBy: null, phone: null, source: "qr", ...row } }).catch(() => {});
+export const logRun = (row) => sequelize.query(`INSERT INTO trial_generations (partner_id, generator_id, provider_id, mac, username, status, error, activation_id, is_check, created_by, phone, source, client_name)
+  VALUES (:partnerId, :generatorId, :providerId, :mac, :username, :status, :error, :activationId, :isCheck, :createdBy, :phone, :source, :clientName)`,
+{ replacements: { username: null, error: null, activationId: null, mac: null, isCheck: false, createdBy: null, phone: null, source: "qr", ...row,
+  clientName: cleanName(row.clientName) || null } }).catch(() => {});
 export const note = (id, ok, error = null) => sequelize.query(`UPDATE trial_generators SET ${ok ? "last_ok_at = now(), last_error = NULL" : "last_error = :error"} WHERE id = :id`,
   { replacements: { id, error: error ? String(error).slice(0, 300) : null } }).catch(() => {});
 
@@ -486,7 +492,8 @@ export async function generateTrialForMac(partnerId, { mac: macInput, providerId
     await note(g.id, true);
   } catch (e) {
     await note(g.id, false, e.message);
-    await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, mac, status: "error", error: e.message?.slice(0, 300), createdBy: actor?.id || null });
+    await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, mac, status: "error", error: e.message?.slice(0, 300), createdBy: actor?.id || null,
+      clientName: client?.name, phone: client?.phone || null });
     if (e instanceof AppError) { if (e.details?.raw) e.details.raw = mask(e.details.raw, [cfg.apiKey]); throw e; }
     throw new AppError(502, "TRIAL_FAILED", "Não foi possível gerar o teste no painel.");
   }
@@ -504,7 +511,8 @@ export async function generateTrialForMac(partnerId, { mac: macInput, providerId
     throw new AppError(e.status || 502, e.code || "TRIAL_ACTIVATION_FAILED",
       `O teste foi criado no painel (usuário ${creds.username}), mas a TV não aceitou: ${e.message}`);
   }
-  await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, mac, username: creds.username, status: "ok", activationId: out?.activationId || null, createdBy: actor?.id || null });
+  await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, mac, username: creds.username, status: "ok", activationId: out?.activationId || null, createdBy: actor?.id || null,
+    clientName: client?.name, phone: client?.phone || null });
   await audit({ actor, action: "trial.generate", entityType: "device", entityId: device.id,
     metadata: { mac, providerId: g.providerId, provider: provider.name, username: creds.username, hours: g.hours, panelType: g.panelType } });
 

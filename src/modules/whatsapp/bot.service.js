@@ -59,7 +59,7 @@ export async function overview(partnerId) {
   const [gens, tests, waiting] = await Promise.all([
     q(`SELECT g.provider_id AS "providerId", p.name, g.hours, g.enabled FROM trial_generators g JOIN partner_providers p ON p.id = g.provider_id
        WHERE g.partner_id = :partnerId AND p.deleted_at IS NULL ORDER BY p.name`, { partnerId }),
-    q(`SELECT phone, username, status, error, created_at AS "createdAt" FROM trial_generations WHERE partner_id = :partnerId AND source = 'whatsapp'
+    q(`SELECT phone, client_name AS "name", username, status, error, created_at AS "createdAt" FROM trial_generations WHERE partner_id = :partnerId AND source = 'whatsapp'
        ORDER BY created_at DESC LIMIT 20`, { partnerId }),
     bot ? q(`SELECT id, phone, name, wants_attendant_at AS "wantsAt", paused_until AS "pausedUntil" FROM whatsapp_chats
        WHERE bot_id = :botId AND wants_attendant_at IS NOT NULL AND paused_until > now() ORDER BY wants_attendant_at DESC LIMIT 30`, { botId: bot.id }) : [],
@@ -293,7 +293,7 @@ async function trialFor(bot, chat, jid, s) {
     await note(g.id, true);
   } catch (e) {
     await note(g.id, false, e.message);
-    await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, phone, source: "whatsapp", status: "error", error: e.message?.slice(0, 300) });
+    await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, phone, clientName: chat.name, source: "whatsapp", status: "error", error: e.message?.slice(0, 300) });
     // O cliente NÃO recebe o motivo técnico: o bot passa a conversa para a revenda, que conversa com ele.
     await exec(`UPDATE whatsapp_chats SET paused_until = now() + (:h * interval '1 hour'), wants_attendant_at = now() WHERE id = :id`,
       { id: chat.id, h: Math.max(1, Math.min(72, Number(s.pauseHours) || 12)) });
@@ -302,7 +302,7 @@ async function trialFor(bot, chat, jid, s) {
       link: "#/whatsapp", key: `wa-trialfail:${chat.id}:${new Date().toISOString().slice(0, 13)}` });
     return say(bot, jid, s.trialFail);
   }
-  await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, phone, source: "whatsapp", status: "ok", username: creds.username });
+  await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, phone, clientName: chat.name, source: "whatsapp", status: "ok", username: creds.username });
   const ends = new Date(Date.now() + g.hours * 3600e3);
   const fim = ends.toLocaleString("pt-BR", { timeZone: "America/Fortaleza", hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" }).replace(",", " às");
   // Mensagem personalizada sem os dados de acesso: o cliente receberia o teste sem conseguir entrar.
