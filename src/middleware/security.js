@@ -93,6 +93,8 @@ export const webhookLimiter = limiter(60_000, 120);
 export const deviceRegistrationLimiter = limiter(15 * 60_000, 20);
 // Recuperação por MAC: poucas por hora por MAC (evita que alguém fique derrubando a sessão de uma TV).
 export const registerMacLimiter = limiter(60 * 60_000, 12, (req) => `regmac:${String(req.body?.mac ?? "").toUpperCase().replace(/[^0-9A-F]/g, "")}`);
+// MSX: o registro vem pelo deviceId (o MAC virtual é calculado no servidor). Mesmo limite por aparelho.
+export const msxRegisterLimiter = limiter(60 * 60_000, 12, (req) => `regmsx:${String(req.body?.deviceId ?? "").slice(0, 64)}`);
 // Login por chave de 6 dígitos: por IP e por MAC (a chave também se invalida após 5 erros).
 export const deviceKeyIpLimiter = limiter(15 * 60_000, 20);
 export const deviceKeyMacLimiter = limiter(15 * 60_000, 10, (req) => `dkey:${String(req.body?.mac ?? "").toUpperCase().replace(/[^0-9A-F]/g, "")}`);

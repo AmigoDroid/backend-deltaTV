@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#090b14">
   <title>DeltaTV MSX</title>
   <link rel="icon" href="/img/delta-icon.png">
-  <link rel="stylesheet" href="/app.css?v=1.20.0">
+  <link rel="stylesheet" href="/app.css?v=1.21.0">
 </head>
 <body>
 <div id="stage">
@@ -19,11 +19,20 @@
     <button id="exit-login" class="btn f" type="button">← Voltar ao MSX</button>
     <div class="login-copy">
       <img class="logo" src="/img/delta-logo.jpg" alt="Delta TV">
-      <h1>Sua TV, do seu jeito.</h1>
-      <p>Canais ao vivo, filmes e séries direto no Media Station X. Entre com os dados do seu parceiro.</p>
+      <!-- Ativação pela revenda (igual Roku/Android): QR + MAC; a TV abre sozinha quando a lista é liberada -->
+      <div id="pair" class="pair">
+        <div class="pair-qr"><img id="pair-qr" alt="QR para ativar esta TV"><i id="pair-spin" class="ring"></i></div>
+        <div class="pair-txt">
+          <h1>Ative pela sua revenda</h1>
+          <p>Peça para sua revenda ler este QR no painel. A TV abre sozinha quando a lista for liberada.</p>
+          <p class="pair-mac">MAC <b id="pair-mac">--:--:--:--:--:--</b></p>
+          <p id="pair-tv" class="pair-tv"></p>
+          <p id="pair-status" class="pair-status">Gerando o QR...</p>
+        </div>
+      </div>
     </div>
     <form id="login-form" class="login-card">
-      <h2>Entrar na sua conta</h2>
+      <h2>Ou entre com seus dados</h2>
       <label>Código do parceiro<input id="partner-code" autocomplete="off" required maxlength="12" placeholder="Ex.: ABC123"></label>
       <label>Usuário<input id="username" autocomplete="username" required maxlength="128"></label>
       <label>Senha<input id="password" type="password" autocomplete="current-password" required maxlength="128"></label>
@@ -64,6 +73,7 @@
           <p id="actStatus" class="hintp"></p></div>
         <div class="stp" id="stp-2"><div class="card">
           <p class="tag">ID DO APARELHO</p><p id="devId" class="huge"></p>
+          <p id="devTv" class="line"></p><p id="devMac" class="line"></p><p id="devRt" class="line"></p>
           <p id="devScreen" class="line"></p><p id="devBrowser" class="line"></p><p id="devNet" class="line"></p><p id="devProto" class="line"></p>
         </div><p class="hintp">Este identificador é gerado neste aparelho e fica salvo nele. Apagar a lista ou limpar os dados do navegador cria um novo.</p></div>
         <div class="stp" id="stp-3"><div class="card">
@@ -137,10 +147,17 @@
       <button id="stay" class="btn primary f" type="button">Continuar assistindo</button>
       <button id="leave" class="btn f" type="button">Sair</button></div>
   </div>
+  <!-- Avisos da revenda, vencimento e renovação do pacote (QR do Pix) -->
+  <div id="dlg" class="hidden" role="dialog" aria-labelledby="dlg-t">
+    <div class="dlg-card"><i class="dlg-bar"></i>
+      <p id="dlg-k" class="dlg-k"></p><h2 id="dlg-t"></h2><p id="dlg-m" class="dlg-m"></p>
+      <div id="dlg-body"></div><div id="dlg-btns" class="dlg-btns"></div><p id="dlg-foot" class="dlg-foot"></p>
+    </div>
+  </div>
   <div id="notice" role="status"></div>
 </div>
 <script src="/vendor/hls.min.js"></script>
 <script src="/vendor/mpegts.min.js"></script>
-<script src="/app.js?v=1.20.0"></script>
+<script src="/app.js?v=1.21.0"></script>
 </body>
 </html>

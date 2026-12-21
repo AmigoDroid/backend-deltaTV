@@ -1,9 +1,13 @@
 import { Router } from "express";
+import QRCode from "qrcode";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { validate } from "../../shared/validate.js";
 import { AppError } from "../../shared/errors.js";
-import { activationIpLimiter, partnerCodeIpLimiter, partnerCredLimiter, refreshLimiter } from "../../middleware/security.js";
+import { activationIpLimiter, partnerCodeIpLimiter, partnerCredLimiter, refreshLimiter, deviceRegistrationLimiter, msxRegisterLimiter, pairingPollLimiter, heartbeatLimiter } from "../../middleware/security.js";
+import { registerDevice, pollRegistration } from "../devices/registration.service.js";
+import { noticeForActivation } from "../clients/expiry-notice.service.js";
+import { claimRemoteCommands, acknowledgeRemoteCommand } from "../../realtime/remote-control.service.js";
 import { requireDevice } from "../access/access.middleware.js";
 import { refreshSession } from "../access/access.service.js";
 import { Device } from "../../db/models/index.js";
@@ -17,17 +21,27 @@ const router = Router();
 const noStore = (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); };
 router.use(noStore);
 
+/*
+ * Marca da TV (o app detecta pelo navegador: Tizen = Samsung, webOS/NetCast = LG). Só muda o rótulo da instalação
+ * (samsungtv-/lgtv-/webtv-) e, com ele, a plataforma do aparelho no painel. O MAC virtual é o MESMO para qualquer marca
+ * (vem só do deviceId), então quem já entrava pelo MSX continua com o mesmo aparelho e as mesmas listas.
+ */
+const TV_PREFIX = { samsung: "samsungtv", lg: "lgtv", web: "webtv" };
+const PLATFORM_OF = { samsung: "tizen", lg: "webos", web: "web" };
+const tvSchema = z.enum(["samsung", "lg", "web"]).optional();
+const installationFor = (deviceId, tv = "web") => {
+  const hex = createHash("sha256").update(`deltatv-msx:${deviceId}`).digest("hex").slice(0, 12).toUpperCase();
+  const mac = hex.match(/.{2}/g).join(":");
+  return { mac, installationId: `${TV_PREFIX[tv] || "webtv"}-${hex}` };
+};
+const msxDeviceFields = (tv = "web") => ({ platform: PLATFORM_OF[tv] || "web", appId: "delta-tv-msx" });
 const loginBody = z.object({
   code: z.string().trim().regex(/^[A-Za-z0-9]{4,12}$/),
   username: z.string().min(1).max(128),
   password: z.string().min(1).max(128),
   deviceId: z.string().trim().min(8).max(200),
+  tv: tvSchema,
 });
-const installationFor = (deviceId) => {
-  const hex = createHash("sha256").update(`deltatv-msx:${deviceId}`).digest("hex").slice(0, 12).toUpperCase();
-  const mac = hex.match(/.{2}/g).join(":");
-  return { mac, installationId: `webtv-${hex}` };
-};
 const meta = (req) => ({ ip: req.ip, userAgent: req.get("user-agent") });
 const activationJson = (r, installationId) => ({
   activationId: r.activation.id,
@@ -38,7 +52,8 @@ const activationJson = (r, installationId) => ({
 });
 
 router.post("/login", activationIpLimiter, partnerCodeIpLimiter, partnerCredLimiter, validate({ body: loginBody }), async (req, res) => {
-  const { mac, installationId } = installationFor(req.valid.body.deviceId);
+  const tv = req.valid.body.tv || "web";
+  const { mac, installationId } = installationFor(req.valid.body.deviceId, tv);
   const prepared = await activationService.preparePartnerActivation({
     code: req.valid.body.code,
     username: req.valid.body.username,
@@ -47,8 +62,43 @@ router.post("/login", activationIpLimiter, partnerCodeIpLimiter, partnerCredLimi
   });
   const result = await activationService.activatePrepared({ prepared, mac, installationId, meta: meta(req) });
   const device = await Device.findByPk(result.activation.deviceId);
-  if (device) await device.update({ platform: "web", appId: "delta-tv-msx", identifierType: "install_uuid", deviceKey: `web:delta-tv-msx:${req.valid.body.deviceId}` });
-  res.status(result.reused ? 200 : 201).json(activationJson(result, installationId));
+  if (device) await device.update({ ...msxDeviceFields(tv), identifierType: "install_uuid", deviceKey: `web:delta-tv-msx:${req.valid.body.deviceId}` });
+  res.status(result.reused ? 200 : 201).json({ ...activationJson(result, installationId), mac });
+});
+
+/*
+ * Ativação pelo QR (igual Roku/Android): a TV mostra o QR e o MAC virtual; a revenda lê o QR no painel e gera o teste ou
+ * coloca usuário/senha. A TV consulta /register/status (e recebe o aviso pelo canal do MAC) até a lista chegar.
+ */
+const registerBody = z.object({ deviceId: z.string().trim().min(8).max(200), tv: tvSchema });
+async function markMsxDevice(mac, tv) {
+  const device = await Device.findOne({ where: { mac } });
+  if (device && (device.platform !== msxDeviceFields(tv).platform || device.appId !== "delta-tv-msx")) await device.update(msxDeviceFields(tv)).catch(() => {});
+}
+router.post("/register", deviceRegistrationLimiter, msxRegisterLimiter, validate({ body: registerBody }), async (req, res) => {
+  const tv = req.valid.body.tv || "web";
+  const { mac, installationId } = installationFor(req.valid.body.deviceId, tv);
+  const out = await registerDevice({ mac, installationId });
+  await markMsxDevice(mac, tv);
+  const pairing = out.pairing;
+  res.json({
+    mac, installationId, status: out.status, configured: !!out.configured,
+    trial: out.trial || null,
+    pairing: pairing ? {
+      expiresAt: pairing.expiresAt,
+      registrationToken: pairing.registrationToken,
+      // QR pronto (data:image/png): o navegador da TV não precisa de biblioteca de QR.
+      qr: await QRCode.toDataURL(pairing.url, { errorCorrectionLevel: "M", margin: 1, width: 360 }),
+    } : null,
+  });
+});
+router.post("/register/status", pairingPollLimiter, validate({ body: registerBody.extend({ registrationToken: z.string().min(40).max(100) }) }), async (req, res) => {
+  const tv = req.valid.body.tv || "web";
+  const { mac, installationId } = installationFor(req.valid.body.deviceId, tv);
+  const out = await pollRegistration({ mac, installationId, registrationToken: req.valid.body.registrationToken, meta: meta(req) });
+  if (!out.tokens) return res.json({ configured: false, status: out.status || "awaiting_configuration" });
+  res.json({ configured: true, mac, installationId, activationId: out.activationId, tokens: out.tokens,
+    lists: (out.activations || []).filter((l) => l.tokens).length });
 });
 
 router.post("/session/refresh", refreshLimiter, validate({ body: z.object({ refreshToken: z.string().min(20).max(200), installationId: z.string().regex(/^webtv-[A-F0-9]{12}$/) }) }), async (req, res) => {
@@ -73,6 +123,27 @@ router.get("/me", (req, res) => res.json({
   partnerId: req.device.activation.partnerId,
   playlistName: req.device.activation.playlistName || "Minha lista",
 }));
+
+/* Marca da TV para quem já entrou antes (sessões antigas ficaram como "web"): só muda o rótulo do aparelho no painel. */
+router.post("/device", heartbeatLimiter, validate({ body: z.object({ tv: z.enum(["samsung", "lg", "web"]) }).strict() }), async (req, res) => {
+  const device = req.device.activation.deviceId ? await Device.findByPk(req.device.activation.deviceId) : null;
+  const want = msxDeviceFields(req.valid.body.tv);
+  if (device && (device.platform !== want.platform || device.appId !== want.appId)) await device.update(want);
+  res.json({ ok: true, platform: want.platform });
+});
+
+/* Aviso de vencimento da revenda (mesma regra das TVs Roku/Android): só da lista desta sessão. */
+router.get("/expiry-notice", heartbeatLimiter, validate({ query: z.object({ launchId: z.string().uuid().optional() }).strict() }), async (req, res) =>
+  res.json(await noticeForActivation(req.device.activation.id, req.valid.query.launchId)));
+
+/* Comandos remotos do painel pelo HTTPS (quando o canal do MAC não conecta): buscar e confirmar. */
+router.get("/commands", heartbeatLimiter, async (req, res) =>
+  res.json({ ok: true, commands: await claimRemoteCommands(req.device.activation.id, "https", req.device.activation.deviceId ?? null) }));
+router.post("/commands/:id/ack", heartbeatLimiter, validate({ params: z.object({ id: z.string().uuid() }), body: z.object({
+  status: z.enum(["executed", "failed", "refused"]), errorCode: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
+  result: z.object({ rttMs: z.number().int().min(0).max(30000).optional() }).strict().optional() }).strict() }), async (req, res) =>
+  res.json(await acknowledgeRemoteCommand({ id: req.valid.params.id, activationId: req.device.activation.id, deviceId: req.device.activation.deviceId ?? null,
+    status: req.valid.body.status, errorCode: req.valid.body.errorCode, result: req.valid.body.result })));
 
 router.post("/session/logout", async (req, res) => {
   await req.device.session.update({ revokedAt: new Date() });

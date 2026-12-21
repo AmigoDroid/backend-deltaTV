@@ -385,3 +385,38 @@ button,input{font:inherit;color:inherit}
 .f,.btn,.cat,.chan,.mi,.tile,.wide,.card,.poster{cursor:pointer}
 .compact #cats::-webkit-scrollbar,.compact #lcats::-webkit-scrollbar{display:none}
 #video:focus{outline:none}
+
+/* ---------- ativação pelo QR (login) ---------- */
+.login-copy .logo{width:200px;height:150px}
+.pair{display:flex;align-items:flex-start;margin-top:22px}
+.pair-qr{position:relative;flex:none;width:236px;height:236px;padding:8px;background:#fff;border-radius:16px}
+.pair-qr img{display:block;width:220px;height:220px}
+.pair-qr .ring{position:absolute;left:94px;top:94px}
+.pair-txt{margin-left:26px}
+.pair-txt h1{font-size:30px;margin:4px 0 10px;line-height:1.15}
+.pair-txt p{font-size:17px;color:#c3c7d8;margin:0 0 10px}
+.pair-mac{font-size:18px}.pair-mac b{color:#fff;letter-spacing:1px;font-size:22px}
+.pair-tv{font-size:15px!important;color:#9aa1c2!important}
+.pair-status{color:#f5b942!important;font-weight:600}
+.compact .login-copy .logo{width:120px;height:90px}
+.compact .pair{flex-direction:column}.compact .pair-txt{margin:14px 0 0}
+.compact .login-card{top:640px}
+
+/* ---------- janela de avisos / renovação ---------- */
+#dlg{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.8);z-index:9}
+.dlg-card{position:relative;width:860px;max-width:92%;padding:34px 40px 26px;border-radius:20px;background:#141833;border:1px solid #2a2f5a;overflow:hidden}
+.dlg-bar{position:absolute;left:0;top:0;right:0;height:6px;background:#7c6cff}
+.dlg-k{margin:0 0 6px;font-size:14px;font-weight:700;letter-spacing:1.5px;color:#a8b4cf}
+#dlg-t{margin:0 0 10px;font-size:32px}
+.dlg-m{margin:0 0 18px;font-size:20px;color:#d9ddf0;white-space:pre-line}
+.dlg-btns .btn{margin:0 12px 0 0;padding:14px 26px;font-size:20px}
+.dlg-foot{margin:16px 0 0;font-size:14px;color:#8a91bb}
+.plan{display:flex;justify-content:space-between;width:100%;margin:0 0 10px;padding:16px 22px;font-size:21px;text-align:left;background:#1d2150;border-radius:14px}
+.plan b{font-size:22px}.plan.cur span{font-weight:700}
+.pay{display:flex;align-items:center}
+.pay .qrw{flex:none;width:256px;height:256px;padding:8px;background:#fff;border-radius:14px}
+.pay .qrw img{display:block;width:240px;height:240px}
+.pay .pinfo{margin-left:32px}
+.pay .pplan{font-size:18px;color:#a8b4cf}.pay .pamt{font-size:46px;font-weight:800;margin:4px 0 10px}
+.pay .phint{font-size:17px;color:#d9ddf0;margin:0 0 12px}.pay .pwait{font-size:18px;font-weight:700;color:#f5b942}
+.dlg-btns{margin-top:20px}

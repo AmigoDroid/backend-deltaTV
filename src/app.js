@@ -58,7 +58,7 @@ export function createApp() {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: http: https:",
     "media-src 'self' http: https: blob:",
-    "connect-src 'self' http: https:",
+    "connect-src 'self' http: https: ws: wss:", // ws/wss: canal em tempo real pelo MAC (/ws/device), como Roku/Android
     "worker-src 'self' blob:",
     "base-uri 'self'",
     "form-action 'self'",

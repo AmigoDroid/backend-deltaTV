@@ -15,6 +15,17 @@
     v = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) { var r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); });
     try { localStorage.setItem(k, v); } catch (_) {} return v;
   }
+  /* Samsung ou LG: o navegador da TV se identifica (Tizen = Samsung; webOS/NetCast = LG). Outros: "web". */
+  function tvKind() {
+    var ua = String(navigator.userAgent || "");
+    if (/Tizen|SMART-TV.*Samsung|SamsungBrowser[^ ]* .*TV/i.test(ua)) return "samsung";
+    if (/Web0S|webOS|NetCast|LG Browser|LGE ?Smart/i.test(ua)) return "lg";
+    return "web";
+  }
+  var TV = tvKind(), TV_LABEL = { samsung: "Samsung (Tizen)", lg: "LG (webOS)", web: "Navegador / outro aparelho" }[TV];
+  function uuid() { return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) { var r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); }); }
+  /* MAC virtual a partir do installationId ("samsungtv-83EE14BFB8C9" -> 83:EE:14:BF:B8:C9) */
+  function macOf(inst) { var m = /-([A-F0-9]{12})$/.exec(String(inst || "")); return m ? m[1].match(/.{2}/g).join(":") : ""; }
   function h(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
   function notice(m) { var n = $("notice"); n.textContent = m; n.style.display = "block"; setTimeout(function () { n.style.display = "none"; }, 3200); }
   /* o MSX só fala HTTP: imagens vindas do provedor/TMDB são trazidas para http:// (se falharem, aparece o visual de reserva) */
@@ -53,6 +64,19 @@
     });
   }
   function authed(path) { return api(path).catch(function (e) { if (e.status !== 401) throw e; return refresh().then(function () { return api(path); }); }); }
+  /* chamada autenticada a qualquer rota (base /api/v1/msx ou /api/v1/client), renovando a sessão no 401 */
+  function call(path, opt) {
+    opt = opt || {}; var base = opt.base || API;
+    var go = function () {
+      var hd = { "Content-Type": "application/json" }; if (S.auth && S.auth.accessToken) hd.Authorization = "Bearer " + S.auth.accessToken;
+      return ajax(opt.method || "GET", base + path, opt.body ? JSON.stringify(opt.body) : null, hd).then(function (r) {
+        if (r.status >= 400) { var e = new Error((r.data && r.data.message) || "Não foi possível concluir a operação."); e.status = r.status; e.code = r.data && r.data.code; throw e; }
+        return r.data;
+      });
+    };
+    return go().catch(function (e) { if (e.status !== 401 || !S.auth || !S.auth.refreshToken) throw e; return refresh().then(go); });
+  }
+  var CLIENT = "/api/v1/client";
 
   /* ---------- catálogo Xtream (via relay da API: painéis quase nunca liberam CORS para navegador) ---------- */
   function px(action, extra, tries) {
@@ -192,7 +216,7 @@
 
   /* ---------- telas ---------- */
   var SCREENS = ["login", "main", "cat", "live", "player"];
-  function show(id) { if (S.screen === "main" && id !== "main") S.homeFocus = document.activeElement; S.screen = id; $("confirm").classList.add("hidden"); $("ov").classList.add("hidden"); SCREENS.forEach(function (n) { $(n).classList.toggle("hidden", n !== id); }); fit.w = 0; fit(); }
+  function show(id) { if (S.screen === "main" && id !== "main") S.homeFocus = document.activeElement; S.screen = id; $("confirm").classList.add("hidden"); $("ov").classList.add("hidden"); SCREENS.forEach(function (n) { $(n).classList.toggle("hidden", n !== id); }); fit.w = 0; fit(); if (id !== "player" && id !== "login") setTimeout(pumpNotices, 800); }
   /* tela deitada: mesmo desenho 1280x720, esticado para a proporção real (sem faixas pretas).
      Tela em pé ou quase quadrada: layout "compact" com 480 de largura. */
   function fit() {
@@ -227,7 +251,7 @@
       b.onclick = function () { if (n[0] === "home") focusSoon(homeFirst()); else if (n[0] === "search") openSearch(); else if (n[0] === "fav") openFavs(); else if (n[0] === "gear") setPane("settings"); else openKind(n[0]); };
       box.appendChild(b);
     });
-    $("side-foot").textContent = "Delta TV v1.20.2 • Não vendemos conteúdo";
+    $("side-foot").textContent = "Delta TV v" + APPV + " • Não vendemos conteúdo";
   }
   function setPane(p) {
     var wasMain = S.screen === "main", from = S.homeFocus;
@@ -932,6 +956,240 @@
     else if (k === 13 && !(document.activeElement && document.activeElement.tagName === "BUTTON")) { done(); toggle(); }
   }
 
+
+  /* ---------- ativação pelo QR (igual Roku/Android) ---------- */
+  var PR = { token: null, timer: null, t0: 0, busy: false, again: false, mac: "", inst: "", exp: 0 };
+  function pairStart() {
+    clearTimeout(PR.timer); $("pair-status").textContent = "Gerando o QR..."; $("pair-spin").style.display = "";
+    api("/register", { method: "POST", body: { deviceId: deviceId(), tv: TV } }).then(function (d) {
+      if (S.screen !== "login" || (S.auth && S.auth.refreshToken)) return;
+      PR.mac = d.mac; PR.inst = d.installationId; $("pair-mac").textContent = d.mac;
+      if (d.pairing) {
+        PR.token = d.pairing.registrationToken; PR.exp = Date.parse(d.pairing.expiresAt) || 0; PR.t0 = new Date().getTime();
+        $("pair-qr").src = d.pairing.qr; $("pair-spin").style.display = "none";
+        $("pair-status").textContent = d.trial && d.trial.active ? "Aguardando a revenda liberar a lista..." : "Aguardando a revenda liberar a lista...";
+        pairSchedule();
+      } else { $("pair-spin").style.display = "none"; $("pair-status").textContent = "Esta TV já tem lista. Entre com seus dados ao lado."; }
+      rtRestart();
+    }).catch(function (e) { $("pair-status").textContent = "Não foi possível gerar o QR (" + e.message + "). Tentando de novo..."; PR.timer = setTimeout(pairStart, 15000); });
+  }
+  function pairNext() { var el = new Date().getTime() - PR.t0; return el < 120000 ? 3000 : el < 300000 ? 5000 : el < 900000 ? 10000 : 30000; }
+  function pairSchedule() { clearTimeout(PR.timer); PR.timer = setTimeout(pairPoll, pairNext()); }
+  function pairStop() { clearTimeout(PR.timer); PR.token = null; }
+  function pairPoll() {
+    if (S.screen !== "login" || !PR.token) return;
+    if (PR.busy) { PR.again = true; return; }
+    if (PR.exp && new Date().getTime() > PR.exp - 5000) { pairStart(); return; }
+    PR.busy = true;
+    api("/register/status", { method: "POST", body: { deviceId: deviceId(), tv: TV, registrationToken: PR.token } }).then(function (d) {
+      PR.busy = false;
+      if (d && d.configured && d.tokens) {
+        pairStop(); save({ accessToken: d.tokens.accessToken, refreshToken: d.tokens.refreshToken, installationId: d.installationId });
+        $("pair-status").textContent = "Lista recebida! Abrindo..."; $("login-error").textContent = "";
+        openMain().catch(startError); return;
+      }
+      if (PR.again) { PR.again = false; pairPoll(); return; }
+      pairSchedule();
+    }, function (e) { PR.busy = false; if (e.status === 403 || e.status === 409) { pairStart(); return; } pairSchedule(); });
+  }
+
+  /* ---------- canal em tempo real pelo MAC (/ws/device), como Roku/Android ---------- */
+  var RT = { ws: null, id: 0, fails: 0, timer: null, authed: false, http: false, launch: uuid(), beat: null, poll: null };
+  function rtIdent() {
+    if (S.auth && S.auth.installationId) return { mac: macOf(S.auth.installationId), inst: S.auth.installationId };
+    return PR.mac ? { mac: PR.mac, inst: PR.inst } : null;
+  }
+  function rtRestart() { rtStop(); RT.fails = 0; rtStart(); }
+  function rtStop() { RT.id++; clearTimeout(RT.timer); var w = RT.ws; RT.ws = null; RT.authed = false; if (w) { try { w.close(); } catch (_) {} } }
+  function rtStart() {
+    clearTimeout(RT.timer); var id = rtIdent(); if (!id || !id.mac) return;
+    if (!window.WebSocket) { rtHttp(true); return; }
+    var my = ++RT.id, ws;
+    try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/device"); } catch (_) { rtRetry(); return; }
+    RT.ws = ws; RT.authed = false;
+    ws.onopen = function () { if (my !== RT.id) return; ws.send(JSON.stringify({ type: "auth", mode: "device", token: "device", mac: id.mac, installationId: id.inst, build: "msx-" + APPV, launchId: RT.launch, model: TV })); };
+    ws.onmessage = function (ev) { if (my !== RT.id) return; var m; try { m = JSON.parse(ev.data); } catch (_) { return; } rtMsg(m); };
+    ws.onclose = ws.onerror = function () { if (my !== RT.id || RT.ws !== ws) return; RT.ws = null; RT.authed = false; try { ws.close(); } catch (_) {} rtRetry(); };
+  }
+  /* espera crescente; enquanto o canal não volta, comandos e avisos vêm pelo HTTPS (a cada minuto) */
+  function rtRetry() {
+    RT.fails++; rtHttp(true); clearTimeout(RT.timer);
+    var p = RT.fails > 5 ? 60000 + Math.random() * 60000 : RT.fails > 2 ? 20000 + Math.random() * 20000 : 5000 + Math.random() * 10000;
+    RT.timer = setTimeout(rtStart, p);
+  }
+  function rtSend(o) { if (RT.ws && RT.authed) { try { RT.ws.send(JSON.stringify(o)); return true; } catch (_) {} } return false; }
+  function rtHttp(on) {
+    RT.http = on; clearInterval(RT.poll);
+    if (on) RT.poll = setInterval(function () { if (logged()) call("/commands").then(function (d) { (d && d.commands || []).forEach(runCmd); }).catch(function () {}); else if (S.screen === "login") pairPoll(); }, 60000);
+  }
+  function logged() { return !!(S.auth && S.auth.accessToken) && S.screen !== "login"; }
+  function rtMsg(m) {
+    if (m.type === "ready") {
+      RT.authed = true; RT.fails = 0; rtHttp(false);
+      clearInterval(RT.beat); RT.beat = setInterval(function () { rtSend({ type: "heartbeat" }); }, 45000);
+      return;
+    }
+    if (m.type === "remote-commands") { (m.commands || []).forEach(runCmd); return; }
+    if (m.type !== "check-status") return;
+    var t = m.topic, targeted = m.scope === "targeted";
+    if (t === "devices" || t === "activations" || t === "session" || t === "reconnect") {
+      if (S.screen === "login") { pairPoll(); return; }
+      if (logged() && t !== "reconnect") sessionCheck();
+      return;
+    }
+    if (!logged()) return;
+    if (t === "expiry-notice") { setTimeout(checkNotices, targeted ? 500 + Math.random() * 1100 : 3000 + Math.random() * 24000); return; }
+    if (t === "renew-charge") { checkNotices(true); return; }
+    if (/^dns-/.test(t)) { if (t === "dns-emergency" && m.message) showMsg("Atualização de servidor", m.message); connect().catch(function () {}); }
+  }
+  /* lista removida/bloqueada no painel: confere a sessão; se não vale mais, volta para a tela do QR */
+  function sessionCheck() {
+    call("/me").then(function () { connect().catch(function () {}); }, function (e) {
+      if (e.status === 401 || e.status === 403) { save(null); rtStop(); toLogin("A lista desta TV foi removida ou bloqueada pela revenda."); }
+    });
+  }
+
+  /* ---------- comandos remotos do painel ---------- */
+  function ack(cmd, status, code, result) {
+    var o = { type: "action", action: "ack", commandId: String(cmd.id), status: status };
+    if (code) o.errorCode = code; if (result) o.result = result;
+    if (!rtSend(o) && logged()) { var b = { status: status }; if (code) b.errorCode = code; if (result) b.result = result; call("/commands/" + cmd.id + "/ack", { method: "POST", body: b }).catch(function () {}); }
+  }
+  function runCmd(cmd) {
+    var k = cmd && cmd.type, pl = cmd && cmd.payload || {};
+    if (!cmd || !cmd.id) return;
+    if (k === "show-message" || k === "test-expiry-notice") {
+      var txt = String(pl.text || ""); if (!txt || txt.length > 180) { ack(cmd, "refused", "MESSAGE_INVALID"); return; }
+      showMsg(k === "test-expiry-notice" ? "TESTE - Aviso de vencimento" : "Mensagem DeltaTV", txt); ack(cmd, "executed"); return;
+    }
+    if (k === "refresh-catalog" || k === "clear-cache") {
+      S.mem = {}; if (paintShelves) paintShelves.key = null; TM.mem = {}; TM.season = {};
+      if (!logged()) { ack(cmd, k === "clear-cache" ? "executed" : "refused", k === "clear-cache" ? null : "NO_SESSION"); return; }
+      connect().then(function () { ack(cmd, "executed"); notice("Catálogo atualizado"); }, function () { ack(cmd, "failed", "EXECUTION_FAILED"); }); return;
+    }
+    if (k === "sync-access") { if (!logged()) { ack(cmd, "failed", "NO_SESSION"); return; } connect().then(function () { ack(cmd, "executed"); }, function () { ack(cmd, "failed", "EXECUTION_FAILED"); }); return; }
+    if (k === "disconnect") { ack(cmd, "executed"); setTimeout(function () { save(null); rtStop(); toLogin("A revenda desconectou a lista desta TV."); }, 400); return; }
+    if (k === "reset-app") { ack(cmd, "executed"); setTimeout(function () { try { localStorage.clear(); } catch (_) {} location.reload(); }, 600); return; }
+    if (k === "ping" || k === "diagnose") {
+      var t0 = new Date().getTime();
+      call("/me").then(function () { ack(cmd, "executed", null, { rttMs: Math.min(30000, new Date().getTime() - t0) }); }, function () { ack(cmd, "failed", "EXECUTION_FAILED"); }); return;
+    }
+    ack(cmd, "refused", "UNKNOWN_COMMAND");
+  }
+
+  /* ---------- janela de avisos ---------- */
+  var DLG = { onBack: null };
+  function dlgOpen(o) {
+    $("dlg-k").textContent = o.kicker || ""; $("dlg-t").textContent = o.title || ""; $("dlg-m").textContent = o.text || "";
+    var body = $("dlg-body"); body.innerHTML = ""; if (o.body) body.appendChild(o.body);
+    var bx = $("dlg-btns"); bx.innerHTML = ""; var first = null;
+    (o.buttons || []).forEach(function (b) { var e = h("button", "btn f" + (b.primary ? " primary" : ""), b.label); e.type = "button"; e.onclick = b.fn; bx.appendChild(e); if (!first) first = e; });
+    $("dlg-foot").textContent = o.foot || ""; DLG.onBack = o.onBack || dlgClose;
+    if ($("dlg").classList.contains("hidden")) DLG.from = document.activeElement;
+    $("dlg").classList.remove("hidden"); focusSoon(o.focus || first);
+  }
+  function dlgClose() { clearTimeout(RN.poll); clearInterval(RN.dots); RN.step = ""; $("dlg").classList.add("hidden"); focusSoon(DLG.from); setTimeout(pumpNotices, 500); }
+  function dlgBack() { (DLG.onBack || dlgClose)(); }
+  function dlgOpenNow() { return !$("dlg").classList.contains("hidden"); }
+  var MSGQ = [];
+  function showMsg(title, text) { MSGQ.push({ title: title, text: text }); pumpNotices(); }
+
+  /* ---------- vencimento, renovação pela TV e "Cobrar na TV" ---------- */
+  var NT = { offer: null, notice: null, busy: false };
+  function seenKeys() { try { var a = JSON.parse(localStorage.getItem("deltatv-msx-seen") || "[]"); return Array.isArray(a) ? a : []; } catch (_) { return []; } }
+  function seen(k) { return seenKeys().indexOf(k) >= 0; }
+  function remember(k) { var a = seenKeys(); a.push(k); try { localStorage.setItem("deltatv-msx-seen", JSON.stringify(a.slice(-40))); } catch (_) {} }
+  function usable(o) { return o && o.visible && o.key && (o.charge || (o.options && o.options.length)); }
+  function checkNotices(chargeOnly) {
+    if (!logged() || NT.busy) return; NT.busy = true;
+    call("/renew/offer?launchId=" + RT.launch, { base: CLIENT }).catch(function () { return null; }).then(function (o) {
+      if (usable(o) && !seen(o.key) && (!chargeOnly || o.charge)) NT.offer = o;
+      if (chargeOnly) return null;
+      return call("/expiry-notice?launchId=" + RT.launch).catch(function () { return null; });
+    }).then(function (n) {
+      NT.busy = false;
+      if (n && n.visible && n.noticeKey && n.message && !seen(n.noticeKey)) NT.notice = n;
+      pumpNotices();
+    });
+  }
+  /* um aviso por vez; nunca por cima do vídeo (a cobrança da revenda avisa para sair do vídeo) */
+  function pumpNotices() {
+    if (dlgOpenNow() || !logged() && !MSGQ.length) return;
+    if (S.screen === "player") {
+      if (!MSGQ.length && !NT.offer && !NT.notice) return;
+      if (NT.offer && NT.offer.charge && !NT.toasted) { NT.toasted = true; notice("Sua revenda enviou a cobrança da renovação. Saia do vídeo para ver o QR."); }
+      clearTimeout(pumpNotices.t); pumpNotices.t = setTimeout(pumpNotices, 5000); return;   // um só relógio, sem acumular
+    }
+    if (MSGQ.length) { var m = MSGQ.shift(); dlgOpen({ kicker: "AVISO", title: m.title, text: m.text, buttons: [{ label: "OK", primary: true, fn: dlgClose }] }); return; }
+    if (NT.offer) {
+      var o = NT.offer; NT.offer = null; NT.toasted = false; remember(o.key);
+      if (NT.notice && NT.notice.noticeKey === o.key) NT.notice = null;
+      renewOpen(o); return;
+    }
+    if (NT.notice) {
+      var n = NT.notice; NT.notice = null; remember(n.noticeKey);
+      dlgOpen({ kicker: "AVISO DE VENCIMENTO", title: n.title || "Seu pacote está perto de vencer", text: n.message, buttons: [{ label: "OK", primary: true, fn: dlgClose }] });
+    }
+  }
+  var RN = { offer: null, step: "", poll: null, dots: null, id: "", polls: 0, charge: false };
+  function renewOpen(o) {
+    RN.offer = o; RN.charge = !!o.charge;
+    if (o.charge) { renewPay(o.charge, true); return; }
+    var first = o.options[0], cur = first && first.current ? " Seu plano atual: " + first.amount + " por mês." : "";
+    RN.step = "ask";
+    dlgOpen({ kicker: "RENOVAÇÃO DO PACOTE", title: o.title || "Deseja renovar seu pacote hoje?", text: (o.message || "") + cur + "\nVocê paga com Pix aqui na tela e a renovação é feita na hora.",
+      buttons: [{ label: "Sim, renovar agora", primary: true, fn: renewPlans }, { label: "Agora não", fn: dlgClose }], foot: "OK confirma · VOLTAR fecha" });
+  }
+  function renewPlans() {
+    RN.step = "plans"; clearTimeout(RN.poll); clearInterval(RN.dots);
+    var box = h("div"), first = null;
+    RN.offer.options.slice(0, 6).forEach(function (op) {
+      var b = h("button", "plan f" + (op.current ? " cur" : "")); b.type = "button";
+      b.appendChild(h("span", "", op.label)); b.appendChild(h("b", "", op.amount));
+      b.onclick = function () { renewCreate(op.index); }; box.appendChild(b); if (!first) first = b;
+    });
+    dlgOpen({ kicker: "RENOVAÇÃO DO PACOTE", title: "Escolha o plano", text: "O primeiro é o valor do seu cadastro.", body: box, buttons: [], focus: first,
+      foot: "OK pagar · VOLTAR voltar", onBack: function () { renewOpen(RN.offer); } });
+  }
+  function renewCreate(index) {
+    RN.step = "wait";
+    dlgOpen({ kicker: "RENOVAÇÃO DO PACOTE", title: "Gerando o pagamento", text: "Só um instante...", buttons: [] });
+    call("/renew", { base: CLIENT, method: "POST", body: { option: index } }).then(function (c) { if (RN.step === "wait") renewPay(c, false); },
+      function (e) { if (RN.step === "wait") renewError(e.message); });
+  }
+  function relPath(u) { return String(u || "").replace(/^https?:\/\/[^\/]+/i, ""); }
+  function renewPay(c, fromReseller) {
+    RN.step = "pay"; RN.id = c.id; RN.polls = 0;
+    var wrap = h("div", "pay"), qw = h("div", "qrw"), img = h("img"); img.alt = "QR do pagamento"; img.src = relPath(c.qrUrl); qw.appendChild(img); wrap.appendChild(qw);
+    var inf = h("div", "pinfo"); inf.appendChild(h("p", "pplan", "Plano: " + c.period)); inf.appendChild(h("p", "pamt", c.amount));
+    inf.appendChild(h("p", "phint", c.hint || "")); var w = h("p", "pwait", "Aguardando o pagamento"); inf.appendChild(w); wrap.appendChild(inf);
+    dlgOpen({ kicker: fromReseller ? "COBRANÇA DA SUA REVENDA" : "PAGAMENTO DA RENOVAÇÃO", title: fromReseller ? "Renove seu pacote com Pix" : c.provider === "infinitepay" ? "Pague para renovar" : "Pague com Pix para renovar",
+      text: "", body: wrap, buttons: [{ label: "Fechar", fn: dlgClose }], foot: "VOLTAR fecha esta tela (se pagar depois, a renovação acontece do mesmo jeito)" });
+    var d = 0; clearInterval(RN.dots); RN.dots = setInterval(function () { d = (d + 1) % 4; w.textContent = "Aguardando o pagamento" + new Array(d + 1).join("."); }, 600);
+    clearTimeout(RN.poll); RN.poll = setTimeout(renewPoll, 4000);
+  }
+  function renewPoll() {
+    if (RN.step !== "pay") return;
+    if (++RN.polls > 600) { renewError(RN.charge ? "Esta cobrança foi encerrada. Se precisar, peça uma nova à sua revenda." : "O tempo para pagar este Pix acabou. Escolha o plano de novo para gerar outro."); return; }
+    var id = RN.id;
+    call("/renew/" + id, { base: CLIENT }).then(function (s) {
+      if (RN.step !== "pay" || id !== RN.id) return;
+      if (s.status === "paid") { renewDone(s); return; }
+      if (s.status === "expired" || s.status === "failed") { renewError(RN.charge ? "Esta cobrança foi encerrada (venceu ou a revenda cancelou). Se precisar, peça uma nova à sua revenda." : "O tempo para pagar este Pix acabou. Escolha o plano de novo para gerar outro."); return; }
+      RN.poll = setTimeout(renewPoll, 4000);
+    }, function () { if (RN.step === "pay") RN.poll = setTimeout(renewPoll, 4000); });
+  }
+  function renewDone(s) {
+    RN.step = "done"; clearInterval(RN.dots);
+    dlgOpen({ kicker: "TUDO CERTO", title: "Pagamento recebido!", text: s.message || "Sua renovação foi feita. Obrigado!", buttons: [{ label: "Continuar assistindo", primary: true, fn: dlgClose }] });
+    connect().catch(function () {});
+  }
+  function renewError(msg) {
+    RN.step = "error"; clearInterval(RN.dots); clearTimeout(RN.poll);
+    var btns = RN.charge ? [{ label: "Fechar", primary: true, fn: dlgClose }] : [{ label: "Escolher o plano de novo", primary: true, fn: renewPlans }, { label: "Fechar", fn: dlgClose }];
+    dlgOpen({ kicker: "RENOVAÇÃO DO PACOTE", title: "Não deu certo agora", text: msg || "Não foi possível falar com o servidor. Tente de novo em instantes ou fale com a sua revenda.", buttons: btns });
+  }
+
   /* login / sessão */
   /* animação "carregando": abertura do app e montagem das prateleiras */
   function boot(on) { clearTimeout(boot.t); $("boot").classList.toggle("hidden", !on); if (on) boot.t = setTimeout(function () { boot(false); }, 30000); }
@@ -939,11 +1197,25 @@
     var e = $("sh-load"); if (e) e.parentNode.removeChild(e);
     if (on) { e = h("div", "shload"); e.id = "sh-load"; e.appendChild(h("i", "ring")); e.appendChild(h("span", "", "Carregando conteúdo...")); $("shelves").appendChild(e); }
   }
-  function toLogin(msg) { boot(false); stopPlayer(); S.cfg = null; show("login"); $("login-error").textContent = msg || ""; focusSoon($("partner-code")); }
+  function toLogin(msg) {
+    boot(false); stopPlayer(); S.cfg = null; show("login"); $("login-error").textContent = msg || ""; focusSoon($("partner-code"));
+    $("pair-tv").textContent = "TV: " + TV_LABEL;
+    if (!(S.auth && S.auth.refreshToken)) pairStart();
+  }
   function connect() {
     return authed("/xtream").then(function (c) { S.cfg = c; S.mem = {}; }).then(function () { return authed("/me").then(function (me) { $("acc").textContent = me.playlistName || "Conta conectada"; }).catch(function () {}); });
   }
-  function openMain() { boot(true); buildTiles(); buildHome(); return connect().then(function () { boot(false); setPane("home"); }, function (e) { boot(false); throw e; }); }
+  function openMain() {
+    boot(true); buildTiles(); buildHome();
+    return connect().then(function () { boot(false); setPane("home"); afterMain(); }, function (e) { boot(false); throw e; });
+  }
+  /* depois de abrir: canal em tempo real pelo MAC, marca da TV no painel e avisos (vencimento / renovação) */
+  function afterMain() {
+    pairStop(); rtRestart();
+    call("/device", { method: "POST", body: { tv: TV } }).catch(function () {});
+    clearTimeout(afterMain.t); afterMain.t = setTimeout(function () { checkNotices(); }, 3000);
+    clearInterval(afterMain.i); afterMain.i = setInterval(function () { checkNotices(); }, 3600000);
+  }
   /* só apaga a sessão se o servidor disser que o token não vale mais; falha do provedor/rede mantém salva */
   function startError(e) { boot(false);
     if (e.refresh && e.status === 401) save(null);
@@ -954,8 +1226,8 @@
   function resume() { $("retry").classList.add("hidden"); $("login-error").textContent = "Conectando..."; refresh().then(openMain).then(function () { $("login-error").textContent = ""; }).catch(startError); }
   function doLogin() {
     $("login-error").textContent = "Conectando...";
-    api("/login", { method: "POST", body: { code: $("partner-code").value.trim(), username: $("username").value.trim(), password: $("password").value, deviceId: deviceId() } }).then(function (d) {
-      save({ accessToken: d.tokens.accessToken, refreshToken: d.tokens.refreshToken, installationId: d.installationId }); $("password").value = ""; $("login-error").textContent = "";
+    api("/login", { method: "POST", body: { code: $("partner-code").value.trim(), username: $("username").value.trim(), password: $("password").value, deviceId: deviceId(), tv: TV } }).then(function (d) {
+      pairStop(); save({ accessToken: d.tokens.accessToken, refreshToken: d.tokens.refreshToken, installationId: d.installationId }); $("password").value = ""; $("login-error").textContent = "";
       return openMain();
     }).catch(startError);
   }
@@ -1005,7 +1277,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.20.2";
+  var APPV = "1.21.0";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
@@ -1028,6 +1300,9 @@
   function stContent() { $("del-list").classList.toggle("hidden", !S.cfg); $("actStatus").textContent = ""; }
   function stDevice() {
     var id = deviceId(); $("devId").textContent = id.slice(0, 8).toUpperCase();
+    $("devTv").textContent = "TV: " + TV_LABEL;
+    $("devMac").textContent = "MAC (para a revenda): " + (macOf(S.auth && S.auth.installationId) || PR.mac || "—");
+    $("devRt").textContent = "Tempo real: " + (RT.authed ? "conectado pelo MAC" : RT.http ? "pelo HTTPS (a cada minuto)" : "conectando...");
     $("devScreen").textContent = "Tela: " + window.innerWidth + " x " + window.innerHeight;
     $("devBrowser").textContent = "Navegador: " + String(navigator.userAgent || "").slice(0, 90);
     var cn = navigator.connection; $("devNet").textContent = "Rede: " + (cn && cn.effectiveType ? cn.effectiveType + (cn.downlink ? " • ~" + cn.downlink + " Mbps" : "") : (navigator.onLine === false ? "Desconectado" : "Conectado"));
@@ -1058,7 +1333,7 @@
 
   /* ---------- controle remoto ---------- */
   function visible(el) { return !el.disabled && el.offsetWidth > 0 && el.offsetHeight > 0; }
-  function focusables() { var root = !$("confirm").classList.contains("hidden") ? $("confirm") : !$("ov").classList.contains("hidden") ? $("ov") : document; return Array.prototype.filter.call(root.querySelectorAll("button, input"), visible); }
+  function focusables() { var root = !$("dlg").classList.contains("hidden") ? $("dlg") : !$("confirm").classList.contains("hidden") ? $("confirm") : !$("ov").classList.contains("hidden") ? $("ov") : document; return Array.prototype.filter.call(root.querySelectorAll("button, input"), visible); }
   function focusSoon(el) { setTimeout(function () { if (el && visible(el)) el.focus(); else { var l = focusables(); if (l.length) l[0].focus(); } }, 60); }
   function move(dir) {
     var cur = document.activeElement, list = focusables(); if (!cur || list.indexOf(cur) < 0) { if (list.length) list[0].focus(); return; }
@@ -1073,7 +1348,8 @@
     if (best) { best.focus(); if (best.scrollIntoView) best.scrollIntoView({ block: "nearest" }); }
   }
   function goBack() {
-    if (!$("confirm").classList.contains("hidden")) closeConfirm();
+    if (!$("dlg").classList.contains("hidden")) dlgBack();
+    else if (!$("confirm").classList.contains("hidden")) closeConfirm();
     else if (!$("ov").classList.contains("hidden")) closeOv();
     else if (S.screen === "player") backPlayer();
     else if (S.screen === "cat") { if (S.series) leaveSeries(); else setPane("home"); }
@@ -1101,7 +1377,7 @@
     if (k === 8 && tag === "INPUT") return;
     if (k === 27 || k === 8 || k === 10009 || k === 461 || k === 166 || e.key === "XF86Back" || e.key === "GoBack" || e.key === "BrowserBack") { e.preventDefault(); back("key"); guard(); return; }
     guard();
-    if (S.screen === "player") { playerKey(e); return; }
+    if (S.screen === "player" && $("dlg").classList.contains("hidden")) { playerKey(e); return; }
     if (k === 405 || k === 70 && tag !== "INPUT") { var it = (document.activeElement && document.activeElement.item) || (S.screen === "player" ? S.item : null); if (it) { e.preventDefault(); toggleFav(it); } return; }
     if (k === 13 && S.screen !== "player" && document.activeElement && document.activeElement.item) { e.preventDefault(); holdStart(document.activeElement); return; }
     var map = { 37: "left", 38: "up", 39: "right", 40: "down" }; if (!map[k]) return;

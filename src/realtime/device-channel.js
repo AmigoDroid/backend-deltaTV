@@ -500,7 +500,10 @@ export function createDeviceWebSocketServer() {
     handleUpgrade(req, socket, head) {
       if (peers.size >= MAX_PEERS || pendingAuth >= 250) { socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
       // Roku não envia Origin necessariamente; se houver Origin, aplicar política de browser.
-      if (req.headers.origin && req.headers.origin !== env.publicBaseUrl && !env.corsOrigins.includes(req.headers.origin)) { socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); socket.destroy(); return; }
+      // App MSX (Samsung/LG): a página vem deste mesmo servidor (x.deltatv.com.br), então a mesma origem é aceita.
+      const origin = req.headers.origin;
+      const sameHost = (() => { try { return !!origin && new URL(origin).host === String(req.headers.host || ''); } catch { return false; } })();
+      if (origin && !sameHost && origin !== env.publicBaseUrl && !env.corsOrigins.includes(origin)) { socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); socket.destroy(); return; }
       wss.handleUpgrade(req, socket, head, client => wss.emit('connection', client, req));
     },
     stop() {
