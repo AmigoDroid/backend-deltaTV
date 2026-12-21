@@ -6,6 +6,7 @@ import { calculateAmount } from "../billing/billing.calc.js";
 import { currentCompetence, competenceBounds, toDateOnly } from "../../shared/dates.js";
 import { activationLicenseJoin, activationDisplayStatus, deviceDisplayStatus } from "../devices/device-display-status.js";
 import { countUnlinkedDevices } from "../devices/unlinked.service.js";
+import { loadInsights } from "./insights.service.js";
 
 const router = Router();
 const day = 86400000;
@@ -14,6 +15,11 @@ let snapshotUntil = 0;
 let pendingSnapshot = null;
 export function invalidateDashboardCache() { snapshot = null; snapshotUntil = 0; }
 
+
+// Dados extras da tela Início (gráficos, saúde, funil do WhatsApp, feed). Cache de 30 s.
+router.get("/insights", requirePermission("dashboard:read"), async (_req, res) => {
+  res.set("Cache-Control", "no-store").json(await loadInsights());
+});
 
 router.get("/", requirePermission("dashboard:read"), async (_req, res) => {
   const data = await loadDashboard();
