@@ -19,6 +19,7 @@ import { isLiveLicense } from "../stock/stock-license.js";
 import { creditMove } from "../credits/credit-ledger.js";
 import { getPanelSettings } from "../revenda-pro/settings.service.js";
 import { unitPriceFor, feeFor, isTopAccount, renewalEnd } from "../revenda-pro/panel.policy.js";
+import { appRenewAddon } from "../whatsapp/app-renew.service.js";
 import { rateFor, MAX_CREDIT_RECHARGE } from "../credits/credit.service.js";
 
 /**
@@ -195,7 +196,8 @@ export async function createPanelCharge({ partner, user, actor, months }) {
   const parent = partner.parentPartnerId ? await Partner.findByPk(partner.parentPartnerId, { attributes: ["id", "revendaHouse"] }) : null;
   if (!partner.panelPlan || !(isTopAccount(partner) || parent?.revendaHouse)) throw new AppError(422, "MONTHLY_NOT_AVAILABLE", "A mensalidade é cobrada só do Master principal.");
   if (!Number.isInteger(months) || months < 1 || months > 36) throw new AppError(422, "INVALID_QUANTITY", "Informe de 1 a 36 meses.");
-  const rateCents = feeFor(partner, await getPanelSettings(partner.ownerAdminId));
+  // Renovação pelo app ligada na rede: soma o valor por conta da árvore na mensalidade do Master principal.
+  const rateCents = feeFor(partner, await getPanelSettings(partner.ownerAdminId)) + (await appRenewAddon(partner)).addonCents;
   const amountCents = rateCents * months;
   if (amountCents > MAX_CHARGE_CENTS) throw new AppError(422, "AMOUNT_TOO_HIGH", "Valor acima do limite por Pix. Pague menos meses por vez.");
   const fields = { purpose: "panel", quantity: months, unitPriceCents: rateCents };

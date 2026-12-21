@@ -12,6 +12,7 @@ import { networkRouter, noImpersonation } from "./network.routes.js";
 import { DELTATV_NETWORK } from "./network.service.js";
 import { manageRouter } from "./manage.routes.js";
 import * as manage from "./manage.service.js";
+import { getNetworkAppRenew, setNetworkAppRenew } from "../whatsapp/app-renew.service.js";
 
 const id = z.object({ id: z.string().uuid() });
 const pageInput = z.object({ ...pageQuery, q: z.string().max(100).optional() });
@@ -32,6 +33,8 @@ const settingsBody = z.object({
   graceDays: z.number().int().min(0).max(27),
   supportContact: z.string().trim().max(200),
 }).partial().strict();
+// Renovação pelo app na rede de um Master principal (vale para a árvore toda). Valor por conta em centavos.
+const appRenewBody = z.object({ enabled: z.boolean(), feeCents: z.number().int().min(0).max(100_000).optional() }).strict();
 const priceBody = z.object({ priceCents: price.nullable(), feeCents: price.nullable(), priceTiers: priceTiers.nullable() })
   .partial().strict().refine((b) => Object.keys(b).length > 0, "Informe o valor.");
 
@@ -51,6 +54,10 @@ superadminRevenda.put("/accounts/:id/house", noImpersonationRoute, validate({ pa
 // Preço combinado com uma conta; null volta ao valor padrão da rede dela.
 superadminRevenda.put("/accounts/:id/price", noImpersonationRoute, validate({ params: id, body: priceBody }),
   async (req, res) => res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body, actorOf(req))));
+
+superadminRevenda.get("/accounts/:id/app-renew", validate({ params: id }), async (req, res) => res.json(await getNetworkAppRenew(req.valid.params.id)));
+superadminRevenda.put("/accounts/:id/app-renew", noImpersonationRoute, validate({ params: id, body: appRenewBody }),
+  async (req, res) => res.json(await setNetworkAppRenew(req.valid.params.id, req.valid.body, actorOf(req))));
 
 superadminRevenda.use(networkRouter({
   networkOf: () => DELTATV_NETWORK,
@@ -97,6 +104,13 @@ workspaceRevenda.put("/accounts/:id/house", validate({ params: id, body: z.objec
 workspaceRevenda.put("/accounts/:id/price", validate({ params: id, body: priceBody }), async (req, res) => {
   titular(req);
   res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body, actorOf(req), ownNetwork(req)));
+});
+
+workspaceRevenda.get("/accounts/:id/app-renew", validate({ params: id }), async (req, res) =>
+  res.json(await getNetworkAppRenew(req.valid.params.id, ownNetwork(req))));
+workspaceRevenda.put("/accounts/:id/app-renew", validate({ params: id, body: appRenewBody }), async (req, res) => {
+  titular(req);
+  res.json(await setNetworkAppRenew(req.valid.params.id, req.valid.body, actorOf(req), ownNetwork(req)));
 });
 
 workspaceRevenda.use(networkRouter({

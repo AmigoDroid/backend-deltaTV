@@ -15,6 +15,7 @@ import { AppError, errorHandler } from "./shared/errors.js";
 import { requestContext, apiLimiter, mirrorLimiter, clientLimiter } from "./middleware/security.js";
 import { securityShield } from "./modules/security/shield.js";
 import { whatsappWebhook, whatsappPix } from "./modules/whatsapp/whatsapp.routes.js";
+import appRenewRoutes from "./modules/whatsapp/app-renew.routes.js";
 import { publicRouter as whiteLabelPublic } from "./modules/white-label/white-label.routes.js";
 import authRoutes from "./modules/auth/auth.routes.js";
 import contentPartnerRoutes from "./modules/provider-monitor/monitor.routes.js";
@@ -131,6 +132,8 @@ export function createApp() {
   app.use("/api/v1/whatsapp/pix", whatsappPix);
   app.use("/api/v1/client/tv-messages",clientMessages);
   app.use("/api/v1/client/messages", clientMessages);
+  // Renovação pelo app (TV): limite por aparelho; o QR em PNG é público com chave aleatória.
+  app.use("/api/v1/client/renew", appRenewRoutes);
   // App (TVs): limite por aparelho (token), antes do limitador global por IP.
   app.use("/api/v1/client", clientLimiter, clientRoutes);
   app.use("/api/v1/msx", msxNoHsts, clientLimiter, msxRoutes);

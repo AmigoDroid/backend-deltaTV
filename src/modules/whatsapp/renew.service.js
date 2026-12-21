@@ -51,13 +51,13 @@ const fillText = (t, vars) => String(t).replace(/\{(\w+)\}/g, (m, k) => (vars[k]
 export const RENEW_DEFAULTS = { enabled: false, prices: {}, reminder: false, reminderDays: 2, provider: "mercadopago", ipHandle: "" };
 export const renewSettings = (bot) => ({ ...RENEW_DEFAULTS, ...(bot?.settings?.renew || {}) });
 
-const money = (cents) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }).replace(/\s/g, " ");
-const brDate = (iso) => (iso ? new Date(`${String(iso).slice(0, 10)}T12:00:00Z`).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "");
-const plural = (m) => (m === 1 ? "1 mês" : `${m} meses`);
+export const money = (cents) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }).replace(/\s/g, " ");
+export const brDate = (iso) => (iso ? new Date(`${String(iso).slice(0, 10)}T12:00:00Z`).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "");
+export const plural = (m) => (m === 1 ? "1 mês" : `${m} meses`);
 
 /* ------------------------------------------------------------------ quem é o cliente */
 
-const digitsOf = (p) => {
+export const digitsOf = (p) => {
   let d = String(p || "").replace(/\D/g, "");
   if (d.length >= 12 && d.startsWith("55")) d = d.slice(2);
   return d;
@@ -181,14 +181,14 @@ export async function onFlowMessage(bot, chat, jid, s, t, raw) {
 
 /* ------------------------------------------------------------------ Pix na conta da revenda */
 
-async function mpOf(botId) {
+export async function mpOf(botId) {
   const [r] = await q(`SELECT mp_token_enc AS enc FROM whatsapp_bots WHERE id = :botId`, { botId });
   if (!r?.enc) return null;
   try { return createMercadoPago({ accessToken: decryptSecret(r.enc), fetchImpl: mpFetch }); } catch { return null; }
 }
 
 /** InfinitePay da revenda (InfiniteTag + API Key opcional), quando é ela que recebe. */
-async function ipOf(botId) {
+export async function ipOf(botId) {
   const [r] = await q(`SELECT settings, ip_key_enc AS enc FROM whatsapp_bots WHERE id = :botId`, { botId });
   const rs = { ...RENEW_DEFAULTS, ...(r?.settings?.renew || {}) };
   if (rs.provider !== "infinitepay" || !ip.validHandle(rs.ipHandle)) return null;

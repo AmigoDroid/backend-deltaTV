@@ -14,6 +14,7 @@ import { enforceLimit } from "../admin-workspaces/permissions.js";
 import { lockNetworkOwner } from "../admin-workspaces/account-provisioning.js";
 import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths, canBuyCredits, priceFor, feeFor, isTopAccount, priceTableFor, isHouse } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
+import { appRenewAddon, appRenewStatusFor } from "../whatsapp/app-renew.service.js";
 import { receiverContact, networkIdOf } from "./network.service.js";
 
 /**
@@ -65,8 +66,13 @@ export async function overview(partnerId) {
     p.parentPartnerId ? Partner.findByPk(p.parentPartnerId, { attributes: ["name", "contactPhone"] }) : null,
     (async () => (p.parentPartnerId && await receiverContact(p.parentPartnerId)) || receiverContact(networkIdOf(p.ownerAdminId)))(),
   ]);
+  const appRenew = await appRenewAddon(p);
+  const appRenewNetwork = await appRenewStatusFor(p.id);
   return {
-    ...view, credits, priceCents: priceFor(p, settings), priceTiers: canBuyCredits(p) ? priceTableFor(p, settings).tiers : [], monthlyFeeCents: isHouse(p) ? 0 : feeFor(p, settings), houseAccount: isHouse(p), minCredits: settings.minCredits, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
+    ...view, credits, priceCents: priceFor(p, settings), priceTiers: canBuyCredits(p) ? priceTableFor(p, settings).tiers : [],
+    // Master principal com renovação pelo app: a mensalidade inclui o valor por conta da árvore.
+    monthlyFeeCents: isHouse(p) ? 0 : feeFor(p, settings) + appRenew.addonCents,
+    appRenew: { enabled: appRenewNetwork.enabled, ...(appRenew.addonCents ? { accounts: appRenew.accounts, feeCents: appRenew.feeCents, addonCents: appRenew.addonCents, baseFeeCents: feeFor(p, settings) } : {}) }, houseAccount: isHouse(p), minCredits: settings.minCredits, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
     supportContact: contact || settings.supportContact, parent: parent ? { name: parent.name, phone: parent.contactPhone } : null,
     canCreateResellers: canManageNetwork(p), canBuyCredits: canBuyCredits(p), canRenewSelf: true,
   };
