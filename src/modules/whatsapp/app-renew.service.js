@@ -169,12 +169,13 @@ export async function offerFor(activationId, { launchId, window = true } = {}) {
 
 /* ------------------------------------------------------------------ cobrança */
 
-export async function createAppCharge(activationId, optionIndex, { channel = "app" } = {}) {
+export async function createAppCharge(activationId, optionIndex, { channel = "app", custom = null } = {}) {
   const ctx = await contextOf(activationId);
   // Pela TV: só na janela do vencimento. Pelo painel: a revenda cobra quando quiser.
   const offer = ctx ? await offerFor(activationId, { window: channel === "app" }) : null;
   if (!offer?.visible || offer.charge) throw new AppError(422, "RENEW_UNAVAILABLE", "A renovação pelo app não está disponível agora. Fale com a sua revenda.");
-  const opt = offer.options[optionIndex];
+  // Valor digitado pela revenda (só pelo painel): quantos meses renova e quanto cobra.
+  const opt = channel === "panel" && custom ? { months: custom.months, amountCents: custom.amountCents } : offer.options[optionIndex];
   if (!opt) throw new AppError(422, "RENEW_BAD_OPTION", "Escolha um dos planos da lista.");
   const [{ n }] = await q(`SELECT count(*)::int AS n FROM whatsapp_renewals WHERE activation_id = :activationId AND status = 'pending' AND created_at > now() - interval '1 hour'`, { activationId });
   // Mesmo plano já aberto e válido: reaproveita (cliente apertou de novo / reabriu a tela).
@@ -276,14 +277,14 @@ export async function panelChargeOptions(partnerId, clientId) {
 }
 
 /** Gera a cobrança e manda a TV abrir o QR na hora (se estiver ligada). */
-export async function panelCharge(partnerId, clientId, optionIndex, actor) {
+export async function panelCharge(partnerId, clientId, optionIndex, actor, custom = null) {
   const info = await panelChargeOptions(partnerId, clientId);
   if (!info.ready) throw new AppError(422, "RENEW_UNAVAILABLE", info.reason);
   const { activationId } = await panelTarget(partnerId, clientId);
-  const charge = await createAppCharge(activationId, optionIndex, { channel: "panel" });
+  const charge = await createAppCharge(activationId, optionIndex, { channel: "panel", custom });
   broadcastDeviceHint({ topic: "renew-charge", activationId, partnerId });
   await audit({ actor, action: "revenda.app_renew.charge", entityType: "reseller_client", entityId: clientId,
-    metadata: { partnerId, chargeId: charge.id, months: charge.months, amountCents: charge.amountCents } }).catch(() => null);
+    metadata: { partnerId, chargeId: charge.id, months: charge.months, amountCents: charge.amountCents, custom: !!custom } }).catch(() => null);
   return { ...charge, online: !!transportForActivation(activationId).connected };
 }
 
