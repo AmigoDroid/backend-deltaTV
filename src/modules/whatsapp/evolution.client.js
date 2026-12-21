@@ -55,6 +55,13 @@ export async function setWebhook(name, url) {
   }
 }
 
+/** Para onde a instância está mandando os eventos (diagnóstico). */
+export async function findWebhook(name) {
+  const r = await call("GET", `/webhook/find/${enc(name)}`, null, { allow404: true }).catch(() => null);
+  const w = r?.webhook || r;
+  return w ? { url: w.url || null, enabled: w.enabled !== false, events: w.events || [] } : null;
+}
+
 /** QR code atual ({ base64: "data:image/png;base64,…", pairingCode, code }). */
 export const connect = (name) => call("GET", `/instance/connect/${enc(name)}`);
 export async function connectionState(name) {

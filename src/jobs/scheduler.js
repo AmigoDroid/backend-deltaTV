@@ -48,6 +48,9 @@ export function startScheduler() {
   const safeRenew = () => renewJobs.pollPending().catch((e) => console.warn("[jobs] renovação WhatsApp:", e.message));
   after(safeRenew, 30_000);
   every(safeRenew, 60 * 1000);
+  const safeSync = () => import("../modules/whatsapp/bot.service.js").then((m) => m.syncAllBots()).catch((e) => console.warn("[jobs] sync WhatsApp:", e.message));
+  after(safeSync, 45_000);
+  every(safeSync, 5 * 60 * 1000);
   const safeReminders = () => renewJobs.sendReminders().catch((e) => console.warn("[jobs] lembretes WhatsApp:", e.message));
   after(safeReminders, 90_000);
   every(safeReminders, 30 * 60 * 1000);

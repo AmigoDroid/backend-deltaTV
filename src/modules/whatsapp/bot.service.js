@@ -54,8 +54,29 @@ async function botOf(partnerId) {
   return b || null;
 }
 
+/**
+ * Confere o estado REAL do número na Evolution e corrige o banco (o aviso de conexão pode se perder, ex.: Evolution
+ * reiniciada). Com o número conectado, reaponta o webhook para o DeltaTV — se ele tiver se perdido, as mensagens voltam a chegar.
+ */
+export async function syncBot(bot) {
+  if (!bot || !evo.evolutionConfigured()) return bot?.status || null;
+  const state = await evo.connectionState(bot.instanceName).catch(() => null);
+  if (!state) return bot.status; // Evolution fora do ar: não mexe
+  const status = state === "open" ? "connected" : state === "connecting" ? "connecting" : "disconnected";
+  if (status === "connected") await evo.setWebhook(bot.instanceName, `${evo.webhookBase()}/api/v1/whatsapp/webhook/${bot.id}/${bot.secret}`).catch(() => {});
+  if (status !== bot.status) await exec(`UPDATE whatsapp_bots SET status = :status, updated_at = now() WHERE id = :id`, { id: bot.id, status });
+  return status;
+}
+
+/** A cada 5 min (scheduler): sincroniza todos os números com a Evolution. */
+export async function syncAllBots() {
+  const bots = await q(`SELECT id, instance_name AS "instanceName", webhook_secret AS "secret", status FROM whatsapp_bots WHERE enabled`);
+  for (const b of bots) await syncBot(b).catch((e) => console.warn("[whatsapp] sync:", e.message));
+}
+
 export async function overview(partnerId) {
   const bot = await botOf(partnerId);
+  if (bot) bot.status = await syncBot(bot);
   const [gens, tests, waiting] = await Promise.all([
     q(`SELECT g.provider_id AS "providerId", p.name, g.hours, g.enabled FROM trial_generators g JOIN partner_providers p ON p.id = g.provider_id
        WHERE g.partner_id = :partnerId AND p.deleted_at IS NULL ORDER BY p.name`, { partnerId }),
