@@ -357,7 +357,7 @@ function publicView(row) {
   const { configEnc, ...rest } = row;
   let host = "";
   try { host = new URL(cfg.url.replace(/\{[a-z]+\}/g, "x")).host; } catch { /* */ }
-  return { ...rest, host, hasKey: !!cfg.apiKey, packageId: cfg.packageId || "", bouquets: cfg.bouquets || "", method: cfg.method || "",
+  return { ...rest, lastError: noIp(rest.lastError), host, hasKey: !!cfg.apiKey, packageId: cfg.packageId || "", bouquets: cfg.bouquets || "", method: cfg.method || "",
     message: cfg.message || "", hasHeaders: !!cfg.headers, body: cfg.body || "",
     renew: { configured: !!cfg.renewUrl, host: (() => { try { return new URL(String(cfg.renewUrl).replace(/\{[a-z]+\}/g, "x")).host; } catch { return ""; } })(),
       method: cfg.renewMethod || "", body: cfg.renewBody || "", hasHeaders: !!cfg.renewHeaders } };
@@ -380,7 +380,7 @@ export async function listGenerators(partnerId) {
   ]);
   const used = new Map(today.map((r) => [r.generatorId, r.n]));
   return { panels: Object.fromEntries(Object.entries(PANELS).map(([k, v]) => [k, { label: v.label, fields: v.fields, help: v.help }])),
-    generators: rows.map((r) => ({ ...publicView(r), usedToday: used.get(r.id) || 0 })), recent };
+    generators: rows.map((r) => ({ ...publicView(r), usedToday: used.get(r.id) || 0 })), recent: recent.map((r) => ({ ...r, error: noIp(r.error) })) };
 }
 
 export async function saveGenerator(partnerId, providerId, input, actor) {
@@ -496,7 +496,7 @@ export async function generateTrialForMac(partnerId, { mac: macInput, providerId
   if (live) throw new AppError(409, "TV_ALREADY_ACTIVE", "Esta TV já tem acesso ativo com você. Use “Trocar o acesso” se quiser mudar.");
   const [prev] = await q(`SELECT created_at AS "createdAt" FROM trial_generations WHERE partner_id = :partnerId AND mac = :mac AND status = 'ok' AND NOT is_check
     AND created_at > now() - (:days * interval '1 day') ORDER BY created_at DESC LIMIT 1`, { partnerId, mac, days: g.cooldownDays });
-  if (prev) throw new AppError(409, "TRIAL_ALREADY_USED", `Esta TV já ganhou teste em ${new Date(prev.createdAt).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" })}. Novo teste só depois de ${g.cooldownDays} dias.`);
+  if (prev) throw new AppError(409, "TRIAL_ALREADY_USED", `Esta TV já ganhou teste em ${new Date(prev.createdAt).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" })}. Novo teste só depois de ${g.cooldownDays} dias.`, { mac });
   const [{ n }] = await q(`SELECT count(*)::int AS n FROM trial_generations WHERE partner_id = :partnerId AND status = 'ok' AND NOT is_check AND created_at > now() - interval '24 hours'`, { partnerId });
   if (n >= g.dailyLimit) throw new AppError(429, "TRIAL_DAILY_LIMIT", `Limite de ${g.dailyLimit} testes em 24 horas atingido. Ajuste o limite no gerador se precisar.`);
 
@@ -541,4 +541,45 @@ export async function generateTrialForMac(partnerId, { mac: macInput, providerId
   } catch (e) { clientError = e.message; }
   return { ok: true, mac, provider: provider.name, username: creds.username, hours: g.hours,
     endsAt: endsAt.toISOString(), clientError };
+}
+
+/* ------------------------------------------------------------------ histórico de testes (listar e apagar) */
+
+const SOURCES = { qr: "QR / painel", whatsapp: "WhatsApp" };
+/** Erros antigos podiam citar o IP do servidor DeltaTV: nunca mostrar IP para a revenda. */
+export const noIp = (t) => (t ? String(t).replace(/\s*\(?\bIP\s*\d{1,3}(\.\d{1,3}){3}\)?/gi, "").replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, "(oculto)") : t);
+/**
+ * Histórico de testes da PRÓPRIA revenda (nunca de outra conta da rede). Busca por MAC, WhatsApp, nome ou usuário.
+ * Senha nunca sai daqui (nem é guardada nesta tabela).
+ */
+export async function listTrials(partnerId, { q: search = "", page = 1, pageSize = 20, checks = false } = {}) {
+  const text = String(search || "").trim().slice(0, 60);
+  const digits = text.replace(/\D/g, "");
+  const where = [`t.partner_id = :partnerId`];
+  if (!checks) where.push(`NOT t.is_check`);
+  if (text) where.push(`(upper(coalesce(t.mac, '')) LIKE :like OR t.client_name ILIKE :ilike OR t.username ILIKE :ilike
+    ${digits.length >= 4 ? `OR regexp_replace(coalesce(t.phone, ''), '[^0-9]', '', 'g') LIKE :digits` : ""})`);
+  const repl = { partnerId, like: `%${text.toUpperCase()}%`, ilike: `%${text}%`, digits: `%${digits}%`, limit: pageSize, offset: (page - 1) * pageSize };
+  const [rows, [{ total }]] = await Promise.all([
+    q(`SELECT t.id, t.mac, t.phone, t.client_name AS "clientName", t.source, t.username, t.status, t.error, t.is_check AS "isCheck",
+        t.created_at AS "createdAt", p.name AS "providerName"
+      FROM trial_generations t LEFT JOIN partner_providers p ON p.id = t.provider_id
+      WHERE ${where.join(" AND ")} ORDER BY t.created_at DESC LIMIT :limit OFFSET :offset`, repl),
+    q(`SELECT count(*)::int AS total FROM trial_generations t WHERE ${where.join(" AND ")}`, repl),
+  ]);
+  return { data: rows.map((r) => ({ ...r, error: noIp(r.error), sourceLabel: r.isCheck ? "Teste de conexão" : SOURCES[r.source] || r.source })),
+    meta: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) } };
+}
+
+/** Apaga testes do histórico (um, vários ou todos de uma TV). A TV/o WhatsApp volta a poder ganhar teste. */
+export async function deleteTrials(partnerId, { ids = [], mac: macInput = null } = {}, actor) {
+  const mac = macInput ? normalizeMac(macInput) : null;
+  if (macInput && !mac) throw new AppError(400, "INVALID_MAC", "MAC inválido.");
+  if (!ids.length && !mac) throw new AppError(400, "DELETE_TARGET_REQUIRED", "Escolha o que apagar.");
+  const rows = await q(`DELETE FROM trial_generations WHERE partner_id = :partnerId
+      AND (${ids.length ? "id IN (:ids)" : "false"} OR (:mac::text IS NOT NULL AND upper(mac) = :mac))
+    RETURNING id, upper(mac) AS mac`, { partnerId, ids: ids.length ? ids : [null], mac });
+  await audit({ actor, action: "revenda.trial.delete", entityType: "partner", entityId: partnerId,
+    metadata: { deleted: rows.length, macs: [...new Set(rows.map((r) => r.mac).filter(Boolean))].slice(0, 20) } });
+  return { deleted: rows.length };
 }

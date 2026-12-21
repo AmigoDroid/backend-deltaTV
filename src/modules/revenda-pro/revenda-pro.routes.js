@@ -305,6 +305,13 @@ router.delete("/trial-generators/:providerId", validate({ params: providerParams
   noStore(res).json(await trialGen.removeGenerator(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
 router.post("/trial-generators/:providerId/check", macWriteLimiter, validate({ params: providerParams }), async (req, res) =>
   noStore(res).json(await trialGen.checkGenerator(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
+/* Histórico de testes: listar e apagar (apagado, a TV/o WhatsApp volta a poder ganhar teste). Só da própria revenda. */
+router.get("/trials", validate({ query: z.object({ ...pageQuery, q: z.string().max(60).optional(),
+  checks: z.enum(["true", "false"]).transform((v) => v === "true").optional() }) }),
+async (req, res) => noStore(res).json(await trialGen.listTrials(req.user.partnerId, req.valid.query)));
+router.post("/trials/delete", macWriteLimiter, validate({ body: z.object({
+  ids: z.array(z.string().uuid()).max(100).optional(), mac: z.string().trim().max(32).optional() }).strict() }),
+async (req, res) => noStore(res).json(await trialGen.deleteTrials(req.user.partnerId, req.valid.body, actorOf(req))));
 router.post("/mac/trial", macWriteLimiter, validate({ body: z.object({
   mac: z.string().trim().min(12).max(17), providerId: z.string().uuid().nullable().optional(),
   client: z.object({ name: z.string().max(120), phone: z.string().max(60).nullable().optional() }).strict().optional(),

@@ -21,7 +21,7 @@ import * as evo from "./evolution.client.js";
 import { say, wasSentByBot, formatPhone } from "./send.js";
 import * as renew from "./renew.service.js";
 import { appRenewStatusFor } from "./app-renew.service.js";
-import { callPanel, loadGenerator, logRun, note } from "../revenda-pro/trial-generator.service.js";
+import { callPanel, loadGenerator, logRun, note, noIp } from "../revenda-pro/trial-generator.service.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const exec = (sql, replacements = {}) => sequelize.query(sql, { replacements });
@@ -99,7 +99,7 @@ export async function overview(partnerId) {
   return {
     configured: evo.evolutionConfigured(),
     bot: bot ? { status: bot.status, phone: bot.phone, profileName: bot.profileName, enabled: bot.enabled, settings: settingsOf(bot), lastEventAt: bot.lastEventAt } : null,
-    defaults: DEFAULTS, generators: gens, tests, waiting, testsToday: today,
+    defaults: DEFAULTS, generators: gens, tests: tests.map((t) => ({ ...t, error: noIp(t.error) })), waiting, testsToday: today,
     renew: await renew.renewOverview(partnerId, bot),
     appRenew: await appRenewStatusFor(partnerId),
   };
