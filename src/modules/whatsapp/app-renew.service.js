@@ -204,6 +204,8 @@ async function chargeView(id) {
   return {
     id: r.id, status: r.status, provider: r.provider, months: r.months, amount: money(r.amountCents), amountCents: r.amountCents,
     period: plural(r.months), expiresAt: r.expiresAt,
+    // Para celular/tablet: não dá para ler o QR da própria tela, então o app oferece copiar o Pix ou abrir o link.
+    pixCode: r.qrCode || null, payUrl: r.payUrl || null,
     // A TV carrega a imagem pela URL (sem cabeçalho de login): a chave aleatória faz o papel da senha.
     qrUrl: `${evo.webhookBase()}/api/v1/client/renew/${r.id}/qr.png?k=${r.qrKey}`,
     hint: r.provider === "infinitepay" ? "Aponte a câmera do celular para o QR e pague com Pix (ou cartão)." : "Abra o app do seu banco, escolha Pix › Ler QR code e aponte para a tela.",
