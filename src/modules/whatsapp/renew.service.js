@@ -37,6 +37,17 @@ const PIX_MINUTES = 30;
 const MP_BASE = () => (process.env.NODE_ENV !== "production" && process.env.MP_API_BASE) || "https://api.mercadopago.com";
 const mpFetch = (url, opts) => globalThis.fetch(String(url).replace("https://api.mercadopago.com", MP_BASE()), opts);
 
+/* Textos da renovação que a revenda pode trocar (tela WhatsApp → Mensagens). Variáveis entre chaves. */
+export const RENEW_TEXTS = {
+  renewPlans: "📺 *{assinatura}* (TV final {tv}) {situacao}.\n\nEscolha o período:\n\n{planos}\n\nMande só o número. Para voltar, digite *menu*.",
+  renewPix: "💳 *Pix para renovar {periodo}*\nValor: *{valor}*\n\nCopie o código da próxima mensagem e pague no app do seu banco (*Pix copia e cola*). Vale por 30 minutos.\n\nAssim que o pagamento cair, eu renovo e te aviso aqui ✅",
+  renewLink: "💳 *Pagamento da renovação de {periodo}*\nValor: *{valor}*\n\nToque no link abaixo e pague com *Pix* (ou cartão). Vale por 24 horas.\n\nAssim que o pagamento cair, eu renovo e te aviso aqui ✅",
+  renewPaid: "✅ *Pagamento recebido!*\n\nSua assinatura foi renovada por {periodo}, até *{vencimento}*. Obrigado! 😊",
+  renewReminder: "Olá{nome}! 👋 Passando para lembrar que a sua assinatura da *{revenda}* vence em *{vencimento}*.\n\nPara renovar agora pelo Pix, responda *5*. 😉",
+};
+const textOf = (bot, key) => { const v = bot?.settings?.[key]; return typeof v === "string" && v.trim() ? v : RENEW_TEXTS[key]; };
+const fillText = (t, vars) => String(t).replace(/\{(\w+)\}/g, (m, k) => (vars[k] ?? m));
+
 export const RENEW_DEFAULTS = { enabled: false, prices: {}, reminder: false, reminderDays: 2, provider: "mercadopago", ipHandle: "" };
 export const renewSettings = (bot) => ({ ...RENEW_DEFAULTS, ...(bot?.settings?.renew || {}) });
 
@@ -125,7 +136,9 @@ async function showPlans(bot, chat, jid, s, client) {
   const today = new Date().toISOString().slice(0, 10);
   const due = client.dueDate ? (client.dueDate < today ? `venceu em *${brDate(client.dueDate)}*` : `vence em *${brDate(client.dueDate)}*`) : "sem vencimento cadastrado";
   const list = opts.map((o, i) => `${i + 1}️⃣ ${plural(o.months)} — *${money(o.cents)}*`).join("\n");
-  return say(bot, jid, `📺 *${client.name || "Sua assinatura"}* (TV final ${client.mac.slice(-5)}) ${due}.\n\nEscolha o período:\n\n${list}\n\nMande só o número. Para voltar, digite *menu*.`);
+  let tpl = textOf(bot, "renewPlans");
+  if (!tpl.includes("{planos}")) tpl += "\n\n{planos}"; // sem a lista o cliente não tem o que escolher
+  return say(bot, jid, fillText(tpl, { assinatura: client.name || "Sua assinatura", tv: client.mac.slice(-5), situacao: due, planos: list }));
 }
 
 /** Resposta do cliente enquanto está no meio da renovação. Devolve true se tratou a mensagem. */
@@ -212,7 +225,7 @@ async function createPix(bot, chat, jid, s, client, opt) {
   }
   await exec(`UPDATE whatsapp_renewals SET mp_payment_id = :ref, qr_code = :qr, expires_at = :exp, updated_at = now() WHERE id = :id`,
     { id: row.id, ref: charge.providerRef, qr: charge.qrCode, exp: charge.expiresAt || expiresAt });
-  await say(bot, jid, `💳 *Pix para renovar ${plural(opt.months)}*\nValor: *${money(opt.cents)}*\n\nCopie o código da próxima mensagem e pague no app do seu banco (*Pix copia e cola*). Vale por ${PIX_MINUTES} minutos.\n\nAssim que o pagamento cair, eu renovo e te aviso aqui ✅`);
+  await say(bot, jid, fillText(textOf(bot, "renewPix"), { periodo: plural(opt.months), valor: money(opt.cents) }));
   await say(bot, jid, charge.qrCode);
 }
 
@@ -241,14 +254,14 @@ async function createInfiniteLink(bot, chat, jid, s, client, opt) {
   }
   await exec(`UPDATE whatsapp_renewals SET pay_url = :url, ip_slug = COALESCE(:slug, ip_slug), expires_at = now() + interval '24 hours', updated_at = now() WHERE id = :id`,
     { id: row.id, url: link.url, slug: link.slug });
-  await say(bot, jid, `💳 *Pagamento da renovação de ${plural(opt.months)}*\nValor: *${money(opt.cents)}*\n\nToque no link abaixo e pague com *Pix* (ou cartão). Vale por 24 horas.\n\nAssim que o pagamento cair, eu renovo e te aviso aqui ✅`);
+  await say(bot, jid, fillText(textOf(bot, "renewLink"), { periodo: plural(opt.months), valor: money(opt.cents) }));
   await say(bot, jid, link.url);
 }
 
 /* ------------------------------------------------------------------ pagamento confirmado */
 
 async function renewalRow(id) {
-  const [r] = await q(`SELECT r.*, b.instance_name AS "instanceName", p.name AS "partnerName" FROM whatsapp_renewals r
+  const [r] = await q(`SELECT r.*, b.instance_name AS "instanceName", b.settings AS "botSettings", p.name AS "partnerName" FROM whatsapp_renewals r
     LEFT JOIN whatsapp_bots b ON b.id = r.bot_id JOIN partners p ON p.id = r.partner_id WHERE r.id = :id`, { id });
   return r || null;
 }
@@ -312,7 +325,7 @@ async function applyPaid(r) {
 
   if (r.instanceName && r.jid) {
     await say({ instanceName: r.instanceName }, r.jid, until
-      ? `✅ *Pagamento recebido!*\n\nSua assinatura foi renovada por ${plural(r.months)}, até *${brDate(until)}*. Obrigado! 😊`
+      ? fillText(textOf({ settings: r.botSettings }, "renewPaid"), { periodo: plural(r.months), vencimento: brDate(until), valor: money(r.amount_cents) })
       : `✅ *Pagamento recebido!* Obrigado! 😊\nO atendente vai concluir a sua renovação e te avisa por aqui.`);
   }
   const lineText = line.status === "renewed" ? "A linha no painel IPTV foi renovada automaticamente."
@@ -377,7 +390,7 @@ export async function sendReminders({ perRun = 20, gapMs = 9000, anyHour = false
         await exec(`UPDATE reseller_clients SET renew_reminded_for = due_date WHERE id = :id`, { id: c.id });
         if (!jid) continue;
         const first = String(c.name || "").trim().split(/\s+/)[0];
-        await say(bot, jid, `Olá${first ? `, ${first}` : ""}! 👋 Passando para lembrar que a sua assinatura da *${bot.partnerName}* vence em *${brDate(c.dueDate)}*.\n\nPara renovar agora pelo Pix, responda *5*. 😉`);
+        await say(bot, jid, fillText(textOf(bot, "renewReminder"), { nome: first ? `, ${first}` : "", revenda: bot.partnerName, vencimento: brDate(c.dueDate) }));
         sent += 1;
         if (gapMs) await new Promise((res) => setTimeout(res, gapMs + Math.floor(Math.random() * gapMs)));
       }

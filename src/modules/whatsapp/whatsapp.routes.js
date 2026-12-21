@@ -34,7 +34,8 @@ whatsappPanel.get("/poll", async (req, res) => noStore(res).json(await bot.poll(
 whatsappPanel.post("/disconnect", async (req, res) => noStore(res).json(await bot.disconnect(req.user.partnerId, actorOf(req))));
 whatsappPanel.put("/settings", validate({ body: z.object({
   enabled: z.boolean().optional(), welcome: text(600), menu: text(800), install: text(1500), trial: text(1200), attendant: text(600),
-  close: text(600), thanks: text(400), trialFail: text(400), closedHours: z.number().int().min(1).max(168).nullable().optional(),
+  close: text(600), thanks: text(400), trialFail: text(400),
+  renewPlans: text(800), renewPix: text(800), renewLink: text(800), renewPaid: text(600), renewReminder: text(600), closedHours: z.number().int().min(1).max(168).nullable().optional(),
   pauseHours: z.number().int().min(1).max(72).nullable().optional(), trialProviderId: z.string().uuid().nullable().optional(),
 }).strict() }), async (req, res) => noStore(res).json(await bot.saveSettings(req.user.partnerId, req.valid.body, actorOf(req))));
 whatsappPanel.post("/chats/:id/resume", validate({ params: z.object({ id: z.string().uuid() }) }), async (req, res) =>

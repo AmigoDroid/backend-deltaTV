@@ -37,6 +37,7 @@ export const DEFAULTS = {
   pauseHours: 12,
   closedHours: 24,
   trialProviderId: null,
+  ...renew.RENEW_TEXTS,
 };
 const MENU_COOLDOWN_MS = 10 * 60_000; // mensagem que o bot não entende: no máximo 1 menu a cada 10 min
 const THANKS = /^(muito )?(obrigad[oa]|obg|brigad[oa]|vlw|valeu|ok|okay|blz|beleza|show|top|certo|ta bom|ta otimo|perfeito|massa|joia|tmj|👍|🙏|❤️|😊)[\s!.👍🙏😊❤️]*$/;
@@ -304,7 +305,10 @@ async function trialFor(bot, chat, jid, s) {
   await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, phone, source: "whatsapp", status: "ok", username: creds.username });
   const ends = new Date(Date.now() + g.hours * 3600e3);
   const fim = ends.toLocaleString("pt-BR", { timeZone: "America/Fortaleza", hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" }).replace(",", " às");
-  await say(bot, jid, fill(s.trial, { horas: String(g.hours), codigo: code.code, usuario: creds.username, senha: creds.password, fim }));
+  // Mensagem personalizada sem os dados de acesso: o cliente receberia o teste sem conseguir entrar.
+  let trialText = s.trial;
+  for (const [k, label] of [["codigo", "🔑 Código"], ["usuario", "👤 Usuário"], ["senha", "🔒 Senha"]]) if (!trialText.includes(`{${k}}`)) trialText += `\n${label}: {${k}}`;
+  await say(bot, jid, fill(trialText, { horas: String(g.hours), codigo: code.code, usuario: creds.username, senha: creds.password, fim }));
   await alertPartner(partnerId, { kind: "whatsapp", severity: "info", title: "Novo teste pelo WhatsApp",
     message: `${chat.name || "Cliente"} (${formatPhone(phone)}) pegou um teste de ${g.hours} h. Usuário ${creds.username}.`, link: "#/whatsapp" });
 }
