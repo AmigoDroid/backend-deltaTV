@@ -4,6 +4,7 @@ import { generateForAll, sweepDelinquency, lastClosedCompetence, recoverMissedIn
 import { startMailWorker } from "../modules/mail/mail.worker.js";
 import {cleanupUsage} from "../modules/partner-portal-usage/usage.service.js";
 import {sweepExpiredCommercialInvites} from "../modules/partner-portal-sales/invitations.service.js";
+import * as renewJobs from "../modules/whatsapp/renew.service.js";
 
 // Rotina horária e idempotente: gera a cobrança do mês e aplica a política de inadimplência.
 export async function runBillingJobs({ recovery = false } = {}) {
@@ -43,6 +44,13 @@ export function startScheduler() {
   after(() => { void safe(true); }, 15_000);
   every(() => { void safe(false); }, 60 * 60 * 1000);
   every(() => { void safe(true); }, 24 * 60 * 60 * 1000);
+  // Renovação pelo WhatsApp: confere Pix pendentes a cada minuto; lembretes de vencimento a cada 30 min (só 9h–20h).
+  const safeRenew = () => renewJobs.pollPending().catch((e) => console.warn("[jobs] renovação WhatsApp:", e.message));
+  after(safeRenew, 30_000);
+  every(safeRenew, 60 * 1000);
+  const safeReminders = () => renewJobs.sendReminders().catch((e) => console.warn("[jobs] lembretes WhatsApp:", e.message));
+  after(safeReminders, 90_000);
+  every(safeReminders, 30 * 60 * 1000);
   const safePix = () => runPixJobs().catch((e) => console.error("[jobs] pix falhou:", e.message));
   after(safePix, 20_000);
   every(safePix, 2 * 60 * 1000);

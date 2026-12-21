@@ -273,6 +273,8 @@ const genBody = z.object({
   packageId: z.string().trim().max(40).optional(), bouquets: z.string().trim().max(300).optional(),
   method: z.enum(["", "auto", "GET", "POST"]).optional(), message: z.string().trim().max(200).optional(),
   headers: z.string().max(2000).optional(), body: z.string().max(4000).optional(),
+  renewUrl: z.string().trim().max(1000).optional(), renewMethod: z.enum(["", "GET", "POST", "PUT"]).optional(),
+  renewBody: z.string().max(4000).optional(), renewHeaders: z.string().max(2000).optional(),
   hours: z.number().int().min(1).max(72).default(4), maxConnections: z.number().int().min(1).max(5).default(1),
   dailyLimit: z.number().int().min(1).max(500).default(20), cooldownDays: z.number().int().min(0).max(365).default(30),
   enabled: z.boolean().optional(),

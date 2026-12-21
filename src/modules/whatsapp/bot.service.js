@@ -7,7 +7,8 @@
  *   3 Atendente      → pausa o bot naquela conversa e avisa a revenda no sino
  * Quando a própria revenda responde pelo celular, o bot fica quieto naquela conversa por algumas horas.
  *
- * Proteção do número: o bot só RESPONDE (nunca dispara mensagens sozinho), ignora grupos/status, não repete o menu
+ *   5 Renovar       → Pix na conta Mercado Pago da revenda e renovação automática (ver renew.service.js)
+ * Proteção do número: o bot só RESPONDE (a única exceção é o lembrete de vencimento, que a revenda liga se quiser), ignora grupos/status, não repete o menu
  * em sequência e respeita os mesmos limites de teste do gerador (por dia e por telefone).
  */
 import crypto from "node:crypto";
@@ -17,6 +18,8 @@ import { AppError } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { alertPartner } from "../notifications/alerts.service.js";
 import * as evo from "./evolution.client.js";
+import { say, wasSentByBot, formatPhone } from "./send.js";
+import * as renew from "./renew.service.js";
 import { callPanel, loadGenerator, logRun, note } from "../revenda-pro/trial-generator.service.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
@@ -66,6 +69,7 @@ export async function overview(partnerId) {
     configured: evo.evolutionConfigured(),
     bot: bot ? { status: bot.status, phone: bot.phone, profileName: bot.profileName, enabled: bot.enabled, settings: settingsOf(bot), lastEventAt: bot.lastEventAt } : null,
     defaults: DEFAULTS, generators: gens, tests, waiting, testsToday: today,
+    renew: await renew.renewOverview(partnerId, bot),
   };
 }
 
@@ -160,19 +164,6 @@ export async function closeChat(partnerId, chatId) {
 
 /* ------------------------------------------------------------------ webhook (mensagens que chegam) */
 
-const sentIds = new Map(); // ids das mensagens que o BOT mandou: o eco "fromMe" delas não pausa a conversa
-function rememberSent(id) {
-  if (!id) return;
-  sentIds.set(id, Date.now());
-  if (sentIds.size > 5000) for (const k of [...sentIds.keys()].slice(0, 1000)) sentIds.delete(k);
-}
-
-async function say(bot, jid, text) {
-  const r = await evo.sendText(bot.instanceName, jid, text).catch((e) => { console.warn(`[whatsapp] envio falhou (${bot.instanceName}):`, e.message); return null; });
-  rememberSent(r?.key?.id);
-  return r;
-}
-
 function textOf(message) {
   if (!message) return "";
   return message.conversation || message.extendedTextMessage?.text || message.buttonsResponseMessage?.selectedDisplayText
@@ -217,7 +208,7 @@ async function onMessage(bot, data) {
   const pauseHours = Math.max(1, Math.min(72, Number(s.pauseHours) || 12));
   // Mensagem que a própria revenda mandou pelo celular (não pelo bot): o bot fica quieto nesta conversa.
   if (data?.key?.fromMe) {
-    if (sentIds.has(data.key.id)) return;
+    if (wasSentByBot(data.key.id)) return;
     await exec(`INSERT INTO whatsapp_chats (bot_id, jid, phone, paused_until) VALUES (:botId, :jid, :phone, now() + (:h * interval '1 hour'))
       ON CONFLICT (bot_id, jid) DO UPDATE SET paused_until = GREATEST(COALESCE(whatsapp_chats.paused_until, now()), EXCLUDED.paused_until)`,
     { botId: bot.id, jid, phone: phoneOf(data), h: pauseHours });
@@ -229,7 +220,7 @@ async function onMessage(bot, data) {
   const [chat] = await q(`INSERT INTO whatsapp_chats (bot_id, jid, phone, name, last_in_at, messages) VALUES (:botId, :jid, :phone, :name, now(), 1)
     ON CONFLICT (bot_id, jid) DO UPDATE SET last_in_at = now(), messages = whatsapp_chats.messages + 1,
       name = COALESCE(EXCLUDED.name, whatsapp_chats.name), phone = COALESCE(EXCLUDED.phone, whatsapp_chats.phone)
-    RETURNING id, phone, name, paused_until AS "pausedUntil", last_menu_at AS "lastMenuAt", messages`,
+    RETURNING id, phone, name, paused_until AS "pausedUntil", last_menu_at AS "lastMenuAt", messages, flow, flow_data AS "flowData", flow_at AS "flowAt"`,
   { botId: bot.id, jid, phone: phoneOf(data), name });
   const t = norm(text);
   const paused = chat.pausedUntil && new Date(chat.pausedUntil) > new Date();
@@ -237,6 +228,10 @@ async function onMessage(bot, data) {
     if (["menu", "0", "voltar", "bot"].includes(t)) await exec(`UPDATE whatsapp_chats SET paused_until = NULL, wants_attendant_at = NULL WHERE id = :id`, { id: chat.id });
     else return;
   }
+  // No meio da renovação (escolher TV, mandar MAC, escolher plano): a resposta é desse passo. "menu"/"0" volta ao início.
+  if (["menu", "0", "voltar", "inicio", "cancelar"].includes(t)) { if (chat.flow) await renew.clearFlow(chat.id); }
+  else if (renew.flowActive(chat) && await renew.onFlowMessage(bot, chat, jid, s, t, text)) return;
+
   const first = (chat.name || name || "").split(" ")[0];
   const vars = { nome: first ? `, ${first}` : "", revenda: bot.partnerName || "nossa revenda" };
 
@@ -247,6 +242,7 @@ async function onMessage(bot, data) {
   // "obrigado", "ok", "👍"… depois de ser atendido: agradece uma vez e encerra, sem mandar o menu de novo.
   if (THANKS.test(t) && chat.messages > 1) { await quiet(closedHours); return say(bot, jid, s.thanks); }
 
+  if (t === "5" || /\brenov|\bpagar\b|\bpagamento\b|\bpix\b|mensalidade|assinatura/.test(t)) return renew.startRenew(bot, chat, jid, s);
   if (t === "1" || /\bteste\b|\btestar\b|\bgratis\b/.test(t)) return trialFor(bot, chat, jid, s);
   if (t === "2" || /instal|baixar|\bapp\b|aplicativo|download/.test(t)) return say(bot, jid, s.install);
   if (t === "3" || /atendente|humano|pessoa|falar com|suporte|ajuda/.test(t)) {
@@ -262,15 +258,10 @@ async function onMessage(bot, data) {
   if (!asked && chat.lastMenuAt && Date.now() - new Date(chat.lastMenuAt).getTime() < MENU_COOLDOWN_MS) return;
   await exec(`UPDATE whatsapp_chats SET last_menu_at = now() WHERE id = :id`, { id: chat.id });
   const intro = chat.messages <= 1 || !chat.lastMenuAt || Date.now() - new Date(chat.lastMenuAt).getTime() > 6 * 3600e3 ? `${fill(s.welcome, vars)}\n\n` : "";
-  await say(bot, jid, `${intro}${s.menu}`);
+  // Menu padrão ganha a opção 5 quando a renovação pelo WhatsApp está ligada (menu personalizado fica como a revenda escreveu).
+  const menu = s.menu === DEFAULTS.menu && renew.renewSettings(bot).enabled ? `${s.menu}\n5️⃣ Renovar minha assinatura` : s.menu;
+  await say(bot, jid, `${intro}${menu}`);
 }
-
-const formatPhone = (p) => {
-  const d = String(p || "").replace(/\D/g, "");
-  if (d.length === 13 && d.startsWith("55")) return `(${d.slice(2, 4)}) ${d.slice(4, 9)}-${d.slice(9)}`;
-  if (d.length === 12 && d.startsWith("55")) return `(${d.slice(2, 4)}) ${d.slice(4, 8)}-${d.slice(8)}`;
-  return d ? `+${d}` : "sem número";
-};
 
 /** Opção 1: gera o teste no painel IPTV e manda código + usuário + senha. */
 async function trialFor(bot, chat, jid, s) {
@@ -319,3 +310,10 @@ async function trialFor(bot, chat, jid, s) {
 }
 
 export const _test = { textOf, phoneOf, norm };
+
+export async function saveRenew(partnerId, input, actor) {
+  const b = await botOf(partnerId);
+  if (!b) throw new AppError(404, "NOT_FOUND", "Conecte o WhatsApp primeiro.");
+  const r = await renew.saveRenewSettings(partnerId, b.id, input, actor);
+  return { ...(await overview(partnerId)), mpAccount: r.account };
+}

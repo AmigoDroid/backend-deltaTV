@@ -1,0 +1,386 @@
+/*
+ * Renovação pelo WhatsApp (Revenda Pro).
+ *
+ * Conversa: cliente manda "5" / "renovar" → o bot acha a assinatura pelo número do WhatsApp (ou pelo MAC da TV) →
+ * mostra os planos (1, 3, 6 e 12 meses, preços da revenda) → gera um Pix copia e cola NA CONTA MERCADO PAGO DA REVENDA →
+ * quando o Pix cai (aviso do Mercado Pago ou conferência a cada minuto), renova sozinho:
+ *   - o vencimento do cliente no DeltaTV (ficha do Revenda Pro; a TV recebe o aviso de vencimento novo);
+ *   - a linha no painel IPTV, quando o gerador do DNS tem "link de renovação"; senão a revenda recebe o aviso para renovar à mão.
+ * Lembrete (opcional, ligado pela revenda): 1 mensagem por vencimento, X dias antes, só das 9h às 20h.
+ *
+ * Segurança: o Access Token do Mercado Pago fica criptografado e nunca volta para o navegador; o pagamento só conta se o
+ * Mercado Pago confirmar "approved" com o valor certo e a referência desta renovação; a renovação é aplicada uma vez só.
+ */
+import crypto from "node:crypto";
+import { QueryTypes } from "sequelize";
+import { sequelize } from "../../db/sequelize.js";
+import { AppError } from "../../shared/errors.js";
+import { audit } from "../../shared/audit.js";
+import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
+import { normalizeMac } from "../../shared/mac.js";
+import { alertPartner } from "../notifications/alerts.service.js";
+import { createMercadoPago } from "../pix/providers/mercadopago.js";
+import { broadcastExpiryForClient } from "../clients/expiry-notice.service.js";
+import { renewLine } from "../revenda-pro/trial-generator.service.js";
+import * as evo from "./evolution.client.js";
+import { say, jidOf, formatPhone } from "./send.js";
+
+const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
+const exec = (sql, replacements = {}) => sequelize.query(sql, { replacements });
+const TZ = "America/Fortaleza";
+export const PERIODS = [1, 3, 6, 12];
+const FLOW_MINUTES = 30;
+const PIX_MINUTES = 30;
+// Só para testes automáticos: MP_API_BASE aponta para um Mercado Pago falso. Em produção fica vazio.
+const MP_BASE = () => (process.env.NODE_ENV !== "production" && process.env.MP_API_BASE) || "https://api.mercadopago.com";
+const mpFetch = (url, opts) => globalThis.fetch(String(url).replace("https://api.mercadopago.com", MP_BASE()), opts);
+
+export const RENEW_DEFAULTS = { enabled: false, prices: {}, reminder: false, reminderDays: 2 };
+export const renewSettings = (bot) => ({ ...RENEW_DEFAULTS, ...(bot?.settings?.renew || {}) });
+
+const money = (cents) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }).replace(/\s/g, " ");
+const brDate = (iso) => (iso ? new Date(`${String(iso).slice(0, 10)}T12:00:00Z`).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "");
+const plural = (m) => (m === 1 ? "1 mês" : `${m} meses`);
+
+/* ------------------------------------------------------------------ quem é o cliente */
+
+const digitsOf = (p) => {
+  let d = String(p || "").replace(/\D/g, "");
+  if (d.length >= 12 && d.startsWith("55")) d = d.slice(2);
+  return d;
+};
+/** Mesmo número? Compara DDD + últimos 8 dígitos (com ou sem o 9 da frente). */
+export function samePhone(a, b) {
+  const x = digitsOf(a); const y = digitsOf(b);
+  if (x.length < 8 || y.length < 8) return false;
+  if (x.slice(-8) !== y.slice(-8)) return false;
+  if (x.length >= 10 && y.length >= 10) return x.slice(0, 2) === y.slice(0, 2);
+  return true;
+}
+
+const CLIENT_COLS = `id, trim(mac) AS mac, name, phone, price_cents AS "priceCents", to_char(due_date, 'YYYY-MM-DD') AS "dueDate", is_trial AS "isTrial"`;
+
+export async function clientsByPhone(partnerId, phone) {
+  const d = digitsOf(phone);
+  if (d.length < 8) return [];
+  const rows = await q(`SELECT ${CLIENT_COLS} FROM reseller_clients WHERE partner_id = :partnerId AND phone IS NOT NULL
+    AND right(regexp_replace(phone, '\\D', '', 'g'), 8) = :last8 ORDER BY due_date NULLS LAST LIMIT 10`, { partnerId, last8: d.slice(-8) });
+  return rows.filter((r) => samePhone(r.phone, phone));
+}
+
+async function clientById(partnerId, id) {
+  const [c] = await q(`SELECT ${CLIENT_COLS} FROM reseller_clients WHERE partner_id = :partnerId AND id = :id`, { partnerId, id });
+  return c || null;
+}
+
+/** Planos que o cliente pode escolher: preços da revenda; sem tabela, 1 mês pelo valor mensal da ficha. */
+export function planOptions(settings, client) {
+  const prices = settings.prices || {};
+  const opts = PERIODS.filter((m) => Number(prices[m]) > 0).map((m) => ({ months: m, cents: Number(prices[m]) }));
+  if (!opts.length && client?.priceCents > 0) opts.push({ months: 1, cents: client.priceCents });
+  return opts;
+}
+
+/* ------------------------------------------------------------------ conversa */
+
+const setFlow = (chatId, flow, data = null) => exec(`UPDATE whatsapp_chats SET flow = :flow, flow_data = CAST(:data AS jsonb), flow_at = now() WHERE id = :id`,
+  { id: chatId, flow, data: data ? JSON.stringify(data) : null });
+export const clearFlow = (chatId) => exec(`UPDATE whatsapp_chats SET flow = NULL, flow_data = NULL, flow_at = NULL WHERE id = :id`, { id: chatId });
+export const flowActive = (chat) => !!chat?.flow && chat.flowAt && Date.now() - new Date(chat.flowAt).getTime() < FLOW_MINUTES * 60_000;
+
+/** Passa a conversa para a revenda (mesmo comportamento do "falar com atendente"). */
+async function handoff(bot, chat, jid, s, clientText, alertTitle, alertText) {
+  await clearFlow(chat.id);
+  await exec(`UPDATE whatsapp_chats SET paused_until = now() + (:h * interval '1 hour'), wants_attendant_at = now() WHERE id = :id`,
+    { id: chat.id, h: Math.max(1, Math.min(72, Number(s.pauseHours) || 12)) });
+  await say(bot, jid, clientText);
+  await alertPartner(bot.partnerId, { kind: "whatsapp", severity: "important", title: alertTitle,
+    message: `${chat.name || "Cliente"} (${formatPhone(chat.phone)}): ${alertText}`.slice(0, 600), link: "#/whatsapp",
+    key: `wa-renew:${chat.id}:${new Date().toISOString().slice(0, 13)}` });
+}
+
+/** Cliente pediu para renovar ("5", "renovar", "pagar"…). */
+export async function startRenew(bot, chat, jid, s) {
+  const rs = renewSettings(bot);
+  if (!rs.enabled) return handoff(bot, chat, jid, s, "👍 Já chamei o atendente para fazer a sua renovação. Ele te responde por aqui em breve.",
+    "Cliente quer renovar", "pediu para renovar a assinatura no WhatsApp.");
+  const clients = chat.phone ? await clientsByPhone(bot.partnerId, chat.phone) : [];
+  if (clients.length === 1) return showPlans(bot, chat, jid, s, clients[0]);
+  if (clients.length > 1) {
+    await setFlow(chat.id, "renew_pick", { ids: clients.map((c) => c.id) });
+    const list = clients.map((c, i) => `${i + 1}️⃣ ${c.name || "TV"} — final ${c.mac.slice(-5)}${c.dueDate ? ` · vence ${brDate(c.dueDate)}` : ""}`).join("\n");
+    return say(bot, jid, `Achei ${clients.length} assinaturas no seu número. Qual você quer renovar?\n\n${list}\n\nMande só o número. Para voltar, digite *menu*.`);
+  }
+  await setFlow(chat.id, "renew_mac");
+  return say(bot, jid, "Não encontrei sua assinatura por este número 🤔\n\nMe mande o *MAC* da sua TV (aparece na tela do app DeltaTV, ex.: AA:BB:CC:11:22:33).\n\nSe preferir falar com o atendente, digite *3*.");
+}
+
+async function showPlans(bot, chat, jid, s, client) {
+  const opts = planOptions(renewSettings(bot), client);
+  if (!opts.length) return handoff(bot, chat, jid, s, "👍 Já chamei o atendente para te passar o valor da renovação. Ele te responde por aqui.",
+    "Cliente quer renovar", `quer renovar (${client.name || client.mac}), mas a tabela de preços da renovação está vazia.`);
+  await setFlow(chat.id, "renew_plan", { clientId: client.id, options: opts });
+  const today = new Date().toISOString().slice(0, 10);
+  const due = client.dueDate ? (client.dueDate < today ? `venceu em *${brDate(client.dueDate)}*` : `vence em *${brDate(client.dueDate)}*`) : "sem vencimento cadastrado";
+  const list = opts.map((o, i) => `${i + 1}️⃣ ${plural(o.months)} — *${money(o.cents)}*`).join("\n");
+  return say(bot, jid, `📺 *${client.name || "Sua assinatura"}* (TV final ${client.mac.slice(-5)}) ${due}.\n\nEscolha o período:\n\n${list}\n\nMande só o número. Para voltar, digite *menu*.`);
+}
+
+/** Resposta do cliente enquanto está no meio da renovação. Devolve true se tratou a mensagem. */
+export async function onFlowMessage(bot, chat, jid, s, t, raw) {
+  const data = chat.flowData || {};
+  if (chat.flow === "renew_pick") {
+    const i = Number(t) - 1;
+    const id = Number.isInteger(i) && data.ids?.[i];
+    if (!id) { await say(bot, jid, "Não entendi 🙂 Mande só o número da assinatura da lista, ou *menu* para voltar."); return true; }
+    const c = await clientById(bot.partnerId, id);
+    if (!c) { await clearFlow(chat.id); await say(bot, jid, "Essa assinatura não está mais disponível. Digite *3* para falar com o atendente."); return true; }
+    await showPlans(bot, chat, jid, s, c);
+    return true;
+  }
+  if (chat.flow === "renew_mac") {
+    if (t === "3") return false; // atendente: o menu principal trata
+    const mac = normalizeMac(String(raw || "").trim());
+    if (!mac) { await say(bot, jid, "Esse MAC não parece certo 🤔 Ele tem 12 letras/números, ex.: AA:BB:CC:11:22:33. Tente de novo ou digite *3* para o atendente."); return true; }
+    const [c] = await q(`SELECT ${CLIENT_COLS} FROM reseller_clients WHERE partner_id = :partnerId AND upper(trim(mac)) = :mac`, { partnerId: bot.partnerId, mac });
+    if (!c) {
+      await handoff(bot, chat, jid, s, "Não achei essa TV nas assinaturas 😕 Já chamei o atendente, ele te responde por aqui.",
+        "Cliente quer renovar", `quer renovar, mas o MAC ${mac} não está nos seus clientes.`);
+      return true;
+    }
+    await showPlans(bot, chat, jid, s, c);
+    return true;
+  }
+  if (chat.flow === "renew_plan") {
+    const i = Number(t) - 1;
+    const opt = Number.isInteger(i) ? data.options?.[i] : null;
+    if (!opt) { await say(bot, jid, "Não entendi 🙂 Mande só o número do período, ou *menu* para voltar."); return true; }
+    const c = await clientById(bot.partnerId, data.clientId);
+    if (!c) { await clearFlow(chat.id); await say(bot, jid, "Essa assinatura não está mais disponível. Digite *3* para falar com o atendente."); return true; }
+    await clearFlow(chat.id);
+    await createPix(bot, chat, jid, s, c, opt);
+    return true;
+  }
+  return false;
+}
+
+/* ------------------------------------------------------------------ Pix na conta da revenda */
+
+async function mpOf(botId) {
+  const [r] = await q(`SELECT mp_token_enc AS enc FROM whatsapp_bots WHERE id = :botId`, { botId });
+  if (!r?.enc) return null;
+  try { return createMercadoPago({ accessToken: decryptSecret(r.enc), fetchImpl: mpFetch }); } catch { return null; }
+}
+
+async function createPix(bot, chat, jid, s, client, opt) {
+  const mp = await mpOf(bot.id);
+  const secret = crypto.randomBytes(24).toString("hex");
+  const [row] = await q(`INSERT INTO whatsapp_renewals (partner_id, bot_id, chat_id, client_id, jid, phone, mac, client_name, months, amount_cents, status, webhook_secret)
+    VALUES (:partnerId, :botId, :chatId, :clientId, :jid, :phone, :mac, :name, :months, :cents, :status, :secret) RETURNING id`,
+  { partnerId: bot.partnerId, botId: bot.id, chatId: chat.id, clientId: client.id, jid, phone: chat.phone, mac: client.mac, name: client.name,
+    months: opt.months, cents: opt.cents, status: mp ? "pending" : "manual", secret });
+  if (!mp) {
+    return handoff(bot, chat, jid, s, `Anotado: renovação de *${plural(opt.months)}* por *${money(opt.cents)}*. 👍 Já chamei o atendente para te passar o Pix.`,
+      "Renovação pedida no WhatsApp", `quer renovar ${client.name || client.mac} por ${plural(opt.months)} (${money(opt.cents)}). Conecte o Mercado Pago em “WhatsApp → Renovação” para o Pix sair sozinho.`);
+  }
+  const expiresAt = new Date(Date.now() + PIX_MINUTES * 60_000);
+  let charge;
+  try {
+    charge = await mp.createCharge({
+      id: row.id, amountCents: opt.cents, expiresAt,
+      description: `Renovação ${plural(opt.months)} - ${bot.partnerName || "assinatura"}`.slice(0, 200),
+      payer: { email: `cliente${digitsOf(chat.phone) || row.id.slice(0, 8)}@pagamentos.deltatv.com.br`, name: chat.name || client.name || "Cliente" },
+      notificationUrl: `${evo.webhookBase()}/api/v1/whatsapp/pix/${row.id}/${secret}`,
+    });
+  } catch (e) {
+    await exec(`UPDATE whatsapp_renewals SET status = 'failed', error = :e, updated_at = now() WHERE id = :id`, { id: row.id, e: e.message?.slice(0, 300) });
+    return handoff(bot, chat, jid, s, "Não consegui gerar o Pix agora 😕 Já chamei o atendente para te ajudar com a renovação.",
+      "Pix da renovação não saiu", `quer renovar ${plural(opt.months)} (${money(opt.cents)}), mas o Mercado Pago recusou: ${e.message}`);
+  }
+  await exec(`UPDATE whatsapp_renewals SET mp_payment_id = :ref, qr_code = :qr, expires_at = :exp, updated_at = now() WHERE id = :id`,
+    { id: row.id, ref: charge.providerRef, qr: charge.qrCode, exp: charge.expiresAt || expiresAt });
+  await say(bot, jid, `💳 *Pix para renovar ${plural(opt.months)}*\nValor: *${money(opt.cents)}*\n\nCopie o código da próxima mensagem e pague no app do seu banco (*Pix copia e cola*). Vale por ${PIX_MINUTES} minutos.\n\nAssim que o pagamento cair, eu renovo e te aviso aqui ✅`);
+  await say(bot, jid, charge.qrCode);
+}
+
+/* ------------------------------------------------------------------ pagamento confirmado */
+
+async function renewalRow(id) {
+  const [r] = await q(`SELECT r.*, b.instance_name AS "instanceName", p.name AS "partnerName" FROM whatsapp_renewals r
+    LEFT JOIN whatsapp_bots b ON b.id = r.bot_id JOIN partners p ON p.id = r.partner_id WHERE r.id = :id`, { id });
+  return r || null;
+}
+
+/** Confere no Mercado Pago (da revenda) e aplica a renovação se o Pix foi pago. Seguro para chamar várias vezes. */
+export async function checkRenewal(id) {
+  const r = await renewalRow(id);
+  if (!r || r.status !== "pending" || !r.mp_payment_id || !r.bot_id) return r?.status || null;
+  const mp = await mpOf(r.bot_id);
+  if (!mp) return "pending";
+  const p = await mp.getPayment(r.mp_payment_id);
+  if (p.status === "paid" && p.amountCents >= r.amount_cents && String(p.externalReference) === String(r.id)) return applyPaid(r);
+  if (p.status === "cancelled" || (p.status === "pending" && r.expires_at && Date.now() > new Date(r.expires_at).getTime() + 10 * 60_000)) {
+    await exec(`UPDATE whatsapp_renewals SET status = 'expired', updated_at = now() WHERE id = :id AND status = 'pending'`, { id });
+    return "expired";
+  }
+  return "pending";
+}
+
+async function applyPaid(r) {
+  // Só uma vez: quem conseguir trocar pending -> paid aplica a renovação.
+  const won = await q(`UPDATE whatsapp_renewals SET status = 'paid', paid_at = now(), updated_at = now() WHERE id = :id AND status = 'pending' RETURNING id`, { id: r.id });
+  if (!won.length) return "paid";
+  let until = null;
+  if (r.client_id) {
+    const [c] = await q(`UPDATE reseller_clients SET
+        due_date = (GREATEST(COALESCE(due_date, (now() AT TIME ZONE :tz)::date), (now() AT TIME ZONE :tz)::date) + (:months * interval '1 month'))::date,
+        is_trial = false, trial_converted_at = CASE WHEN is_trial THEN now() ELSE trial_converted_at END, updated_at = now()
+      WHERE id = :id AND partner_id = :partnerId RETURNING trim(mac) AS mac, to_char(due_date, 'YYYY-MM-DD') AS due`,
+    { id: r.client_id, partnerId: r.partner_id, months: r.months, tz: TZ });
+    if (c) { until = c.due; broadcastExpiryForClient(r.partner_id, c.mac); }
+  }
+  await exec(`UPDATE whatsapp_renewals SET renewed_until = :until, updated_at = now() WHERE id = :id`, { id: r.id, until });
+  await audit({ actor: null, action: "whatsapp.renewal.paid", entityType: "reseller_client", entityId: r.client_id,
+    metadata: { renewalId: r.id, months: r.months, amountCents: r.amount_cents, until } });
+
+  // Linha no painel IPTV.
+  let line = { status: "manual", reason: "Cliente sem TV ligada." };
+  let username = "";
+  if (until && r.mac) {
+    const [a] = await q(`SELECT provider_id AS "providerId", credentials_enc AS enc FROM activations WHERE partner_id = :partnerId AND upper(trim(mac)) = upper(:mac)
+      AND status <> 'revoked' AND credentials_enc IS NOT NULL ORDER BY activated_at DESC LIMIT 1`, { partnerId: r.partner_id, mac: r.mac });
+    if (a) {
+      let creds = {};
+      try { creds = JSON.parse(decryptSecret(a.enc)); } catch { /* */ }
+      username = creds.username || "";
+      line = await renewLine(r.partner_id, a.providerId, { username, password: creds.password || "", months: r.months, until, mac: r.mac, phone: r.phone || "" })
+        .catch((e) => ({ status: "failed", reason: e.message }));
+    }
+  }
+  await exec(`UPDATE whatsapp_renewals SET line_status = :s, line_error = :e, updated_at = now() WHERE id = :id`,
+    { id: r.id, s: line.status, e: line.status === "renewed" ? null : (line.reason || "").slice(0, 300) });
+
+  if (r.instanceName && r.jid) {
+    await say({ instanceName: r.instanceName }, r.jid, until
+      ? `✅ *Pagamento recebido!*\n\nSua assinatura foi renovada por ${plural(r.months)}, até *${brDate(until)}*. Obrigado! 😊`
+      : `✅ *Pagamento recebido!* Obrigado! 😊\nO atendente vai concluir a sua renovação e te avisa por aqui.`);
+  }
+  const lineText = line.status === "renewed" ? "A linha no painel IPTV foi renovada automaticamente."
+    : `Renove a linha${username ? ` ${username}` : ""} por ${plural(r.months)} no painel IPTV${line.reason ? ` (${line.reason})` : ""}.`;
+  await alertPartner(r.partner_id, { kind: "whatsapp", severity: line.status === "renewed" ? "info" : "important",
+    title: line.status === "renewed" ? "Renovação paga pelo WhatsApp" : "Renovação paga — renove a linha no painel",
+    message: `${r.client_name || "Cliente"} (${formatPhone(r.phone)}) pagou ${money(r.amount_cents)} por ${plural(r.months)}${until ? `; vencimento novo ${brDate(until)}` : ""}. ${lineText}`.slice(0, 600),
+    link: "#/whatsapp", key: `wa-renew-paid:${r.id}` });
+  return "paid";
+}
+
+/** Aviso do Mercado Pago (o segredo na URL identifica a renovação; o status sempre é conferido na API). */
+export async function onPixWebhook(id, secret) {
+  const [r] = await q(`SELECT webhook_secret AS s FROM whatsapp_renewals WHERE id = :id`, { id }).catch(() => []);
+  if (!r || !secret || r.s.length !== secret.length || !crypto.timingSafeEqual(Buffer.from(r.s), Buffer.from(secret))) return false;
+  await checkRenewal(id).catch((e) => console.warn("[whatsapp] renovação:", e.message));
+  return true;
+}
+
+/** A cada minuto: confere os Pix pendentes (caso o aviso do Mercado Pago não chegue). */
+export async function pollPending() {
+  const rows = await q(`SELECT id FROM whatsapp_renewals WHERE status = 'pending' AND mp_payment_id IS NOT NULL
+    AND created_at > now() - interval '3 hours' ORDER BY created_at LIMIT 60`);
+  for (const r of rows) await checkRenewal(r.id).catch((e) => console.warn("[whatsapp] renovação pendente:", e.message));
+  await exec(`UPDATE whatsapp_renewals SET status = 'expired', updated_at = now() WHERE status = 'pending' AND created_at <= now() - interval '3 hours'`);
+}
+
+/* ------------------------------------------------------------------ lembrete de vencimento */
+
+let reminding = false;
+/** Só das 9h às 20h; 1 lembrete por vencimento; poucos por rodada e com pausa entre eles (protege o número). */
+export async function sendReminders({ perRun = 20, gapMs = 9000, anyHour = false } = {}) {
+  if (reminding) return 0;
+  const hour = Number(new Date().toLocaleString("en-US", { timeZone: TZ, hour: "2-digit", hour12: false }));
+  if (!anyHour && (hour < 9 || hour >= 20)) return 0;
+  reminding = true;
+  let sent = 0;
+  try {
+    const bots = await q(`SELECT b.id, b.partner_id AS "partnerId", b.instance_name AS "instanceName", b.settings, p.name AS "partnerName"
+      FROM whatsapp_bots b JOIN partners p ON p.id = b.partner_id
+      WHERE b.enabled AND b.status = 'connected' AND (b.settings -> 'renew' ->> 'enabled') = 'true' AND (b.settings -> 'renew' ->> 'reminder') = 'true'`);
+    for (const bot of bots) {
+      const rs = renewSettings(bot);
+      const days = Math.max(1, Math.min(10, Number(rs.reminderDays) || 2));
+      const due = await q(`SELECT id, name, phone, to_char(due_date, 'YYYY-MM-DD') AS "dueDate" FROM reseller_clients
+        WHERE partner_id = :partnerId AND NOT is_trial AND phone IS NOT NULL AND due_date = (now() AT TIME ZONE :tz)::date + :days
+          AND renew_reminded_for IS DISTINCT FROM due_date ORDER BY id LIMIT :limit`, { partnerId: bot.partnerId, tz: TZ, days, limit: perRun });
+      for (const c of due) {
+        const jid = jidOf(c.phone);
+        // Marca antes de enviar: se o envio falhar, não insiste (nada de mensagens repetidas).
+        await exec(`UPDATE reseller_clients SET renew_reminded_for = due_date WHERE id = :id`, { id: c.id });
+        if (!jid) continue;
+        const first = String(c.name || "").trim().split(/\s+/)[0];
+        await say(bot, jid, `Olá${first ? `, ${first}` : ""}! 👋 Passando para lembrar que a sua assinatura da *${bot.partnerName}* vence em *${brDate(c.dueDate)}*.\n\nPara renovar agora pelo Pix, responda *5*. 😉`);
+        sent += 1;
+        if (gapMs) await new Promise((res) => setTimeout(res, gapMs + Math.floor(Math.random() * gapMs)));
+      }
+    }
+  } finally { reminding = false; }
+  return sent;
+}
+
+/* ------------------------------------------------------------------ painel */
+
+export async function renewOverview(partnerId, bot) {
+  const [rows, stats] = await Promise.all([
+    q(`SELECT id, client_name AS "clientName", phone, mac, months, amount_cents AS "amountCents", status, line_status AS "lineStatus",
+         line_error AS "lineError", to_char(renewed_until, 'YYYY-MM-DD') AS "renewedUntil", paid_at AS "paidAt", created_at AS "createdAt"
+       FROM whatsapp_renewals WHERE partner_id = :partnerId ORDER BY created_at DESC LIMIT 30`, { partnerId }),
+    q(`SELECT count(*) FILTER (WHERE status = 'paid')::int AS paid, COALESCE(sum(amount_cents) FILTER (WHERE status = 'paid'), 0)::bigint AS cents,
+         count(*) FILTER (WHERE status = 'paid' AND line_status <> 'renewed')::int AS "lineTodo"
+       FROM whatsapp_renewals WHERE partner_id = :partnerId AND created_at >= date_trunc('month', now() AT TIME ZONE :tz) AT TIME ZONE :tz`, { partnerId, tz: TZ }),
+  ]);
+  const [tok] = bot ? await q(`SELECT mp_token_enc IS NOT NULL AS has FROM whatsapp_bots WHERE id = :id`, { id: bot.id }) : [];
+  return { settings: renewSettings(bot), hasMpToken: !!tok?.has, renewals: rows,
+    month: { paid: Number(stats[0]?.paid || 0), cents: Number(stats[0]?.cents || 0), lineTodo: Number(stats[0]?.lineTodo || 0) } };
+}
+
+async function checkMpToken(token) {
+  let res;
+  try { res = await mpFetch("https://api.mercadopago.com/users/me", { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) }); }
+  catch { throw new AppError(502, "MP_UNREACHABLE", "Não consegui falar com o Mercado Pago agora. Tente de novo em instantes."); }
+  if (!res.ok) throw new AppError(422, "MP_TOKEN_INVALID", "O Mercado Pago não aceitou esse Access Token. Use o Access Token de Produção (Mercado Pago → Suas integrações → Credenciais).");
+  const me = await res.json().catch(() => ({}));
+  return { account: me.nickname || me.email || null };
+}
+
+export async function saveRenewSettings(partnerId, botId, input, actor) {
+  const [b] = await q(`SELECT settings FROM whatsapp_bots WHERE id = :botId AND partner_id = :partnerId`, { botId, partnerId });
+  if (!b) throw new AppError(404, "NOT_FOUND", "Conecte o WhatsApp primeiro.");
+  const cur = { ...RENEW_DEFAULTS, ...(b.settings?.renew || {}) };
+  const next = { ...cur };
+  if (input.enabled !== undefined) next.enabled = !!input.enabled;
+  if (input.reminder !== undefined) next.reminder = !!input.reminder;
+  if (input.reminderDays !== undefined) next.reminderDays = input.reminderDays;
+  if (input.prices !== undefined) {
+    next.prices = {};
+    for (const m of PERIODS) { const v = Number(input.prices?.[m]); if (v > 0) next.prices[m] = Math.round(v); }
+  }
+  let account = null;
+  if (input.mpToken !== undefined) {
+    if (input.mpToken) {
+      ({ account } = await checkMpToken(input.mpToken));
+      await exec(`UPDATE whatsapp_bots SET mp_token_enc = :enc WHERE id = :id`, { id: botId, enc: encryptSecret(input.mpToken) });
+    } else await exec(`UPDATE whatsapp_bots SET mp_token_enc = NULL WHERE id = :id`, { id: botId });
+  }
+  await exec(`UPDATE whatsapp_bots SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{renew}', CAST(:r AS jsonb)), updated_at = now() WHERE id = :id`,
+    { id: botId, r: JSON.stringify(next) });
+  await audit({ actor, action: "whatsapp.renew.settings", entityType: "whatsapp_bot", entityId: botId,
+    metadata: { enabled: next.enabled, reminder: next.reminder, periods: Object.keys(next.prices), mpToken: input.mpToken === undefined ? "kept" : input.mpToken ? "set" : "removed" } });
+  return { account };
+}
+
+/** Revenda renovou a linha à mão no painel IPTV. */
+export async function markLineDone(partnerId, id, actor) {
+  const rows = await q(`UPDATE whatsapp_renewals SET line_status = 'renewed', line_error = NULL, updated_at = now()
+    WHERE id = :id AND partner_id = :partnerId AND status = 'paid' RETURNING id`, { id, partnerId });
+  if (!rows.length) throw new AppError(404, "NOT_FOUND", "Renovação paga não encontrada.");
+  await audit({ actor, action: "whatsapp.renewal.line_done", entityType: "whatsapp_renewal", entityId: id });
+  return { ok: true };
+}

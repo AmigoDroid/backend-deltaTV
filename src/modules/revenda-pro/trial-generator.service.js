@@ -155,7 +155,7 @@ export function withIdentity(url, who) {
 }
 
 function fill(template, vars, encode) {
-  return String(template ?? "").replace(/\{(mac|phone|name|hours|username|password|exp)\}/g, (_, k) => (encode ? encodeURIComponent(vars[k] ?? "") : String(vars[k] ?? "")));
+  return String(template ?? "").replace(/\{(mac|phone|name|hours|username|password|exp|months|days)\}/g, (_, k) => (encode ? encodeURIComponent(vars[k] ?? "") : String(vars[k] ?? "")));
 }
 
 /*
@@ -311,6 +311,37 @@ function mask(text, secrets = []) {
 
 /* ------------------------------------------------------------------ configuração por DNS */
 
+/**
+ * Renova a linha do cliente no painel IPTV pelo "link de renovação" do gerador (opcional, configurado pela revenda).
+ * Variáveis: {username} {password} {months} {days} {exp} (fim novo em segundos) {mac} {phone}.
+ * Devolve { status: "renewed" } quando o painel aceitou, { status: "manual" } quando não há link (a revenda renova à mão).
+ */
+export async function renewLine(partnerId, providerId, { username, password = "", months, until, mac = "", phone = "" }) {
+  if (!providerId || !username) return { status: "manual", reason: "Sem usuário da lista ligado a este cliente." };
+  let gen;
+  try { gen = await loadGenerator(partnerId, providerId); } catch { return { status: "manual", reason: "Este DNS não tem gerador configurado." }; }
+  const { cfg } = gen;
+  if (!cfg.renewUrl) return { status: "manual", reason: "O painel IPTV não tem link de renovação configurado." };
+  const exp = Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000);
+  const vars = { username, password, months: String(months), days: String(months * 30), exp: String(exp), mac, phone, name: "", hours: "" };
+  let headers = {};
+  if (cfg.renewHeaders) { try { headers = JSON.parse(fill(cfg.renewHeaders, vars, false)); } catch { return { status: "failed", reason: "Cabeçalhos da renovação inválidos." }; } }
+  const method = (cfg.renewMethod || (cfg.renewBody ? "POST" : "GET")).toUpperCase();
+  let body = null;
+  if (method !== "GET" && cfg.renewBody) {
+    body = fill(cfg.renewBody, vars, false);
+    if (!Object.keys(headers).some((h) => h.toLowerCase() === "content-type"))
+      headers["content-type"] = /^\s*[{[]/.test(body) ? "application/json" : "application/x-www-form-urlencoded";
+  }
+  let res;
+  try { res = await request({ method, url: fill(cfg.renewUrl, vars, true), headers, body }); }
+  catch (e) { return { status: "failed", reason: `O painel não respondeu (${e.message}).` }; }
+  let j = null; try { j = JSON.parse(res.text); } catch { /* resposta em texto */ }
+  const refused = j && (j.success === false || j.result === false || /^(error|erro|fail|failed)$/i.test(String(j.status ?? "")) || j.status === "STATUS_FAILURE");
+  if (res.status >= 400 || refused) return { status: "failed", reason: `O painel recusou a renovação (HTTP ${res.status})${panelSays(res.text) ? `: ${panelSays(res.text)}` : ""}.` };
+  return { status: "renewed" };
+}
+
 const VIEW = `g.id, g.provider_id AS "providerId", g.panel_type AS "panelType", g.hours, g.max_connections AS "maxConnections",
   g.daily_limit AS "dailyLimit", g.cooldown_days AS "cooldownDays", g.enabled, g.last_ok_at AS "lastOkAt", g.last_error AS "lastError",
   g.config_enc AS "configEnc", g.updated_at AS "updatedAt"`;
@@ -322,7 +353,9 @@ function publicView(row) {
   let host = "";
   try { host = new URL(cfg.url.replace(/\{[a-z]+\}/g, "x")).host; } catch { /* */ }
   return { ...rest, host, hasKey: !!cfg.apiKey, packageId: cfg.packageId || "", bouquets: cfg.bouquets || "", method: cfg.method || "",
-    message: cfg.message || "", hasHeaders: !!cfg.headers, body: cfg.body || "" };
+    message: cfg.message || "", hasHeaders: !!cfg.headers, body: cfg.body || "",
+    renew: { configured: !!cfg.renewUrl, host: (() => { try { return new URL(String(cfg.renewUrl).replace(/\{[a-z]+\}/g, "x")).host; } catch { return ""; } })(),
+      method: cfg.renewMethod || "", body: cfg.renewBody || "", hasHeaders: !!cfg.renewHeaders } };
 }
 
 async function providerOf(partnerId, providerId) {
@@ -362,7 +395,14 @@ export async function saveGenerator(partnerId, providerId, input, actor) {
     message: (input.message ?? old.message ?? "").trim(),
     headers: input.headers !== undefined ? (input.headers || "").trim() : old.headers || "",
     body: input.body !== undefined ? (input.body || "") : old.body || "",
+    // Renovação da linha (opcional): link da API do painel que estende a linha. "" apaga; ausente mantém.
+    renewUrl: input.renewUrl !== undefined ? (input.renewUrl || "").trim() : old.renewUrl || "",
+    renewMethod: input.renewMethod !== undefined ? (input.renewMethod || "") : old.renewMethod || "",
+    renewBody: input.renewBody !== undefined ? (input.renewBody || "") : old.renewBody || "",
+    renewHeaders: input.renewHeaders !== undefined ? (input.renewHeaders || "").trim() : old.renewHeaders || "",
   };
+  if (cfg.renewUrl) await assertPublicUrl(cfg.renewUrl.replace(/\{[a-z]+\}/g, "x"));
+  if (cfg.renewHeaders) { try { JSON.parse(cfg.renewHeaders.replace(/\{[a-z]+\}/g, "x")); } catch { throw new AppError(422, "TRIAL_BAD_HEADERS", "Os cabeçalhos da renovação precisam ser um JSON válido."); } }
   if (!cfg.url) throw new AppError(422, "TRIAL_URL_REQUIRED", "Informe o endereço (URL) da API do painel.");
   await assertPublicUrl(cfg.url.replace(/\{[a-z]+\}/g, "x"));
   if (type === "xui" && !cfg.apiKey) throw new AppError(422, "TRIAL_KEY_REQUIRED", "Informe a API Key do XUI.");

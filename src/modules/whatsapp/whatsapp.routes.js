@@ -3,6 +3,7 @@ import { z } from "zod";
 import { validate } from "../../shared/validate.js";
 import { actorOf } from "../../shared/audit.js";
 import * as bot from "./bot.service.js";
+import * as renew from "./renew.service.js";
 
 const noStore = (res) => res.set("Cache-Control", "no-store");
 
@@ -13,6 +14,15 @@ whatsappWebhook.post("/:botId/:secret", (req, res) => {
   if (!/^[0-9a-f-]{36}$/i.test(botId) || !/^[0-9a-f]{20,64}$/i.test(secret)) return res.status(404).end();
   res.status(200).json({ ok: true });
   bot.handleWebhook(botId, secret, req.body).catch((e) => console.warn("[whatsapp] webhook:", e.message));
+});
+
+/** Aviso do Mercado Pago sobre o Pix de uma renovação (o segredo na URL identifica a renovação; o status é conferido na API). */
+export const whatsappPix = Router();
+whatsappPix.post("/:id/:secret", (req, res) => {
+  const { id, secret } = req.params;
+  if (!/^[0-9a-f-]{36}$/i.test(id) || !/^[0-9a-f]{20,64}$/i.test(secret)) return res.status(404).end();
+  res.status(200).json({ ok: true });
+  renew.onPixWebhook(id, secret).catch((e) => console.warn("[whatsapp] pix:", e.message));
 });
 
 /** Painel Revenda Pro → WhatsApp (o partnerId vem sempre do token). */
@@ -31,3 +41,11 @@ whatsappPanel.post("/chats/:id/resume", validate({ params: z.object({ id: z.stri
   noStore(res).json(await bot.resumeChat(req.user.partnerId, req.valid.params.id)));
 whatsappPanel.post("/chats/:id/close", validate({ params: z.object({ id: z.string().uuid() }) }), async (req, res) =>
   noStore(res).json(await bot.closeChat(req.user.partnerId, req.valid.params.id)));
+whatsappPanel.put("/renew", validate({ body: z.object({
+  enabled: z.boolean().optional(), reminder: z.boolean().optional(), reminderDays: z.number().int().min(1).max(10).optional(),
+  prices: z.object({ 1: z.number().int().min(0).max(10_000_000).optional(), 3: z.number().int().min(0).max(10_000_000).optional(),
+    6: z.number().int().min(0).max(10_000_000).optional(), 12: z.number().int().min(0).max(10_000_000).optional() }).optional(),
+  mpToken: z.string().trim().max(200).regex(/^(|APP_USR-[A-Za-z0-9-]+|TEST-[A-Za-z0-9-]+)$/, "Access Token inválido: ele começa com APP_USR-").optional(),
+}).strict() }), async (req, res) => noStore(res).json(await bot.saveRenew(req.user.partnerId, req.valid.body, actorOf(req))));
+whatsappPanel.post("/renewals/:id/line-done", validate({ params: z.object({ id: z.string().uuid() }) }), async (req, res) =>
+  noStore(res).json(await renew.markLineDone(req.user.partnerId, req.valid.params.id, actorOf(req))));
