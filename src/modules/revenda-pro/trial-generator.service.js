@@ -447,11 +447,25 @@ export const logRun = (row) => sequelize.query(`INSERT INTO trial_generations (p
 export const note = (id, ok, error = null) => sequelize.query(`UPDATE trial_generators SET ${ok ? "last_ok_at = now(), last_error = NULL" : "last_error = :error"} WHERE id = :id`,
   { replacements: { id, error: error ? String(error).slice(0, 300) : null } }).catch(() => {});
 
+/**
+ * Cliente fictício e DIFERENTE a cada teste do gerador: painéis com "1 teste por número/aparelho" recusam identidade repetida
+ * (o erro de "limite" que acontecia quando o teste ia sempre igual). Mesmo formato de um pedido real:
+ * celular brasileiro com DDI (55 + DDD + 9 + 8 dígitos), MAC "local" (02:…, nunca de um fabricante) e nome.
+ */
+const DDDS = [11, 21, 31, 41, 51, 61, 71, 81, 85, 91];
+export function randomCheckIdentity() {
+  const ddd = DDDS[crypto.randomInt(DDDS.length)];
+  const phone = `55${ddd}9${String(crypto.randomInt(10_000_000, 100_000_000))}`;
+  const mac = ["02", ...Array.from(crypto.randomBytes(5), (b) => b.toString(16).padStart(2, "0"))].join(":").toUpperCase();
+  return { phone, mac, name: "TESTE DE CONEXAO DELTATV" };
+}
+
 /** Botão "Testar gerador": cria um teste de verdade no painel (sem ativar TV) e mostra o que foi lido. */
 export async function checkGenerator(partnerId, providerId, actor) {
   const { g, cfg } = await loadGenerator(partnerId, providerId);
+  const who = randomCheckIdentity();
   try {
-    const r = await callPanel(g.panelType, cfg, { hours: g.hours, maxConnections: g.maxConnections, name: "Teste do gerador" });
+    const r = await callPanel(g.panelType, cfg, { hours: g.hours, maxConnections: g.maxConnections, ...who });
     await note(g.id, true);
     await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, username: r.username, status: "ok", isCheck: true, createdBy: actor?.id || null });
     return { ok: true, username: r.username, passwordLength: r.password.length, raw: mask(r.raw, [r.password, cfg.apiKey]) };
