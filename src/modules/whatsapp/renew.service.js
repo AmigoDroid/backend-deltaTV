@@ -289,6 +289,37 @@ export async function checkRenewal(id) {
   return "pending";
 }
 
+/** Renova a linha no painel IPTV (link de renovação do gerador do DNS) e grava o resultado na renovação. */
+async function renewPanelLine(r, until) {
+  let line = { status: "manual", reason: "Cliente sem TV ligada." };
+  let username = "";
+  if (until && r.mac) {
+    const [a] = await q(`SELECT provider_id AS "providerId", credentials_enc AS enc FROM activations WHERE partner_id = :partnerId AND upper(trim(mac)) = upper(:mac)
+      AND status <> 'revoked' AND credentials_enc IS NOT NULL ORDER BY activated_at DESC LIMIT 1`, { partnerId: r.partner_id, mac: r.mac });
+    if (a) {
+      let creds = {};
+      try { creds = JSON.parse(decryptSecret(a.enc)); } catch { /* */ }
+      username = creds.username || "";
+      line = await renewLine(r.partner_id, a.providerId, { username, password: creds.password || "", months: r.months, until, mac: r.mac, phone: r.phone || "" })
+        .catch((e) => ({ status: "failed", reason: e.message }));
+    } else line = { status: "manual", reason: "A TV deste cliente não tem usuário e senha de lista salvos." };
+  }
+  await exec(`UPDATE whatsapp_renewals SET line_status = :s, line_error = :e, updated_at = now() WHERE id = :id`,
+    { id: r.id, s: line.status, e: line.status === "renewed" ? null : (line.reason || "").slice(0, 300) });
+  return { line, username };
+}
+
+/** Tenta de novo renovar a linha de um pagamento já recebido (ex.: depois de configurar o link de renovação). Não cobra nem muda o vencimento. */
+export async function retryPanelLine(id) {
+  const r = await renewalRow(id);
+  if (!r) throw new AppError(404, "NOT_FOUND", "Renovação não encontrada.");
+  if (r.status !== "paid") throw new AppError(409, "RENEW_NOT_PAID", "Esta renovação ainda não foi paga.");
+  if (r.line_status === "renewed") return { status: "renewed", already: true };
+  const until = !r.renewed_until ? null : typeof r.renewed_until === "string" ? r.renewed_until.slice(0, 10) : new Date(r.renewed_until).toISOString().slice(0, 10);
+  const { line } = await renewPanelLine(r, until);
+  return line;
+}
+
 async function applyPaid(r) {
   // Só uma vez: quem conseguir trocar pending -> paid aplica a renovação.
   const won = await q(`UPDATE whatsapp_renewals SET status = 'paid', paid_at = now(), updated_at = now() WHERE id = :id AND status = 'pending' RETURNING id`, { id: r.id });
@@ -307,21 +338,7 @@ async function applyPaid(r) {
     metadata: { renewalId: r.id, months: r.months, amountCents: r.amount_cents, until } });
 
   // Linha no painel IPTV.
-  let line = { status: "manual", reason: "Cliente sem TV ligada." };
-  let username = "";
-  if (until && r.mac) {
-    const [a] = await q(`SELECT provider_id AS "providerId", credentials_enc AS enc FROM activations WHERE partner_id = :partnerId AND upper(trim(mac)) = upper(:mac)
-      AND status <> 'revoked' AND credentials_enc IS NOT NULL ORDER BY activated_at DESC LIMIT 1`, { partnerId: r.partner_id, mac: r.mac });
-    if (a) {
-      let creds = {};
-      try { creds = JSON.parse(decryptSecret(a.enc)); } catch { /* */ }
-      username = creds.username || "";
-      line = await renewLine(r.partner_id, a.providerId, { username, password: creds.password || "", months: r.months, until, mac: r.mac, phone: r.phone || "" })
-        .catch((e) => ({ status: "failed", reason: e.message }));
-    }
-  }
-  await exec(`UPDATE whatsapp_renewals SET line_status = :s, line_error = :e, updated_at = now() WHERE id = :id`,
-    { id: r.id, s: line.status, e: line.status === "renewed" ? null : (line.reason || "").slice(0, 300) });
+  const { line, username } = await renewPanelLine(r, until);
 
   if (r.instanceName && r.jid) {
     await say({ instanceName: r.instanceName }, r.jid, until
