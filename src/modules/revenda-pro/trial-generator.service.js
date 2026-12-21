@@ -134,6 +134,26 @@ const form = (obj) => new URLSearchParams(Object.entries(obj).flatMap(([k, v]) =
 const randUser = () => `dtv${crypto.randomInt(10_000_000, 99_999_999)}`;
 const randPass = () => crypto.randomBytes(12).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 10).padEnd(10, "7");
 
+/* Identificação do cliente para os links de chatbot: telefone só com dígitos (com DDI 55 quando vier sem) e MAC. */
+export function chatbotIdentity({ phone, mac, name } = {}) {
+  const out = {};
+  let digits = String(phone || "").replace(/\D/g, "");
+  if (digits.length === 10 || digits.length === 11) digits = `55${digits}`;
+  if (digits.length >= 10) out.phone = digits;
+  if (mac) out.mac = String(mac).toUpperCase();
+  if (name && !/^Teste DeltaTV$/i.test(name)) out.name = String(name).slice(0, 60);
+  out.app = "DeltaTV";
+  return out;
+}
+/* Acrescenta phone/mac/app ao link sem sobrescrever o que o revendedor já colocou nele. */
+export function withIdentity(url, who) {
+  try {
+    const u = new URL(url);
+    for (const k of ["phone", "mac", "app"]) if (who[k] && !u.searchParams.has(k)) u.searchParams.set(k, who[k]);
+    return u.href;
+  } catch { return url; }
+}
+
 function fill(template, vars, encode) {
   return String(template ?? "").replace(/\{(mac|phone|name|hours|username|password|exp)\}/g, (_, k) => (encode ? encodeURIComponent(vars[k] ?? "") : String(vars[k] ?? "")));
 }
@@ -224,12 +244,15 @@ async function callPanelOnce(type, cfg, { hours, maxConnections, mac = "", phone
     let j = null; try { j = JSON.parse(res.text); } catch { /* */ }
     if (j && j.result === false) throw new AppError(502, "TRIAL_PANEL_REFUSED", `O Xtream UI recusou: ${String(j.error || "sem detalhe").slice(0, 160)}. Confira se o IP da VPS está liberado na API.`);
   } else if (type === "chatbot") {
-    const url = fill(cfg.url, vars, true);
+    // Quem pediu o teste vai junto, nos nomes que esses painéis leem (phone=5511999999999, mac=AA:BB:…), no link e no corpo.
+    // Sem isso o painel não sabe quem é o cliente e conta todos os pedidos da VPS como um só aparelho ("limite desta rede").
+    const who = chatbotIdentity({ phone, mac, name });
+    const url = withIdentity(fill(cfg.url, vars, true), who);
     const message = cfg.message || "teste";
     // Formato dos apps de resposta automática do WhatsApp, que estes links de painel costumam esperar.
     // O "remetente" precisa ser único por cliente: painéis com "1 teste por número" recusariam um remetente fixo.
-    const botBody = JSON.stringify({ appPackageName: "tkstudio.autoresponderforwa", messengerPackageName: "com.whatsapp",
-      query: { sender: phone || (mac ? `DeltaTV ${mac}` : `DeltaTV ${crypto.randomBytes(3).toString("hex")}`), message, isGroup: false, groupParticipant: "", ruleId: 1, isTestMessage: false } });
+    const botBody = JSON.stringify({ ...who, appPackageName: "tkstudio.autoresponderforwa", messengerPackageName: "com.whatsapp",
+      query: { sender: who.phone || (mac ? `DeltaTV ${mac}` : `DeltaTV ${crypto.randomBytes(3).toString("hex")}`), message, isGroup: false, groupParticipant: "", ruleId: 1, isTestMessage: false } });
     const method = cfg.method || "auto";
     if (method === "GET") res = await request({ method: "GET", url });
     else {
@@ -272,7 +295,7 @@ async function callPanelOnce(type, cfg, { hours, maxConnections, mac = "", phone
   // Limite por rede/IP: todos os testes saem do servidor DeltaTV (um IP só), então o painel precisa liberar esse IP.
   if (res.status >= 400 && /\b(rede|ip|network|endere[cç]o)\b/i.test(said)) {
     const ip = await publicServerIp().catch(() => "");
-    throw new AppError(429, "TRIAL_PANEL_NETWORK_LIMIT", `O painel IPTV limita testes por rede (IP) e todos os testes do DeltaTV saem do mesmo servidor${ip ? ` (IP ${ip})` : ""}. No painel IPTV, libere esse IP ou aumente o limite de testes por rede.${why}`);
+    throw new AppError(429, "TRIAL_PANEL_NETWORK_LIMIT", `O painel IPTV barrou por "limite desta rede": ele achou que o pedido veio de um aparelho que já pegou teste. O DeltaTV envia o número do WhatsApp/MAC do cliente; se continuar, peça ao dono do painel para liberar o servidor do DeltaTV${ip ? ` (IP ${ip})` : ""} ou contar o limite pelo número do cliente.${why}`);
   }
   if (res.status === 401 || res.status === 403) throw new AppError(502, "TRIAL_PANEL_AUTH", `O painel recusou o acesso: confira o token/API Key (e, no Xtream UI, o IP liberado).${why}`, { raw: mask(res.text) });
   if (res.status === 429) throw new AppError(429, "TRIAL_PANEL_LIMIT", `O painel IPTV limitou os testes agora (intervalo entre testes, limite do dia ou créditos).${why}`, { raw: mask(res.text) });

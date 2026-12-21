@@ -16,3 +16,17 @@ test("não inventa credenciais quando a resposta não tem", () => {
   assert.equal(p("Passo 1: abra o app. Login realizado"), null);
   assert.equal(p('{"ok":true,"msg":"Teste gerado"}'), null);
 });
+
+test("link de chatbot recebe o número e o MAC do cliente (phone/mac) sem apagar o que já está no link", async () => {
+  const { chatbotIdentity, withIdentity } = await import("../../src/modules/revenda-pro/trial-generator.service.js");
+  const who = chatbotIdentity({ phone: "(85) 98822-0145", mac: "aa:bb:cc:00:34:01" });
+  assert.equal(who.phone, "5585988220145");
+  assert.equal(who.mac, "AA:BB:CC:00:34:01");
+  assert.equal(chatbotIdentity({ phone: "5585988220145@s.whatsapp.net" }).phone, "5585988220145");
+  const url = new URL(withIdentity("https://painel.exemplo/api/chatbot/t/TOKEN?format=json", who));
+  assert.equal(url.searchParams.get("phone"), "5585988220145");
+  assert.equal(url.searchParams.get("mac"), "AA:BB:CC:00:34:01");
+  assert.equal(url.searchParams.get("format"), "json");
+  const kept = new URL(withIdentity("https://painel.exemplo/t/X?phone=111", who));
+  assert.equal(kept.searchParams.get("phone"), "111");
+});
