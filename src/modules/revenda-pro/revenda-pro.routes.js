@@ -28,6 +28,7 @@ import { paymentBody } from "./network.routes.js";
 import { listDownloads } from "../downloads/download.service.js";
 import { panelState, canBuyCredits } from "./panel.policy.js";
 import * as svc from "./revenda-pro.service.js";
+import * as appRenew from "../whatsapp/app-renew.service.js";
 import * as tickets from "./tickets.service.js";
 import * as invites from "./invite.service.js";
 import * as reseller from "../devices/reseller-devices.service.js";
@@ -101,6 +102,18 @@ async (req, res) => {
   }
   noStore(res).json(out);
 });
+/* "Cobrar na TV": a revenda escolhe o plano e a TV do cliente abre a tela com o QR (renovação pelo app ligada na rede). */
+const chargeParams = z.object({ id: z.string().uuid() });
+const chargeIdParams = z.object({ id: z.string().uuid(), chargeId: z.string().uuid() });
+router.get("/clients/:id/app-charge", validate({ params: chargeParams }),
+  async (req, res) => noStore(res).json(await appRenew.panelChargeOptions(req.user.partnerId, req.valid.params.id)));
+router.post("/clients/:id/app-charge", pixCreateLimiter, noImpersonation,
+  validate({ params: chargeParams, body: z.object({ option: z.number().int().min(0).max(20) }).strict() }),
+  async (req, res) => noStore(res).status(201).json(await appRenew.panelCharge(req.user.partnerId, req.valid.params.id, req.valid.body.option, actorOf(req))));
+router.get("/clients/:id/app-charge/:chargeId", pixReadLimiter, validate({ params: chargeIdParams }),
+  async (req, res) => noStore(res).json(await appRenew.panelChargeStatus(req.user.partnerId, req.valid.params.id, req.valid.params.chargeId)));
+router.delete("/clients/:id/app-charge/:chargeId", noImpersonation, validate({ params: chargeIdParams }),
+  async (req, res) => noStore(res).json(await appRenew.panelChargeCancel(req.user.partnerId, req.valid.params.id, req.valid.params.chargeId, actorOf(req))));
 router.use("/clients", clientsRoutes);
 
 /* ---------- Rede de revendas e créditos ---------- */
