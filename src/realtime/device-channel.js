@@ -182,7 +182,8 @@ function coalesced(hint) {
 export function broadcastDeviceHint({ topic = 'devices', activationId = null, deviceId = null, partnerId = null, providerId = null, codeId = null, message = null, expiresAt = null, priority = null } = {}, propagate = true) {
   // The notification is a hint, never an authorization or a copy of a list.
   const topicKey = String(topic).slice(0, 32);
-  if (coalesced({ topic: topicKey, activationId, partnerId, codeId, providerId })) return;
+  // deviceId entra na conta: aviso dirigido a UMA TV (pelo MAC) nunca é descartado como "repetido".
+  if (coalesced({ topic: topicKey, activationId, deviceId, partnerId, codeId, providerId })) return;
   sequence++;
   const hint = { seq: sequence, topic: String(topic).slice(0, 32), activationId, deviceId, partnerId,
     providerId: topic === 'dns-failover' ? providerId : null,
