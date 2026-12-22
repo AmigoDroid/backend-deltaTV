@@ -50,8 +50,10 @@ export function buildListSql({ partnerId, q, filter = "all", limit, offset, onli
   }
   const search = text ? `AND (${conds.join(" OR ")})` : "";
 
-  // Presença: só vale para TVs que já têm aparelho registrado (devices.last_seen_at dentro da janela).
-  const seen = `EXISTS (SELECT 1 FROM devices pd WHERE pd.id = act.device_id AND pd.last_seen_at >= now() - (:win * interval '1 second'))`;
+  // Presença: aparelho da lista OU, no cadastro sem lista (apagada/ainda não enviada), o aparelho com o mesmo MAC
+  // (ex.: MSX ligado na tela do QR) — devices.last_seen_at dentro da janela.
+  const seen = `EXISTS (SELECT 1 FROM devices pd WHERE (pd.id = act.device_id OR (act.device_id IS NULL AND pd.mac = upper(trim(k.mac))))
+    AND pd.last_seen_at >= now() - (:win * interval '1 second'))`;
   const presence = online === "true" ? `AND ${seen}` : online === "false" ? `AND NOT ${seen}` : "";
   const from = `
     FROM keys k
