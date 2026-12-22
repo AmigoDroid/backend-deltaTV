@@ -74,7 +74,7 @@ export function buildListSql({ partnerId, q, filter = "all", limit, offset, onli
     rowsSql: `${cte}
       SELECT k.mac, c.id AS client_id, c.device_id AS linked_device_id, act.device_id AS activation_device_id, c.name, c.phone, c.address, c.price_cents, c.notes,
              to_char(c.due_date, 'YYYY-MM-DD') AS due_date, (c.due_date - ${TODAY}) AS days_left,
-             COALESCE(c.is_trial, false) AS is_trial, c.trial_ends_at, c.trial_converted_at,
+             COALESCE(c.is_trial, false) AS is_trial, c.trial_ends_at, c.trial_converted_at, c.created_at AS client_since,
              act.id AS activation_id, act.status AS activation_status, act.activated_at,
              l.status AS license_status, l.expires_at AS license_expires_at
       ${from}

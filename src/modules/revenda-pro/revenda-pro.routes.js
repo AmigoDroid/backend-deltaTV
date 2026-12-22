@@ -1,4 +1,5 @@
 import { resolvePairing } from "../devices/registration.service.js";
+import { decryptSecret } from "../../shared/crypto.js";
 import { latestVersions } from "../store/app-update.service.js";
 import { Router } from "express";
 import { z } from "zod";
@@ -96,11 +97,21 @@ async (req, res) => {
   const ids = [...new Set(out.data.map((r) => r.deviceId).filter(Boolean))];
   const rows = ids.length ? await Device.findAll({ where: { id: ids }, attributes: ["id", "platform", "lastSeenAt", "appVersion"] }) : [];
   const by = new Map(rows.map((d) => [d.id, d]));
+  // Detalhes da lista de cada TV: servidor (DNS), código e o usuário no painel IPTV (a senha nunca sai daqui).
+  const actIds = [...new Set(out.data.map((r) => r.device?.activationId).filter(Boolean))];
+  const acts = actIds.length ? await sequelize.query(`SELECT a.id, pr.name AS provider, pc.code, a.credentials_enc AS cred, a.playlist_name AS "playlistName"
+      FROM activations a LEFT JOIN partner_providers pr ON pr.id = a.provider_id LEFT JOIN partner_codes pc ON pc.id = a.partner_code_id
+      WHERE a.id IN (:ids) AND a.partner_id = :p`, { replacements: { ids: actIds, p: req.user.partnerId }, type: QueryTypes.SELECT }) : [];
+  const listOf = new Map(acts.map((a) => {
+    let username = null;
+    try { username = a.cred ? JSON.parse(decryptSecret(a.cred)).username || null : null; } catch { username = null; }
+    return [String(a.id), { provider: a.provider || null, code: a.code || null, username, playlistName: a.playlistName || null }];
+  }));
   for (const r of out.data) {
     if (!r.device) continue;
     const d = by.get(r.deviceId);
     const live = r.device.activationId ? liveForDevice(r.device.activationId) : null;
-    Object.assign(r.device, { id: r.device.activationId, platform: d?.platform ?? null, appVersion: d?.appVersion ?? null, online: d ? Boolean(presenceOf(d.id, d.lastSeenAt).online) : false, playing: live?.playback?.title ?? null });
+    Object.assign(r.device, { ...(listOf.get(String(r.device.activationId)) || {}), id: r.device.activationId, platform: d?.platform ?? null, appVersion: d?.appVersion ?? null, lastSeenAt: d?.lastSeenAt ?? null, online: d ? Boolean(presenceOf(d.id, d.lastSeenAt).online) : false, playing: live?.playback?.title ?? null });
   }
   // Versão mais nova de cada app na Loja: o painel marca as TVs com o app desatualizado.
   noStore(res).json({ ...out, latestVersions: await latestVersions().catch(() => ({})) });

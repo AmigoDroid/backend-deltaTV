@@ -26,7 +26,7 @@ export function rowView(r) {
     mac: String(r.mac).trim(), clientId: r.client_id ?? null, deviceId: r.linked_device_id ?? r.activation_device_id ?? null,
     name: r.name ?? null, phone: r.phone ?? null, address: r.address ?? null, notes: r.notes ?? null,
     priceCents: r.price_cents ?? null, dueDate: r.due_date ?? null, daysLeft: r.days_left == null ? null : Number(r.days_left),
-    isTrial: !!r.is_trial, trialEndsAt: r.trial_ends_at ?? null, trialConvertedAt: r.trial_converted_at ?? null,
+    isTrial: !!r.is_trial, trialEndsAt: r.trial_ends_at ?? null, trialConvertedAt: r.trial_converted_at ?? null, clientSince: r.client_since ?? null,
     device: r.activation_status ? {
       activationId: r.activation_id, status: r.activation_status, activatedAt: r.activated_at,
       licenseStatus: r.license_status ?? null, licenseExpiresAt: expires,
@@ -56,7 +56,11 @@ export async function summary(partnerId) {
   const [t] = await sql(
     `SELECT count(*)::int AS n FROM trial_generations WHERE partner_id = :partnerId AND status = 'ok' AND NOT is_check
        AND created_at >= date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo'`, { partnerId }).catch(() => [{ n: 0 }]);
-  return { clients: Number(r.clients), overdue: Number(r.overdue), dueSoon: Number(r.due_soon), dueSoonDays: DUE_SOON_DAYS, monthlyCents: Number(r.monthly_cents),
+  // TVs desta revenda: ativas e quantas estão ligadas agora (vistas nos últimos 90 s)
+  const [tv] = await sql(`SELECT count(DISTINCT a.device_id)::int AS tvs,
+      count(DISTINCT a.device_id) FILTER (WHERE d.last_seen_at >= now() - interval '90 seconds')::int AS online
+    FROM activations a JOIN devices d ON d.id = a.device_id WHERE a.partner_id = :partnerId AND a.status = 'active'`, { partnerId }).catch(() => [{ tvs: 0, online: 0 }]);
+  return { tvs: Number(tv?.tvs || 0), online: Number(tv?.online || 0), clients: Number(r.clients), overdue: Number(r.overdue), dueSoon: Number(r.due_soon), dueSoonDays: DUE_SOON_DAYS, monthlyCents: Number(r.monthly_cents),
     trials: { active: Number(r.trials_active), ended: Number(r.trials_ended), month: Number(t?.n || 0), convertedMonth: Number(r.converted_month) } };
 }
 
