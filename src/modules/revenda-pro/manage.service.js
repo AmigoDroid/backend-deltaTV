@@ -3,7 +3,7 @@ import { sequelize, Partner, PartnerProvider, PartnerCode, Activation, AdminUser
 import { alertLater, credits as nCredits, day, money, months as nMonths } from "../notifications/alerts.service.js";
 import { AppError, notFound } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
-import { hashPassword } from "../../shared/crypto.js";
+import { hashPassword, verifyPassword } from "../../shared/crypto.js";
 import { creditMove, creditBalanceOf } from "../credits/credit-ledger.js";
 import { revokeAllSessions } from "../auth/auth.service.js";
 import { disconnectAdminUser, disconnectPartner, broadcastChange } from "../../realtime/socket.js";
@@ -131,6 +131,34 @@ export async function updateAccount(id, { name, email, phone }, actor, scope) {
   });
   invalidate();
   return accountDetail(id, scope);
+}
+
+/** Configurações > Meus dados: a própria revenda edita nome, telefone e e-mail de acesso (este pede a senha atual). */
+export async function updateSelf(partnerId, userId, { name, phone, email, currentPassword }, actor) {
+  await sequelize.transaction(async (transaction) => {
+    const p = await Partner.findByPk(partnerId, { transaction, lock: transaction.LOCK.UPDATE });
+    const user = await AdminUser.findByPk(userId, { transaction, lock: transaction.LOCK.UPDATE });
+    if (!p || !user || user.partnerId !== partnerId) throw notFound("Conta");
+    const patch = {};
+    if (name) Object.assign(patch, { name, contactName: name });
+    if (phone !== undefined) patch.contactPhone = phone || null;
+    const value = email?.toLowerCase();
+    const emailChanged = value && value !== user.email.toLowerCase();
+    if (emailChanged) {
+      if (!currentPassword || !(await verifyPassword(currentPassword, user.passwordHash))) throw new AppError(400, "INVALID_CREDENTIALS", "Senha atual incorreta.");
+      const taken = await select(`SELECT 1 FROM admin_users WHERE lower(email)=:value AND id<>:me LIMIT 1`, { value, me: userId }, transaction);
+      if (taken.length) throw new AppError(409, "EMAIL_IN_USE", "Já existe uma conta com este e-mail.");
+      patch.contactEmail = value;
+    }
+    if (Object.keys(patch).length) await p.update(patch, { transaction });
+    const u = {};
+    if (name) u.name = name;
+    if (emailChanged) u.email = value;
+    if (Object.keys(u).length) await user.update(u, { transaction });
+    await audit({ actor, action: "revenda.self.update", entityType: "partner", entityId: partnerId, metadata: { fields: [...Object.keys(patch), ...(emailChanged ? ["loginEmail"] : [])] }, transaction });
+  });
+  invalidate();
+  return { ok: true };
 }
 
 export async function setPassword(id, password, actor, scope) {

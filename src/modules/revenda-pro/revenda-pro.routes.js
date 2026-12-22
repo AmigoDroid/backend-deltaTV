@@ -1,5 +1,6 @@
 import { resolvePairing } from "../devices/registration.service.js";
 import * as tvAccess from "./tv-access.service.js";
+import { updateSelf } from "./manage.service.js";
 import { decryptSecret } from "../../shared/crypto.js";
 import { latestVersions } from "../store/app-update.service.js";
 import { Router } from "express";
@@ -72,7 +73,20 @@ const noImpersonation = (req, _res, next) => {
   next();
 };
 
-router.get("/me", async (req, res) => noStore(res).json(await svc.overview(req.user.partnerId)));
+const meOf = async (req) => {
+  const [u] = await sequelize.query(`SELECT email FROM admin_users WHERE id = :id`, { replacements: { id: req.user.id }, type: QueryTypes.SELECT });
+  return { ...(await svc.overview(req.user.partnerId)), loginEmail: u?.email ?? null };
+};
+router.get("/me", async (req, res) => noStore(res).json(await meOf(req)));
+router.patch("/me", profileSensitiveLimiter, noImpersonation, validate({ body: z.object({
+  name: z.string().trim().min(2).max(160).optional(),
+  phone: z.string().trim().max(40).optional(),
+  email: z.string().trim().email().max(200).optional(),
+  currentPassword: z.string().max(128).optional(),
+}).strict() }), async (req, res) => {
+  await updateSelf(req.user.partnerId, req.user.id, req.valid.body, actorOf(req));
+  noStore(res).json(await meOf(req));
+});
 // Aplicativos DeltaTV publicados no admin (mesmo catálogo dos outros painéis), só leitura.
 router.get("/app-downloads", validate({ query: z.object({ ...pageQuery, q: z.string().trim().max(60).optional() }) }), async (req, res) =>
   noStore(res).json(await listDownloads(req.valid.query)));
