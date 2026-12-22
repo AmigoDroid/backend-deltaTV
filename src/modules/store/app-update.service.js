@@ -35,7 +35,9 @@ export function compareVersions(a, b) {
 export async function latestStoreApp(platform) {
   const list = await StoreApp.findAll({ where: { platform, published: true, version: { [Op.ne]: null } },
     order: [["featured", "DESC"], ["sortOrder", "ASC"], ["updatedAt", "DESC"]] });
-  const usable = list.filter((a) => versionParts(a.version).length && (a.fileName || a.externalUrl));
+  // Celular nunca recebe uma versão marcada "-tv" (APK de TV publicado por engano no sistema Android).
+  const usable = list.filter((a) => versionParts(a.version).length && (a.fileName || a.externalUrl)
+    && !(platform === "android" && /-tv\b/i.test(a.version)));
   return usable.find((a) => a.featured) || usable.find((a) => /delta\s*tv/i.test(a.name || "")) || usable[0] || null;
 }
 
