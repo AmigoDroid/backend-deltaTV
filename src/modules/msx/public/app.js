@@ -8,7 +8,7 @@
 
   /* ---------- utilidades ---------- */
   function load() { try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch (_) { return null; } }
-  function save(v) { S.auth = v; try { if (v) localStorage.setItem(KEY, JSON.stringify(v)); else localStorage.removeItem(KEY); } catch (_) {} }
+  function save(v) { S.auth = v; if (!v) S.failedSaved = false; try { if (v) localStorage.setItem(KEY, JSON.stringify(v)); else localStorage.removeItem(KEY); } catch (_) {} }
   /* ID do aparelho (gera o MAC virtual). Guardado no localStorage E num cookie (o cookie vale para http e https do mesmo
      endereço). Se a TV apagou tudo, o servidor reconhece a TV e devolve o MESMO ID (ver identity()): um MAC por TV. */
   var DID_KEY = "deltatv-msx-device-v1", DID_COOKIE = "dtv_msx_did", DID = null, IDSRC = "";
@@ -990,24 +990,24 @@
   /* ---------- ativação pelo QR (igual Roku/Android) ---------- */
   var PR = { token: null, timer: null, t0: 0, busy: false, again: false, mac: "", inst: "", exp: 0 };
   function pairStart() {
-    clearTimeout(PR.timer); $("pair-status").textContent = "Gerando o QR..."; $("pair-spin").style.display = "";
+    clearTimeout(PR.timer); if (!S.failedSaved) $("pair-status").textContent = "Gerando o QR..."; $("pair-spin").style.display = "";
     api("/register", { method: "POST", body: { deviceId: deviceId(), tv: TV } }).then(function (d) {
-      if (S.screen !== "login" || (S.auth && S.auth.refreshToken)) return;
+      if (S.screen !== "login" || (S.auth && S.auth.refreshToken && !S.failedSaved)) return;
       PR.mac = d.mac; PR.inst = d.installationId; $("pair-mac").textContent = d.mac;
       if (d.pairing) {
         PR.token = d.pairing.registrationToken; PR.exp = Date.parse(d.pairing.expiresAt) || 0; PR.t0 = new Date().getTime();
         $("pair-qr").src = d.pairing.qr; $("pair-spin").style.display = "none";
-        $("pair-status").textContent = d.trial && d.trial.active ? "Aguardando a revenda liberar a lista..." : "Aguardando a revenda liberar a lista...";
-        pairSchedule();
-      } else { $("pair-spin").style.display = "none"; $("pair-status").textContent = "Esta TV já tem lista. Entre com seus dados ao lado."; }
-      rtRestart();
+        if (S.failedSaved) { $("pair-status").textContent = S.failMsg || ""; }
+        else { $("pair-status").textContent = "Aguardando a revenda liberar a lista..."; pairSchedule(); }
+      } else { $("pair-spin").style.display = "none"; $("pair-status").textContent = S.failedSaved ? (S.failMsg || "") : "Esta TV já tem lista. Entre com seus dados ao lado."; }
+      if (!(RT.ws && RT.authed)) rtRestart();
     }).catch(function (e) { $("pair-status").textContent = "Não foi possível gerar o QR (" + e.message + "). Tentando de novo..."; PR.timer = setTimeout(pairStart, 15000); });
   }
   function pairNext() { var el = new Date().getTime() - PR.t0; return el < 120000 ? 3000 : el < 300000 ? 5000 : el < 900000 ? 10000 : 30000; }
   function pairSchedule() { clearTimeout(PR.timer); PR.timer = setTimeout(pairPoll, pairNext()); }
   function pairStop() { clearTimeout(PR.timer); PR.token = null; }
   function pairPoll() {
-    if (S.screen !== "login" || !PR.token) return;
+    if (S.screen !== "login" || !PR.token || S.failedSaved) return;
     if (PR.busy) { PR.again = true; return; }
     if (PR.exp && new Date().getTime() > PR.exp - 5000) { pairStart(); return; }
     PR.busy = true;
@@ -1083,13 +1083,13 @@
     if (t === "devices" || t === "activations" || t === "session" || t === "reconnect") {
       if (S.screen === "login") {
         /* lista guardada com erro (ex.: usuário recusado) e a revenda mexeu nela: tenta abrir de novo */
-        if (S.auth && S.auth.refreshToken && !$("retry").classList.contains("hidden")) { clearTimeout(RT.again); RT.again = setTimeout(resume, 1500); return; }
+        if (S.failedSaved) { if (t !== "reconnect") { clearTimeout(RT.again); RT.again = setTimeout(resume, 1500); } return; }
         pairPoll(); return;
       }
       if (logged() && t !== "reconnect") sessionCheck();
       return;
     }
-    if (/^dns-/.test(t) && S.screen === "login" && S.auth && S.auth.refreshToken && !$("retry").classList.contains("hidden")) { clearTimeout(RT.again); RT.again = setTimeout(resume, 1500); return; }
+    if (/^dns-/.test(t) && S.screen === "login" && S.failedSaved) { clearTimeout(RT.again); RT.again = setTimeout(resume, 1500); return; }
     if (!logged()) return;
     if (t === "expiry-notice") { setTimeout(checkNotices, targeted ? 500 + Math.random() * 1100 : 3000 + Math.random() * 24000); return; }
     if (t === "renew-charge") { checkNotices(true); return; }
@@ -1285,7 +1285,9 @@
       /* o MAC continua na tela (a revenda corrige pelo MAC: "Trocar acesso") e o canal em tempo real fica ligado:
          quando a revenda corrigir, a TV tenta de novo sozinha */
       $("pair-mac").textContent = macOf(S.auth.installationId) || PR.mac || "--:--:--:--:--:--";
-      rtRestart();
+      S.failMsg = $("pair-status").textContent; S.failedSaved = true;
+      pairStart(); /* o QR é só o MAC da TV: aparece sempre (sem ficar consultando o registro) */
+      if (!(RT.ws && RT.authed)) rtRestart(); /* já conectado pelo MAC: só espera o aviso da revenda */
     }
   }
   /* "Apagar esta lista e mostrar o QR": apaga no servidor (como em Ajustes) e volta ao QR */
@@ -1299,7 +1301,7 @@
       S.removing = false; $("pair-status").textContent = "Não foi possível apagar agora (" + e.message + "). Tente de novo.";
     });
   }
-  function resume() { if (!(S.auth && S.auth.refreshToken) || S.removing) return; $("retry").classList.add("hidden"); $("drop-list").classList.add("hidden"); $("login-error").textContent = "Conectando..."; refresh().then(openMain).then(function () { $("login-error").textContent = ""; }).catch(startError); }
+  function resume() { if (!(S.auth && S.auth.refreshToken) || S.removing) return; S.failedSaved = false; $("retry").classList.add("hidden"); $("drop-list").classList.add("hidden"); $("login-error").textContent = "Conectando..."; refresh().then(openMain).then(function () { $("login-error").textContent = ""; }).catch(startError); }
   function doLogin() {
     $("login-error").textContent = "Conectando...";
     api("/login", { method: "POST", body: { code: $("partner-code").value.trim(), username: $("username").value.trim(), password: $("password").value, deviceId: deviceId(), tv: TV } }).then(function (d) {
@@ -1353,7 +1355,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.25.3";
+  var APPV = "1.25.4";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
@@ -1409,7 +1411,7 @@
   function clearLocal() {
     try { localStorage.removeItem(favKey()); } catch (_) {}
     S.mem = {}; S.rows = []; S.previewItem = null; S.cfg = null; $("partner-code").value = $("username").value = $("password").value = "";
-    clearTimeout(RT.again); save(null); rtStop(); toLogin("Lista apagada. Leia o QR para receber uma nova lista."); rtRestart();
+    clearTimeout(RT.again); S.failedSaved = false; save(null); rtStop(); toLogin("Lista apagada. Leia o QR para receber uma nova lista."); rtRestart();
     setTimeout(function () { S.removing = false; }, 3000);
   }
   function closeConfirm() { $("confirm").classList.add("hidden"); focusSoon(ask.from); }
