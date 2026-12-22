@@ -390,7 +390,9 @@ export async function configureDeviceByAdmin(deviceId, input, actor, scope = {})
 
 async function configurePartnerList(device, input, actor, scope = {}) {
   // Valida código + usuário/senha no provedor (rede) e identifica o parceiro. Sem travas.
-  const prepared = await preparePartnerActivation({ ...input, web: device.platform === "web" });
+  // HTTPS automático só para o app Web do navegador. O MSX (mesmo quando a TV não foi identificada e fica como "web")
+  // toca a lista pelo http:// do provedor: validar por https:// falhava em painel sem HTTPS ("Não foi possível validar com o servidor do provedor").
+  const prepared = await preparePartnerActivation({ ...input, web: device.platform === "web" && device.appId !== "delta-tv-msx" });
   const bound = await bindingForDevice(device);
   if (bound && (String(prepared.partner.id) !== String(bound.partner.id) ||
       String(prepared.pc.id) !== String(bound.link.partnerCodeId))) throw unavailable();
