@@ -1,4 +1,5 @@
 import { resolvePairing } from "../devices/registration.service.js";
+import * as tvAccess from "./tv-access.service.js";
 import { decryptSecret } from "../../shared/crypto.js";
 import { latestVersions } from "../store/app-update.service.js";
 import { Router } from "express";
@@ -376,6 +377,13 @@ for (const action of ["revoke", "delete"]) {
 }
 router.get("/devices/:id/lists", validate({ params: id }), async (req, res) =>
   noStore(res).json(await tvLists.listsForActivation({ activationId: req.valid.params.id, partnerId: req.user.partnerId })));
+// Clientes e TVs: trocar usuário/senha da lista e migrar a TV de DNS (só esta TV; ela recarrega o acesso na hora).
+router.get("/devices/:id/access", validate({ params: id }), async (req, res) => noStore(res).json(await tvAccess.accessInfo(req.user.partnerId, req.valid.params.id)));
+router.post("/devices/:id/credentials", macWriteLimiter, validate({ params: id, body: z.object({
+  username: z.string().trim().min(1).max(128), password: z.string().max(128).optional().default(""), force: z.boolean().optional() }).strict() }),
+async (req, res) => noStore(res).json(await tvAccess.changeCredentials(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req))));
+router.post("/devices/:id/migrate-dns", macWriteLimiter, validate({ params: id, body: z.object({ toId: z.string().uuid(), force: z.boolean().optional(), addToCode: z.boolean().optional() }).strict() }),
+  async (req, res) => noStore(res).json(await tvAccess.migrateOne(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req))));
 router.post("/devices/:id/remove-list", macWriteLimiter,
   validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(500).optional(), activationId: z.string().uuid().optional() }).strict() }),
   async (req, res) => res.json(await tvLists.removeListForActivation({ activationId: req.valid.params.id, partnerId: req.user.partnerId,

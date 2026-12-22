@@ -145,7 +145,7 @@ export async function previewMigration(partnerId, fromId, { toId, activationIds 
  * Executa a migração. mode "all": códigos + TVs. mode "selected": só as TVs escolhidas que o código permite.
  * Bloqueia quando o destino está fora do ar ou quando NENHUMA conta da amostra funcionou nele (force ignora o teste de contas).
  */
-export async function migrateTvs(partnerId, fromId, { toId, activationIds = null, codeIds = null, force = false }, actor) {
+export async function migrateTvs(partnerId, fromId, { toId, activationIds = null, codeIds = null, force = false, notify = true }, actor) {
   const { from, to } = await pair(partnerId, fromId, toId);
   const health = await healthOf(to.id);
   if (health.state === "down") throw new AppError(409, "DNS_MARKED_DOWN", "O DNS de destino está fora do ar agora. Escolha outro ou aguarde ele voltar.");
@@ -203,7 +203,8 @@ export async function migrateTvs(partnerId, fromId, { toId, activationIds = null
   invalidateServerPools();
   clearResolutionCache();
   try { clearXtreamCache(); } catch { /* cache só em memória */ }
-  if (result.moved || result.codes) {
+  // notify=false: quem chamou avisa só a TV migrada (ver tv-access.service), sem acordar as outras TVs da revenda
+  if (notify && (result.moved || result.codes)) {
     try {
       const { broadcastDeviceHint } = await import("../../realtime/device-channel.js");
       broadcastDeviceHint({ topic: "dns-changed", partnerId });
