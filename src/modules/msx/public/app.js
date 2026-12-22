@@ -992,7 +992,7 @@
   function pairStart() {
     clearTimeout(PR.timer); $("pair-status").textContent = "Gerando o QR..."; $("pair-spin").style.display = "";
     api("/register", { method: "POST", body: { deviceId: deviceId(), tv: TV } }).then(function (d) {
-      if (S.screen !== "login") return;
+      if (S.screen !== "login" || (S.auth && S.auth.refreshToken)) return;
       PR.mac = d.mac; PR.inst = d.installationId; $("pair-mac").textContent = d.mac;
       if (d.pairing) {
         PR.token = d.pairing.registrationToken; PR.exp = Date.parse(d.pairing.expiresAt) || 0; PR.t0 = new Date().getTime();
@@ -1020,7 +1020,16 @@
       }
       if (PR.again) { PR.again = false; pairPoll(); return; }
       pairSchedule();
-    }, function (e) { PR.busy = false; if (e.status === 403 || e.status === 409) { pairStart(); return; } pairSchedule(); });
+    }, function (e) {
+      PR.busy = false;
+      if (e.status === 403 || e.status === 409) {
+        /* QR novo, mas sem laço: mais de 3 trocas no mesmo minuto esperam 20 s */
+        var now = new Date().getTime(); PR.re = (PR.re || []).filter(function (t) { return now - t < 60000; }); PR.re.push(now);
+        if (PR.re.length > 3) { clearTimeout(PR.timer); PR.timer = setTimeout(pairStart, 20000); return; }
+        pairStart(); return;
+      }
+      pairSchedule();
+    });
   }
 
   /* ---------- canal em tempo real pelo MAC (/ws/device), como Roku/Android ---------- */
@@ -1262,7 +1271,9 @@
     if (e.refresh && e.status === 401) save(null);
     toLogin(e.message);
     var saved = !!(S.auth && S.auth.refreshToken); $("retry").classList.toggle("hidden", !saved);
-    if (saved) { focusSoon($("retry")); pairStart(); } /* não conectou com a lista guardada: o QR aparece para a revenda mandar de novo */
+    /* não conectou com a lista guardada: mostra o motivo no lugar do QR e o botão "Tentar de novo" (sem gerar QR em
+       laço: a revenda ainda pode reenviar pelo MAC, e "Apagar lista"/sair volta ao QR) */
+    if (saved) { focusSoon($("retry")); $("pair-spin").style.display = "none"; $("pair-status").textContent = "Não foi possível abrir a lista: " + (e && e.message || "erro desconhecido"); }
   }
   function resume() { $("retry").classList.add("hidden"); $("login-error").textContent = "Conectando..."; refresh().then(openMain).then(function () { $("login-error").textContent = ""; }).catch(startError); }
   function doLogin() {
@@ -1318,7 +1329,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.25.1";
+  var APPV = "1.25.2";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
