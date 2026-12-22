@@ -20,6 +20,7 @@ import * as tvLists from "../devices/device-lists-manage.service.js";
 import { deleteScopedActivation, bulkScopedActivation } from "../admin-deletion.service.js";
 import clientsRoutes from "../clients/client.routes.js";
 import * as clientSvc from "../clients/client.service.js";
+import * as clientGroups from "../clients/client-group.service.js";
 import { FILTERS } from "../clients/client.rules.js";
 import { countOnlineForPartner, presenceOf, flushPresence } from "../devices/presence.js";
 import { liveForDevice } from "../../realtime/live-snapshot.js";
@@ -101,19 +102,15 @@ router.post("/tickets", stockWriteLimiter, noImpersonation, validate({ body: z.o
   async (req, res) => noStore(res).status(201).json(await tickets.open(req.user.partnerId, req.valid.body, actorOf(req))));
 router.post("/tickets/:id/chat", stockWriteLimiter, noImpersonation, validate({ params: z.object({ id: z.string().uuid() }) }),
   async (req, res) => noStore(res).json(await tickets.ownerChat(req.user.partnerId, req.valid.params.id)));
-/* Lista única de clientes e TVs: o cadastro do cliente e o aparelho (online, assistindo, tipo) na mesma linha. */
-router.get("/clients", validate({ query: z.object({ ...pageQuery, q: z.string().max(60).optional(), filter: z.enum(FILTERS).optional(),
-  online: z.enum(["true", "false"]).optional(), showRemoved: z.enum(["true", "false"]).transform((v) => v === "true").optional() }) }),
-async (req, res) => {
-  reseller.assertReseller(await reseller.loadReseller(req.user.partnerId));
-  const { showRemoved, ...query } = req.valid.query;
-  if (query.online) await flushPresence();
-  const out = await clientSvc.listClients({ partnerId: req.user.partnerId, ...query, removed: !!showRemoved, windowSeconds: env.presenceWindowSeconds });
-  const ids = [...new Set(out.data.map((r) => r.deviceId).filter(Boolean))];
+/** Completa as linhas da lista com o aparelho: tipo, versão do app, online, assistindo, DNS, código e usuário IPTV. */
+async function enrichTvs(partnerId, list) {
+  if (!list.length) return;
+  const req = { user: { partnerId } };
+  const ids = [...new Set(list.map((r) => r.deviceId).filter(Boolean))];
   const rows = ids.length ? await Device.findAll({ where: { id: ids }, attributes: ["id", "platform", "lastSeenAt", "appVersion"] }) : [];
   const by = new Map(rows.map((d) => [d.id, d]));
   // Detalhes da lista de cada TV: servidor (DNS), código e o usuário no painel IPTV (a senha nunca sai daqui).
-  const actIds = [...new Set(out.data.map((r) => r.device?.activationId).filter(Boolean))];
+  const actIds = [...new Set(list.map((r) => r.device?.activationId).filter(Boolean))];
   const acts = actIds.length ? await sequelize.query(`SELECT a.id, pr.name AS provider, pc.code, a.credentials_enc AS cred, a.playlist_name AS "playlistName"
       FROM activations a LEFT JOIN partner_providers pr ON pr.id = a.provider_id LEFT JOIN partner_codes pc ON pc.id = a.partner_code_id
       WHERE a.id IN (:ids) AND a.partner_id = :p`, { replacements: { ids: actIds, p: req.user.partnerId }, type: QueryTypes.SELECT }) : [];
@@ -122,7 +119,7 @@ async (req, res) => {
     try { username = a.cred ? JSON.parse(decryptSecret(a.cred)).username || null : null; } catch { username = null; }
     return [String(a.id), { provider: a.provider || null, code: a.code || null, username, playlistName: a.playlistName || null }];
   }));
-  for (const r of out.data) {
+  for (const r of list) {
     if (!r.device) continue;
     const d = by.get(r.deviceId);
     const live = r.device.activationId ? liveForDevice(r.device.activationId) : null;
@@ -130,16 +127,37 @@ async (req, res) => {
   }
   // Cadastro sem lista ativa (lista apagada / TV nova): a TV ligada no app ainda aparece online pelo MAC,
   // para a revenda saber que pode mandar a lista agora.
-  const bare = out.data.filter((r) => !r.device || r.device.status !== "active").map((r) => String(r.mac || "").trim().toUpperCase()).filter(Boolean);
+  const bare = list.filter((r) => !r.device || r.device.status !== "active").map((r) => String(r.mac || "").trim().toUpperCase()).filter(Boolean);
   if (bare.length) {
     const devs = await Device.findAll({ where: { mac: [...new Set(bare)] }, attributes: ["id", "mac", "platform", "lastSeenAt", "appVersion"] });
     const byMac = new Map(devs.map((d) => [d.mac, d]));
-    for (const r of out.data) {
+    for (const r of list) {
       if (r.device && r.device.status === "active") continue;
       const d = byMac.get(String(r.mac || "").trim().toUpperCase());
       if (!d) continue;
       const pr = presenceOf(d.id, d.lastSeenAt);
       r.tv = { online: Boolean(pr.online), lastSeenAt: pr.lastSeenAt, platform: d.platform, appVersion: d.appVersion || null };
+    }
+  }
+}
+
+/* Lista única de clientes e TVs: o cadastro do cliente e o aparelho (online, assistindo, tipo) na mesma linha. */
+router.get("/clients", validate({ query: z.object({ ...pageQuery, q: z.string().max(60).optional(), filter: z.enum(FILTERS).optional(),
+  online: z.enum(["true", "false"]).optional(), showRemoved: z.enum(["true", "false"]).transform((v) => v === "true").optional() }) }),
+async (req, res) => {
+  reseller.assertReseller(await reseller.loadReseller(req.user.partnerId));
+  const { showRemoved, ...query } = req.valid.query;
+  if (query.online) await flushPresence();
+  const out = await clientSvc.listClients({ partnerId: req.user.partnerId, ...query, removed: !!showRemoved, windowSeconds: env.presenceWindowSeconds });
+  await enrichTvs(req.user.partnerId, out.data);
+  // Cliente com vários aparelhos: os aparelhos (cada um com online, app, DNS e usuário) vão dentro do cartão.
+  const groupIds = [...new Set(out.data.map((r) => r.groupId).filter(Boolean))];
+  if (groupIds.length) {
+    const members = await clientSvc.groupMembers(req.user.partnerId, groupIds);
+    await enrichTvs(req.user.partnerId, [...members.values()].flat());
+    for (const r of out.data) {
+      const list = r.groupId ? members.get(r.groupId) : null;
+      if (list && list.length > 1) r.devices = list.map((m) => ({ clientId: m.clientId, mac: m.mac, deviceId: m.deviceId, device: m.device, tv: m.tv ?? null }));
     }
   }
   // Versão mais nova de cada app na Loja: o painel marca as TVs com o app desatualizado.
@@ -325,20 +343,35 @@ router.post("/codes/:id/revoke", validate({ params: id }), async (req, res) => {
 router.post("/mac/configure", macWriteLimiter, validate({ body: z.object({
   mac: z.string().trim().min(12).max(17),
   configuration: z.object({ mode: z.literal("partner"), confirm: z.literal(true), code: z.string().trim().min(4).max(12),
-    username: z.string().min(1).max(128), password: z.string().min(1).max(128) }).strict(),
+    username: z.string().min(1).max(128), password: z.string().min(1).max(128) }).strict().optional(),
+  // Mesmo acesso de outra TV desta revenda (cliente com vários aparelhos): servidor, usuário e senha são copiados aqui
+  // no servidor — a senha nunca passa pelo painel.
+  sameAs: z.string().uuid().optional(),
   // Opcional: cadastra (ou atualiza) o cliente dono da TV no mesmo passo da ativação.
   client: z.object({ name: z.string().max(400), phone: z.string().max(60).nullable().optional(), dueDate: z.string().max(10).nullable().optional(),
     priceCents: z.number().int().min(0).max(100000000).nullable().optional() }).strict().optional(),
-}).strict() }), async (req, res) => {
+  // Ou: a TV entra como mais um aparelho de um cliente que já existe.
+  linkClientId: z.string().uuid().optional(),
+}).strict().refine((b) => b.configuration || b.sameAs, { message: "Informe o acesso da TV." }) }), async (req, res) => {
   const partner = await reseller.loadReseller(req.user.partnerId);
   reseller.assertReseller(partner);
-  const out = await reseller.configureByMac({ partner, actor: actorOf(req), mac: req.valid.body.mac, input: req.valid.body.configuration });
-  const c = req.valid.body.client;
-  if (c?.name?.trim()) {
-    // A TV já foi ativada: se o cadastro do cliente falhar (ex.: limite do teste), a ativação não se perde.
-    try { await clientSvc.upsertClientByMac({ partnerId: req.user.partnerId, actor: actorOf(req), input: { ...c, mac: req.valid.body.mac } }); }
-    catch (e) { return res.json({ ...out, clientError: e.message }); }
+  let input = req.valid.body.configuration;
+  if (!input) {
+    const [a] = await sequelize.query(`SELECT a.credentials_enc AS enc, pc.code FROM activations a JOIN partner_codes pc ON pc.id = a.partner_code_id
+        WHERE a.id = :id AND a.partner_id = :p AND a.status <> 'revoked' AND a.credentials_enc IS NOT NULL`,
+    { replacements: { id: req.valid.body.sameAs, p: req.user.partnerId }, type: QueryTypes.SELECT });
+    let creds = null;
+    try { creds = a ? JSON.parse(decryptSecret(a.enc)) : null; } catch { creds = null; }
+    if (!creds?.username || !creds?.password || !a.code) throw new AppError(409, "NO_ACCESS_TO_COPY", "Não foi possível copiar o acesso desta TV. Digite o usuário e a senha.");
+    input = { mode: "partner", confirm: true, code: a.code, username: creds.username, password: creds.password };
   }
+  const out = await reseller.configureByMac({ partner, actor: actorOf(req), mac: req.valid.body.mac, input });
+  const c = req.valid.body.client;
+  // A TV já foi ativada: se o cadastro do cliente falhar (ex.: limite do teste), a ativação não se perde.
+  try {
+    if (req.valid.body.linkClientId) await clientGroups.linkDevice({ partnerId: req.user.partnerId, clientId: req.valid.body.linkClientId, mac: req.valid.body.mac, actor: actorOf(req) });
+    else if (c?.name?.trim()) await clientSvc.upsertClientByMac({ partnerId: req.user.partnerId, actor: actorOf(req), input: { ...c, mac: req.valid.body.mac } });
+  } catch (e) { return res.json({ ...out, clientError: e.message }); }
   res.json(out);
 });
 

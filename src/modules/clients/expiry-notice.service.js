@@ -54,7 +54,10 @@ export async function noticeForActivation(activationId, launchId = undefined) {
 }
 export function broadcastExpiryForClient(partnerId, mac) {
   // 1 único GET à DB na mudança de cadastro; sem varrer todas as TVs.
-  void sequelize.query(`SELECT id FROM activations WHERE partner_id=:partnerId AND mac=:mac AND status <> 'revoked'`,
+  // cliente com vários aparelhos: o aviso vai para todas as TVs dele (o vencimento é o mesmo)
+  void sequelize.query(`SELECT id FROM activations WHERE partner_id=:partnerId AND status <> 'revoked' AND (mac=:mac OR mac IN (
+      SELECT m.mac FROM reseller_clients c JOIN reseller_clients m ON m.partner_id=c.partner_id AND m.group_id=c.group_id
+       WHERE c.partner_id=:partnerId AND c.mac=:mac AND c.group_id IS NOT NULL))`,
     { replacements: { partnerId, mac }, type: QueryTypes.SELECT })
     .then(rows => { for (const a of rows) broadcastDeviceHint({ topic: 'expiry-notice', activationId: a.id, partnerId }); })
     .catch(err => console.warn('[expiry-notice] notificação indisponível:', err.message));

@@ -41,9 +41,9 @@ export async function panelDashboard(partnerId) {
     select(`SELECT count(*) FILTER (WHERE NOT is_trial)::int AS total, count(*) FILTER (WHERE due_date < ${TODAY} AND NOT is_trial)::int AS overdue,
                    count(*) FILTER (WHERE is_trial AND (trial_ends_at IS NULL OR trial_ends_at > now()))::int AS trials_active,
                    count(*) FILTER (WHERE is_trial AND trial_ends_at <= now())::int AS trials_ended
-              FROM reseller_clients WHERE partner_id = :p`, r),
+              FROM reseller_clients WHERE partner_id = :p AND (group_id IS NULL OR group_id = id)`, r),
     select(`SELECT mac, name, phone, (due_date - ${TODAY})::int AS days_left
-              FROM reseller_clients WHERE partner_id = :p AND due_date < ${TODAY} AND NOT is_trial
+              FROM reseller_clients WHERE partner_id = :p AND due_date < ${TODAY} AND NOT is_trial AND (group_id IS NULL OR group_id = id)
              ORDER BY due_date DESC LIMIT 20`, r),
   ]);
   const active = platforms.reduce((n, p) => n + p.active, 0);

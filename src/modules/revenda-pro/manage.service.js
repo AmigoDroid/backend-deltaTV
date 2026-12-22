@@ -73,7 +73,7 @@ export async function accountDetail(id, scope) {
     select(`SELECT kind, delta, balance_after AS "balanceAfter", note, actor_name AS actor, created_at AS at
       FROM credit_ledger WHERE partner_id=:id ORDER BY created_at DESC, id DESC LIMIT 50`, { id }),
     select(`SELECT
-        (SELECT COALESCE(sum(price_cents),0)::bigint FROM reseller_clients WHERE partner_id=:id) AS monthly,
+        (SELECT COALESCE(sum(price_cents),0)::bigint FROM reseller_clients WHERE partner_id=:id AND (group_id IS NULL OR group_id=id)) AS monthly,
         (SELECT COALESCE(sum(amount_cents),0)::bigint FROM revenda_pro_orders WHERE partner_id=:id AND status='paid' AND kind<>'monthly') AS orders,
         (SELECT COALESCE(sum(amount_cents),0)::bigint FROM revenda_pro_orders WHERE partner_id=:id AND status='paid' AND kind='monthly')
           + (SELECT COALESCE(sum(amount_cents),0)::bigint FROM pix_charges WHERE partner_id=:id AND status='paid' AND purpose='panel') AS fees,
@@ -533,7 +533,7 @@ export async function finance(networkId, { from, to }) {
         count(*) FILTER (WHERE p.status='active' AND p.ends_at<=now())::int AS expired,
         COALESCE(sum((SELECT count(*) FROM reseller_clients c WHERE c.partner_id=p.id)),0)::int AS clients,
         COALESCE(sum((SELECT count(*) FROM activations a WHERE a.partner_id=p.id AND a.status<>'revoked')),0)::int AS devices,
-        COALESCE(sum((SELECT sum(c.price_cents) FROM reseller_clients c WHERE c.partner_id=p.id)),0)::bigint AS "clientsMonthlyCents",
+        COALESCE(sum((SELECT sum(c.price_cents) FROM reseller_clients c WHERE c.partner_id=p.id AND (c.group_id IS NULL OR c.group_id=c.id))),0)::bigint AS "clientsMonthlyCents",
         COALESCE(sum(w.balance),0)::int AS "creditsInWallets"
       FROM partners p LEFT JOIN credit_wallets w ON w.partner_id=p.id WHERE ${mine}`, params),
   ]);

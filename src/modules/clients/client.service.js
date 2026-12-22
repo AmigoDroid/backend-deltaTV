@@ -6,7 +6,7 @@ import { audit } from "../../shared/audit.js";
 import { normalizeMac } from "../../shared/mac.js";
 import { paged } from "../../shared/pagination.js";
 import { sql } from "../stock/stock-ledger.js";
-import { buildListSql, TODAY } from "./client.sql.js";
+import { buildListSql, membersSql, TODAY } from "./client.sql.js";
 import { DUE_SOON_DAYS, cleanText, parseDueDate, parsePhone } from "./client.rules.js";
 import { broadcastExpiryForClient } from './expiry-notice.service.js';
 import { resolveCommercialDeviceId } from "./device-link.service.js";
@@ -23,7 +23,7 @@ const invalid = (message) => new AppError(422, "VALIDATION_ERROR", message);
 export function rowView(r) {
   const expires = r.license_expires_at ? new Date(r.license_expires_at) : null;
   return {
-    mac: String(r.mac).trim(), clientId: r.client_id ?? null, deviceId: r.linked_device_id ?? r.activation_device_id ?? null,
+    mac: String(r.mac).trim(), clientId: r.client_id ?? null, groupId: r.group_id ?? null, deviceId: r.linked_device_id ?? r.activation_device_id ?? null,
     name: r.name ?? null, phone: r.phone ?? null, address: r.address ?? null, notes: r.notes ?? null,
     priceCents: r.price_cents ?? null, dueDate: r.due_date ?? null, daysLeft: r.days_left == null ? null : Number(r.days_left),
     isTrial: !!r.is_trial, trialEndsAt: r.trial_ends_at ?? null, trialConvertedAt: r.trial_converted_at ?? null, clientSince: r.client_since ?? null,
@@ -40,6 +40,18 @@ export async function listClients({ partnerId, q, filter = "all", page, pageSize
   return paged(rows.map(rowView), Number(count[0]?.total ?? 0), { page, pageSize });
 }
 
+/** Aparelhos de cada cliente com vários aparelhos (Map groupId -> linhas, a principal primeiro). */
+export async function groupMembers(partnerId, groupIds) {
+  const out = new Map();
+  if (!groupIds.length) return out;
+  const rows = await sql(membersSql(), { p: partnerId, groups: groupIds });
+  for (const r of rows.map(rowView)) {
+    if (!out.has(r.groupId)) out.set(r.groupId, []);
+    out.get(r.groupId).push(r);
+  }
+  return out;
+}
+
 /** Cartões do topo: só fichas cadastradas (a receita prevista soma o valor mensal cobrado de cada cliente). */
 export async function summary(partnerId) {
   const [r] = await sql(
@@ -50,7 +62,8 @@ export async function summary(partnerId) {
             count(*) FILTER (WHERE is_trial AND (trial_ends_at IS NULL OR trial_ends_at > now()))::int AS trials_active,
             count(*) FILTER (WHERE is_trial AND trial_ends_at <= now())::int AS trials_ended,
             count(*) FILTER (WHERE trial_converted_at >= date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo')::int AS converted_month
-       FROM reseller_clients WHERE partner_id = :partnerId`,
+       FROM reseller_clients WHERE partner_id = :partnerId
+        AND (group_id IS NULL OR group_id = id)`, // cliente com vários aparelhos conta uma vez (e o valor dele uma vez)
     { partnerId },
   );
   const [t] = await sql(
@@ -153,9 +166,11 @@ export async function updateClient({ partnerId, id, actor, input }) {
 export async function deleteClient({ partnerId, id, actor }) {
   const c = await ResellerClient.findOne({ where: { id, partnerId } });
   if (!c) throw notFound("Cliente");
-  await c.destroy();
-  broadcastExpiryForClient(partnerId, c.mac.trim());
-  await audit({ actor, action: "client.delete", entityType: "reseller_client", entityId: id, metadata: { mac: c.mac.trim(), partnerId } });
+  // cliente com vários aparelhos: apaga o cadastro de todos (as TVs continuam ativadas, como "TV sem cadastro")
+  const rows = c.groupId ? await ResellerClient.findAll({ where: { partnerId, groupId: c.groupId } }) : [c];
+  await ResellerClient.destroy({ where: { partnerId, id: rows.map((r) => r.id) } });
+  for (const r of rows) broadcastExpiryForClient(partnerId, r.mac.trim());
+  await audit({ actor, action: "client.delete", entityType: "reseller_client", entityId: id, metadata: { mac: c.mac.trim(), devices: rows.length, partnerId } });
 }
 
 /**

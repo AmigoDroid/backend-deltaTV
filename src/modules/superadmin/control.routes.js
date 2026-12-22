@@ -905,7 +905,7 @@ r.get("/reports", validate({ query: periodQuery }), async (req, res) => {
       params,
     ),
     sql(
-      `${scope} SELECT count(*)::int total,count(*) FILTER(WHERE due_date < (now() AT TIME ZONE 'America/Sao_Paulo')::date)::int overdue,COALESCE(sum(price_cents) FILTER(WHERE due_date < (now() AT TIME ZONE 'America/Sao_Paulo')::date),0)::text AS "overdueCents" FROM reseller_clients WHERE (:partnerId::uuid IS NULL OR partner_id IN (SELECT id FROM scope))`,
+      `${scope} SELECT count(*)::int total,count(*) FILTER(WHERE due_date < (now() AT TIME ZONE 'America/Sao_Paulo')::date)::int overdue,COALESCE(sum(price_cents) FILTER(WHERE due_date < (now() AT TIME ZONE 'America/Sao_Paulo')::date),0)::text AS "overdueCents" FROM reseller_clients WHERE (group_id IS NULL OR group_id = id) AND (:partnerId::uuid IS NULL OR partner_id IN (SELECT id FROM scope))`,
       params,
     ),
     sql(

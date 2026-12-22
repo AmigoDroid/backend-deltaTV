@@ -46,21 +46,27 @@ export function buildListSql({ partnerId, q, filter = "all", limit, offset, onli
   if (text) {
     conds.push("c.name ILIKE :like", "c.address ILIKE :like", "c.phone ILIKE :like");
     if (phoneLike) conds.push("regexp_replace(c.phone, '[^0-9]', '', 'g') LIKE :digits");
-    if (macLike) conds.push("replace(k.mac, ':', '') LIKE :hex");
+    if (macLike) conds.push("replace(k.mac, ':', '') LIKE :hex",
+      // cliente com vários aparelhos: o MAC de qualquer aparelho dele encontra o cartão do cliente
+      "(c.group_id IS NOT NULL AND EXISTS (SELECT 1 FROM reseller_clients gm WHERE gm.partner_id = :p AND gm.group_id = c.group_id AND replace(gm.mac, ':', '') LIKE :hex))");
   }
   const search = text ? `AND (${conds.join(" OR ")})` : "";
 
   // Presença: aparelho da lista OU, no cadastro sem lista (apagada/ainda não enviada), o aparelho com o mesmo MAC
   // (ex.: MSX ligado na tela do QR) — devices.last_seen_at dentro da janela.
-  const seen = `EXISTS (SELECT 1 FROM devices pd WHERE (pd.id = act.device_id OR (act.device_id IS NULL AND pd.mac = upper(trim(k.mac))))
-    AND pd.last_seen_at >= now() - (:win * interval '1 second'))`;
+  // Cliente com vários aparelhos: online quando QUALQUER aparelho dele está ligado.
+  const seen = `(EXISTS (SELECT 1 FROM devices pd WHERE (pd.id = act.device_id OR (act.device_id IS NULL AND pd.mac = upper(trim(k.mac))))
+    AND pd.last_seen_at >= now() - (:win * interval '1 second'))
+    OR (c.group_id IS NOT NULL AND EXISTS (SELECT 1 FROM reseller_clients gm JOIN devices gd ON gd.mac = upper(trim(gm.mac))
+      WHERE gm.partner_id = :p AND gm.group_id = c.group_id AND gd.last_seen_at >= now() - (:win * interval '1 second'))))`;
   const presence = online === "true" ? `AND ${seen}` : online === "false" ? `AND NOT ${seen}` : "";
   const from = `
     FROM keys k
     LEFT JOIN reseller_clients c ON c.partner_id = :p AND c.mac = k.mac
     LEFT JOIN act ON act.mac = k.mac
     LEFT JOIN licenses l ON l.id = act.license_ref
-    WHERE ${FILTER_SQL[filter]} ${search} ${presence}`;
+    WHERE ${FILTER_SQL[filter]} ${search} ${presence}
+      AND (c.group_id IS NULL OR c.group_id = c.id)`; // aparelhos extras aparecem dentro do cartão do cliente principal
   const cte = `
     WITH mine AS (${ownActivations(removed)}), keys AS (
       SELECT mac FROM reseller_clients WHERE partner_id = :p
@@ -74,7 +80,7 @@ export function buildListSql({ partnerId, q, filter = "all", limit, offset, onli
   return {
     countSql: `${cte} SELECT count(*)::int AS total ${from}`,
     rowsSql: `${cte}
-      SELECT k.mac, c.id AS client_id, c.device_id AS linked_device_id, act.device_id AS activation_device_id, c.name, c.phone, c.address, c.price_cents, c.notes,
+      SELECT k.mac, c.id AS client_id, c.group_id, c.device_id AS linked_device_id, act.device_id AS activation_device_id, c.name, c.phone, c.address, c.price_cents, c.notes,
              to_char(c.due_date, 'YYYY-MM-DD') AS due_date, (c.due_date - ${TODAY}) AS days_left,
              COALESCE(c.is_trial, false) AS is_trial, c.trial_ends_at, c.trial_converted_at, c.created_at AS client_since,
              act.id AS activation_id, act.status AS activation_status, act.activated_at,
@@ -87,4 +93,20 @@ export function buildListSql({ partnerId, q, filter = "all", limit, offset, onli
       ...(text ? { like: `%${escLike(text)}%` } : {}), ...(phoneLike ? { digits: `%${digits}%` } : {}), ...(macLike ? { hex: `%${hex}%` } : {}),
     },
   };
+}
+
+/** Todos os aparelhos (linhas) dos clientes com vários aparelhos da página: mesmo formato das linhas da lista. */
+export function membersSql() {
+  return `WITH mine AS (${ownActivations(false)}), act AS (
+      SELECT DISTINCT ON (mac) id, mac, device_id, status, activated_at, license_ref
+        FROM mine ORDER BY mac, (status = 'revoked'), activated_at DESC)
+    SELECT c.mac, c.id AS client_id, c.group_id, c.device_id AS linked_device_id, act.device_id AS activation_device_id, c.name, c.phone, c.address,
+           c.price_cents, c.notes, to_char(c.due_date, 'YYYY-MM-DD') AS due_date, (c.due_date - ${TODAY}) AS days_left,
+           COALESCE(c.is_trial, false) AS is_trial, c.trial_ends_at, c.trial_converted_at, c.created_at AS client_since,
+           act.id AS activation_id, act.status AS activation_status, act.activated_at, l.status AS license_status, l.expires_at AS license_expires_at
+      FROM reseller_clients c
+      LEFT JOIN act ON act.mac = c.mac
+      LEFT JOIN licenses l ON l.id = act.license_ref
+     WHERE c.partner_id = :p AND c.group_id IN (:groups)
+     ORDER BY c.group_id, (c.id = c.group_id) DESC, c.created_at ASC`;
 }

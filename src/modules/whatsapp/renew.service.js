@@ -76,7 +76,8 @@ const CLIENT_COLS = `id, trim(mac) AS mac, name, phone, price_cents AS "priceCen
 export async function clientsByPhone(partnerId, phone) {
   const d = digitsOf(phone);
   if (d.length < 8) return [];
-  const rows = await q(`SELECT ${CLIENT_COLS} FROM reseller_clients WHERE partner_id = :partnerId AND phone IS NOT NULL
+  // cliente com vários aparelhos aparece uma vez (a linha principal; o vencimento é o mesmo em todos)
+  const rows = await q(`SELECT ${CLIENT_COLS} FROM reseller_clients WHERE partner_id = :partnerId AND phone IS NOT NULL AND (group_id IS NULL OR group_id = id)
     AND right(regexp_replace(phone, '\\D', '', 'g'), 8) = :last8 ORDER BY due_date NULLS LAST LIMIT 10`, { partnerId, last8: d.slice(-8) });
   return rows.filter((r) => samePhone(r.phone, phone));
 }
@@ -289,20 +290,44 @@ export async function checkRenewal(id) {
   return "pending";
 }
 
-/** Renova a linha no painel IPTV (link de renovação do gerador do DNS) e grava o resultado na renovação. */
-async function renewPanelLine(r, until) {
+/**
+ * Renova a linha no painel IPTV (link de renovação do gerador do DNS) e grava o resultado na renovação.
+ * Cliente com vários aparelhos: renova a linha de cada aparelho, uma vez por usuário IPTV (aparelhos com o mesmo
+ * usuário renovam juntos).
+ */
+async function renewPanelLine(r, until, only = null) {
   let line = { status: "manual", reason: "Cliente sem TV ligada." };
   let username = "";
   if (until && r.mac) {
-    const [a] = await q(`SELECT provider_id AS "providerId", credentials_enc AS enc FROM activations WHERE partner_id = :partnerId AND upper(trim(mac)) = upper(:mac)
-      AND status <> 'revoked' AND credentials_enc IS NOT NULL ORDER BY activated_at DESC LIMIT 1`, { partnerId: r.partner_id, mac: r.mac });
-    if (a) {
+    const macs = r.client_id ? (await q(`SELECT DISTINCT upper(trim(m.mac)) AS mac FROM reseller_clients c
+        JOIN reseller_clients m ON m.partner_id = c.partner_id AND (m.id = c.id OR (c.group_id IS NOT NULL AND m.group_id = c.group_id))
+       WHERE c.id = :id AND c.partner_id = :partnerId`, { id: r.client_id, partnerId: r.partner_id })).map((x) => x.mac) : [];
+    if (!macs.length) macs.push(String(r.mac).trim().toUpperCase());
+    const acts = await q(`SELECT DISTINCT ON (upper(trim(mac))) upper(trim(mac)) AS mac, provider_id AS "providerId", credentials_enc AS enc
+        FROM activations WHERE partner_id = :partnerId AND upper(trim(mac)) IN (:macs) AND status <> 'revoked' AND credentials_enc IS NOT NULL
+       ORDER BY upper(trim(mac)), activated_at DESC`, { partnerId: r.partner_id, macs });
+    const lines = new Map(); // provedor + usuário -> dados (mesmo usuário em 2 TVs = 1 renovação)
+    for (const a of acts) {
       let creds = {};
       try { creds = JSON.parse(decryptSecret(a.enc)); } catch { /* */ }
-      username = creds.username || "";
-      line = await renewLine(r.partner_id, a.providerId, { username, password: creds.password || "", months: r.months, until, mac: r.mac, phone: r.phone || "" })
-        .catch((e) => ({ status: "failed", reason: e.message }));
-    } else line = { status: "manual", reason: "A TV deste cliente não tem usuário e senha de lista salvos." };
+      if (!creds.username || (only && !only.has(creds.username))) continue;
+      const key = `${a.providerId}|${creds.username}`;
+      if (!lines.has(key)) lines.set(key, { providerId: a.providerId, username: creds.username, password: creds.password || "", mac: a.mac });
+    }
+    if (!lines.size) line = { status: "manual", reason: "A TV deste cliente não tem usuário e senha de lista salvos." };
+    else {
+      const results = [];
+      for (const l of lines.values()) {
+        const res = await renewLine(r.partner_id, l.providerId, { username: l.username, password: l.password, months: r.months, until, mac: l.mac, phone: r.phone || "" })
+          .catch((e) => ({ status: "failed", reason: e.message }));
+        results.push({ ...res, username: l.username });
+      }
+      const bad = results.filter((x) => x.status !== "renewed");
+      username = (bad.length ? bad : results).map((x) => x.username).join(", ");
+      line = !bad.length ? { status: "renewed" }
+        : { status: bad.some((x) => x.status === "failed") ? "failed" : "manual",
+          reason: (results.length > 1 ? `${results.length - bad.length} de ${results.length} linhas renovadas. ` : "") + bad.map((x) => `${x.username}: ${x.reason || x.status}`).join("; ") };
+    }
   }
   await exec(`UPDATE whatsapp_renewals SET line_status = :s, line_error = :e, updated_at = now() WHERE id = :id`,
     { id: r.id, s: line.status, e: line.status === "renewed" ? null : (line.reason || "").slice(0, 300) });
@@ -316,7 +341,10 @@ export async function retryPanelLine(id) {
   if (r.status !== "paid") throw new AppError(409, "RENEW_NOT_PAID", "Esta renovação ainda não foi paga.");
   if (r.line_status === "renewed") return { status: "renewed", already: true };
   const until = !r.renewed_until ? null : typeof r.renewed_until === "string" ? r.renewed_until.slice(0, 10) : new Date(r.renewed_until).toISOString().slice(0, 10);
-  const { line } = await renewPanelLine(r, until);
+  // Várias linhas: tenta só as que falharam (o link pode somar meses; repetir uma já renovada daria meses a mais).
+  const failed = String(r.line_error || "").replace(/^\d+ de \d+ linhas renovadas\. /, "").split("; ").map((x) => x.split(": ")[0]).filter(Boolean);
+  const multi = /^\d+ de \d+ linhas renovadas\. /.test(String(r.line_error || ""));
+  const { line } = await renewPanelLine(r, until, multi && failed.length ? new Set(failed) : null);
   return line;
 }
 
@@ -399,7 +427,7 @@ export async function sendReminders({ perRun = 20, gapMs = 9000, anyHour = false
       const rs = renewSettings(bot);
       const days = Math.max(1, Math.min(10, Number(rs.reminderDays) || 2));
       const due = await q(`SELECT id, name, phone, to_char(due_date, 'YYYY-MM-DD') AS "dueDate" FROM reseller_clients
-        WHERE partner_id = :partnerId AND NOT is_trial AND phone IS NOT NULL AND due_date = (now() AT TIME ZONE :tz)::date + :days
+        WHERE partner_id = :partnerId AND NOT is_trial AND phone IS NOT NULL AND (group_id IS NULL OR group_id = id) AND due_date = (now() AT TIME ZONE :tz)::date + :days
           AND renew_reminded_for IS DISTINCT FROM due_date ORDER BY id LIMIT :limit`, { partnerId: bot.partnerId, tz: TZ, days, limit: perRun });
       for (const c of due) {
         const jid = jidOf(c.phone);

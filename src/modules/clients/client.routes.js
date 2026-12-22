@@ -7,6 +7,7 @@ import { clientWriteLimiter, credentialsViewLimiter } from "../../middleware/sec
 import { loadReseller, assertReseller } from "../devices/reseller-devices.service.js";
 import { FILTERS } from "./client.rules.js";
 import * as svc from "./client.service.js";
+import * as groups from "./client-group.service.js";
 import { DEFAULT_EXPIRY_SETTINGS, validTemplate } from './expiry-notice.rules.js';
 import { getSettings, setSettings } from './expiry-notice.service.js';
 
@@ -35,6 +36,18 @@ router.get("/", validate({ query: z.object({ ...pageQuery, q: z.string().max(60)
 router.post("/credentials", credentialsViewLimiter, validate({ body: z.object({ activationId: z.string().uuid() }) }), async (req, res) =>
   res.set("Cache-Control", "no-store").json(await svc.credentialsOf({ partnerId: req.user.partnerId, activationId: req.valid.body.activationId, actor: actorOf(req) })));
 router.get("/summary", async (req, res) => res.json(await svc.summary(req.user.partnerId)));
+/* ---------- Cliente com vários aparelhos ---------- */
+// Cadastros que parecem o mesmo cliente (mesmo telefone ou nome), para juntar.
+router.get("/duplicates", async (req, res) => res.set("Cache-Control", "no-store").json(await groups.duplicates(req.user.partnerId)));
+// Junta cadastros: os dados de keepId ficam; os aparelhos de todos passam para ele.
+router.post("/merge", clientWriteLimiter, validate({ body: z.object({ keepId: z.string().uuid(), ids: z.array(z.string().uuid()).min(1).max(50) }).strict() }),
+  async (req, res) => res.json(await groups.mergeClients({ partnerId: req.user.partnerId, actor: actorOf(req), ...req.valid.body })));
+// Mais um aparelho (MAC) neste cliente.
+router.post("/:id/devices", clientWriteLimiter, validate({ params: id, body: z.object({ mac: z.string().max(40) }).strict() }),
+  async (req, res) => res.status(201).json(await groups.linkDevice({ partnerId: req.user.partnerId, clientId: req.valid.params.id, mac: req.valid.body.mac, actor: actorOf(req) })));
+// Tira este aparelho (cadastro deste MAC) do cliente; a TV continua ativada.
+router.post("/:id/unlink", clientWriteLimiter, validate({ params: id }),
+  async (req, res) => res.json(await groups.unlinkDevice({ partnerId: req.user.partnerId, id: req.valid.params.id, actor: actorOf(req) })));
 // Mesmo diagnóstico do superadmin, mas escopo SEMPRE do JWT do parceiro.
 router.get('/:id/support', validate({ params: id }), async (req,res) => {
   const { supportForClient } = await import('../support/support.service.js');
