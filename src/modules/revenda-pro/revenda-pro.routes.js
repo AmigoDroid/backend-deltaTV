@@ -391,6 +391,14 @@ for (const action of ["revoke", "delete"]) {
 }
 router.get("/devices/:id/lists", validate({ params: id }), async (req, res) =>
   noStore(res).json(await tvLists.listsForActivation({ activationId: req.valid.params.id, partnerId: req.user.partnerId })));
+// Nome do cliente desta TV (Dispositivos): atualiza o cadastro do MAC ou cria um só com o nome. Só TVs desta revenda.
+router.post("/devices/:id/name", macWriteLimiter, validate({ params: id, body: z.object({ name: z.string().trim().min(1).max(120) }).strict() }),
+async (req, res) => {
+  const [a] = await sequelize.query(`SELECT trim(mac) AS mac FROM activations WHERE id = :id AND partner_id = :p`,
+    { replacements: { id: req.valid.params.id, p: req.user.partnerId }, type: QueryTypes.SELECT });
+  if (!a?.mac) throw new AppError(404, "NOT_FOUND", "TV não encontrada nesta conta.");
+  noStore(res).json(await clientSvc.upsertClientByMac({ partnerId: req.user.partnerId, actor: actorOf(req), input: { mac: a.mac, name: req.valid.body.name } }));
+});
 // Clientes e TVs: trocar usuário/senha da lista e migrar a TV de DNS (só esta TV; ela recarrega o acesso na hora).
 router.get("/devices/:id/access", validate({ params: id }), async (req, res) => noStore(res).json(await tvAccess.accessInfo(req.user.partnerId, req.valid.params.id)));
 router.post("/devices/:id/credentials", macWriteLimiter, validate({ params: id, body: z.object({
