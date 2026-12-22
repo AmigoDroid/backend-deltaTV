@@ -1,30 +1,32 @@
 /*
- * Identidade estável de cada TV no MSX (um MAC virtual único por aparelho).
+ * Identidade de cada TV no MSX: um MAC virtual único e fixo por aparelho.
  *
- * O ID do aparelho vem, nesta ordem:
- *  1. do próprio navegador da TV (localStorage ou cookie "dtv_msx_did", que vale para http e https no mesmo host);
- *  2. se a TV voltou sem nada guardado: da "impressão" dela (IP público + navegador + tela + fuso + idioma + marca),
- *     só entre as TVs que já apareceram sem guardar nada (persistent=false) e que não estão conectadas agora;
- *  3. senão, um ID novo.
- * O servidor também grava o cookie, para a TV que bloqueia cookie por JavaScript.
+ * Ordem de confiança:
+ *  1. hw: ID do APARELHO vindo do próprio MSX (plugin de interação: hash do MAC real da placa de rede ou do ID do sistema
+ *     da TV; sem eles, o ID da instalação do MSX). Cada hw aponta para um único ID de aparelho.
+ *  2. o ID guardado no navegador da TV (localStorage ou cookie "dtv_msx_did", que vale para http e https no mesmo host).
+ *  3. um ID novo.
+ * TV que já tinha ID guardado e passa a mandar o hw: o hw é ligado ao ID que ela já usava (o MAC e a lista não mudam).
+ * Não há mais recuperação por IP + navegador: com CGNAT o mesmo IP é dividido por muitas casas.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { QueryTypes } from "sequelize";
-import { sequelize, Device } from "../../db/models/index.js";
-import { isDeviceConnected } from "../../realtime/device-channel.js";
+import { sequelize } from "../../db/models/index.js";
 
 export const COOKIE = "dtv_msx_did";
 const ID_RE = /^[A-Za-z0-9-]{8,64}$/;
-const RECOVER_DAYS = 120;
+const HW_RE = /^[A-Za-z0-9_.:-]{6,120}$/;
 const sha = (s) => createHash("sha256").update(String(s)).digest("hex");
 const q = (sql, replacements) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 
 export const validId = (v) => typeof v === "string" && ID_RE.test(v.trim());
+export const validHw = (v) => typeof v === "string" && HW_RE.test(v.trim());
 
 export function cookieId(req) {
   const raw = String(req.headers.cookie || "");
   const m = raw.match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
-  const v = m ? decodeURIComponent(m[1]) : "";
+  let v = "";
+  try { v = m ? decodeURIComponent(m[1]) : ""; } catch { v = ""; }
   return validId(v) ? v : null;
 }
 
@@ -33,33 +35,31 @@ export function setIdCookie(res, id) {
   res.append("Set-Cookie", `${COOKIE}=${encodeURIComponent(id)}; Max-Age=315360000; Path=/; SameSite=Lax`);
 }
 
-function fingerprint({ ip, ua, fp = {}, tv }) {
-  const parts = [ip || "", ua || "", String(fp.screen || "").slice(0, 20), String(fp.tz || "").slice(0, 60), String(fp.lang || "").slice(0, 20), tv || "web"];
-  return sha(parts.join("|"));
+async function touch(id, { tv, ip, ua, hwKey, hwSource }) {
+  await sequelize.query(`INSERT INTO msx_identities (id, fp_hash, ua_hash, tv, last_ip, persistent, hw_id, hw_source)
+    VALUES (:id, :fp, :ua, :tv, :ip, true, :hw, :src)
+    ON CONFLICT (id) DO UPDATE SET ua_hash = :ua, tv = :tv, last_ip = :ip, persistent = true, last_seen_at = now(),
+      hw_id = COALESCE(msx_identities.hw_id, :hw), hw_source = COALESCE(msx_identities.hw_source, :src)`,
+  { replacements: { id, fp: sha(`id:${id}`), ua: sha(ua || ""), tv: tv || null, ip: ip || null, hw: hwKey, src: hwSource } });
 }
 
-/** Resolve o ID desta TV. `macOf(id)` devolve o MAC virtual que o ID gera (para checar se a TV gêmea está online). */
-export async function resolveIdentity({ known, ip, ua, fp, tv, macOf }) {
-  const fpHash = fingerprint({ ip, ua, fp, tv });
-  const uaHash = sha(ua || "");
-  if (known) {
-    // A TV guardou o ID: ela é "persistente" e nunca entra na recuperação por impressão.
-    await sequelize.query(`INSERT INTO msx_identities (id, fp_hash, ua_hash, tv, last_ip, persistent)
-      VALUES (:id, :fp, :ua, :tv, :ip, true)
-      ON CONFLICT (id) DO UPDATE SET fp_hash = :fp, ua_hash = :ua, tv = :tv, last_ip = :ip, persistent = true, last_seen_at = now()`,
-    { replacements: { id: known, fp: fpHash, ua: uaHash, tv: tv || null, ip: ip || null } });
-    return { deviceId: known, source: "stored" };
+export async function resolveIdentity({ known, hw, hwSource, ip, ua, tv }) {
+  const hwKey = hw ? sha(`msx-hw:${hw}`).slice(0, 64) : null;
+  const src = ["mac", "sys", "msx"].includes(hwSource) ? hwSource : null;
+  if (hwKey) {
+    const [row] = await q("SELECT id FROM msx_identities WHERE hw_id = :hw LIMIT 1", { hw: hwKey });
+    if (row) { await touch(row.id, { tv, ip, ua, hwKey: null, hwSource: null }); return { deviceId: row.id, source: "hardware" }; }
+    // Primeira vez com o hw: liga ao ID que a TV já usava (se ele ainda não for de outro aparelho); senão, ID novo.
+    if (known) {
+      const [k] = await q("SELECT hw_id FROM msx_identities WHERE id = :id", { id: known });
+      if (!k || !k.hw_id) { await touch(known, { tv, ip, ua, hwKey, hwSource: src }); return { deviceId: known, source: "linked" }; }
+    }
+    const id = randomUUID();
+    await touch(id, { tv, ip, ua, hwKey, hwSource: src });
+    return { deviceId: id, source: "hardware-new" };
   }
-  const rows = await q(`SELECT id FROM msx_identities WHERE fp_hash = :fp AND persistent = false
-    AND last_seen_at > now() - interval '${RECOVER_DAYS} days' ORDER BY last_seen_at DESC LIMIT 5`, { fp: fpHash });
-  for (const r of rows) {
-    const device = await Device.findOne({ where: { mac: macOf(r.id) }, attributes: ["id"] });
-    if (device && isDeviceConnected(device.id)) continue; // outra TV igual, ligada agora: não é esta
-    await sequelize.query("UPDATE msx_identities SET last_seen_at = now(), last_ip = :ip WHERE id = :id", { replacements: { id: r.id, ip: ip || null } });
-    return { deviceId: r.id, source: "recovered" };
-  }
+  if (known) { await touch(known, { tv, ip, ua, hwKey: null, hwSource: null }); return { deviceId: known, source: "stored" }; }
   const id = randomUUID();
-  await sequelize.query(`INSERT INTO msx_identities (id, fp_hash, ua_hash, tv, last_ip, persistent) VALUES (:id, :fp, :ua, :tv, :ip, false)`,
-    { replacements: { id, fp: fpHash, ua: uaHash, tv: tv || null, ip: ip || null } });
+  await touch(id, { tv, ip, ua, hwKey: null, hwSource: null });
   return { deviceId: id, source: "new" };
 }

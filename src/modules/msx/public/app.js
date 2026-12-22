@@ -11,7 +11,8 @@
   function save(v) { S.auth = v; try { if (v) localStorage.setItem(KEY, JSON.stringify(v)); else localStorage.removeItem(KEY); } catch (_) {} }
   /* ID do aparelho (gera o MAC virtual). Guardado no localStorage E num cookie (o cookie vale para http e https do mesmo
      endereço). Se a TV apagou tudo, o servidor reconhece a TV e devolve o MESMO ID (ver identity()): um MAC por TV. */
-  var DID_KEY = "deltatv-msx-device-v1", DID_COOKIE = "dtv_msx_did", DID = null;
+  var DID_KEY = "deltatv-msx-device-v1", DID_COOKIE = "dtv_msx_did", DID = null, IDSRC = "";
+  function urlParam(k) { var m = new RegExp("[?&]" + k + "=([^&#]*)").exec(location.search || ""); try { return m ? decodeURIComponent(m[1]) : ""; } catch (_) { return ""; } }
   function storedId() {
     var v = null; try { v = localStorage.getItem(DID_KEY); } catch (_) {}
     if (!v) { var m = new RegExp("(?:^|;\\s*)" + DID_COOKIE + "=([^;]+)").exec(document.cookie || ""); if (m) try { v = decodeURIComponent(m[1]); } catch (_) {} }
@@ -30,8 +31,15 @@
     var tz = ""; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (_) {}
     var fp = { screen: (screen.width || 0) + "x" + (screen.height || 0), tz: tz || String(new Date().getTimezoneOffset()), lang: String(navigator.language || "").slice(0, 20) };
     var known = storedId(), body = { tv: TV, fp: fp }; if (known) body.deviceId = known;
+    /* aberto pelo menu do MSX: o plugin manda o ID do APARELHO (hash do MAC real / ID do sistema da TV) */
+    var hw = urlParam("tvid"), hs = urlParam("tvsrc");
+    if (hw && /^[A-Za-z0-9_.:-]{6,120}$/.test(hw)) { body.hw = hw; if (/^(mac|sys|msx)$/.test(hs)) body.hwSource = hs; }
     return api("/identity", { method: "POST", body: body }).then(function (d) {
-      if (d && d.deviceId) { DID = d.deviceId; keepId(DID); }
+      if (d && d.deviceId) {
+        /* o aparelho já tinha outro ID ligado a ele: a sessão guardada era do ID antigo */
+        if (known && d.deviceId !== known && S.auth) save(null);
+        DID = d.deviceId; keepId(DID); IDSRC = d.source || "";
+      }
     }, function () { deviceId(); });
   }
   /* Samsung ou LG: o navegador da TV se identifica (Tizen = Samsung; webOS/NetCast = LG). Outros: "web". */
@@ -1228,7 +1236,7 @@
   }
   function toLogin(msg) {
     boot(false); stopPlayer(); S.cfg = null; show("login"); $("login-error").textContent = msg || ""; focusSoon($("partner-code"));
-    $("pair-tv").textContent = "TV: " + TV_LABEL;
+    $("pair-tv").textContent = "TV: " + TV_LABEL + (/^(hardware|linked|hardware-new)$/.test(IDSRC) ? " · MAC fixo pelo aparelho" : "");
     if (!(S.auth && S.auth.refreshToken)) pairStart();
   }
   function connect() {
@@ -1306,7 +1314,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.24.0";
+  var APPV = "1.25.0";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
@@ -1330,7 +1338,7 @@
   function stDevice() {
     var id = deviceId(); $("devId").textContent = id.slice(0, 8).toUpperCase();
     $("devTv").textContent = "TV: " + TV_LABEL;
-    $("devMac").textContent = "MAC (para a revenda): " + (macOf(S.auth && S.auth.installationId) || PR.mac || "—");
+    $("devMac").textContent = "MAC (para a revenda): " + (macOf(S.auth && S.auth.installationId) || PR.mac || "—") + ({ hardware: " · identificado pelo aparelho", linked: " · identificado pelo aparelho", "hardware-new": " · identificado pelo aparelho" }[IDSRC] || "");
     $("devRt").textContent = "Tempo real: " + (RT.authed ? "conectado pelo MAC" : RT.http ? "pelo HTTPS (a cada minuto)" : "conectando...");
     $("devScreen").textContent = "Tela: " + window.innerWidth + " x " + window.innerHeight;
     $("devBrowser").textContent = "Navegador: " + String(navigator.userAgent || "").slice(0, 90);

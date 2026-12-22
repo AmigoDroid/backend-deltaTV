@@ -54,7 +54,7 @@ export function createApp() {
   // CSP: o app abre por http ou https; provedor e imagens podem ser http: ou https:; hls.js usa blob: (worker e MSE).
   const msxCsp = [
     "default-src 'self'",
-    "script-src 'self'",
+    "script-src 'self' https://msx.benzac.de http://msx.benzac.de", // plugin.html: biblioteca oficial do MSX (identificação da TV)
     "script-src-attr 'unsafe-inline'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: http: https:",

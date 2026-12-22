@@ -10,7 +10,7 @@ import { noticeForActivation } from "../clients/expiry-notice.service.js";
 import { claimRemoteCommands, acknowledgeRemoteCommand } from "../../realtime/remote-control.service.js";
 import { requireDevice } from "../access/access.middleware.js";
 import { removeListFromTv } from "../devices/device-lists-manage.service.js";
-import { resolveIdentity, cookieId, setIdCookie, validId } from "./msx-identity.js";
+import { resolveIdentity, cookieId, setIdCookie, validId, validHw } from "./msx-identity.js";
 import { refreshSession } from "../access/access.service.js";
 import { Device } from "../../db/models/index.js";
 import * as activationService from "../activations/activation.service.js";
@@ -80,14 +80,16 @@ async function markMsxDevice(mac, tv) {
 // Identidade da TV (um MAC único e estável por aparelho): ver msx-identity.js.
 const identityBody = z.object({
   deviceId: z.string().trim().max(200).optional(),
+  hw: z.string().trim().max(200).optional(),          // hash do aparelho vindo do MSX (plugin.html)
+  hwSource: z.enum(["mac", "sys", "msx"]).optional(),
   tv: tvSchema,
   fp: z.object({ screen: z.string().max(20).optional(), tz: z.string().max(60).optional(), lang: z.string().max(20).optional() }).strict().optional(),
 }).strict();
 router.post("/identity", msxIdentityLimiter, validate({ body: identityBody }), async (req, res) => {
   const b = req.valid.body;
   const known = (validId(b.deviceId) ? b.deviceId.trim() : null) || cookieId(req);
-  const out = await resolveIdentity({ known, ip: req.ip, ua: String(req.get("user-agent") || "").slice(0, 400), fp: b.fp, tv: b.tv || "web",
-    macOf: (id) => installationFor(id, b.tv || "web").mac });
+  const out = await resolveIdentity({ known, hw: validHw(b.hw) ? b.hw.trim() : null, hwSource: b.hwSource,
+    ip: req.ip, ua: String(req.get("user-agent") || "").slice(0, 400), tv: b.tv || "web" });
   setIdCookie(res, out.deviceId);
   res.json({ deviceId: out.deviceId, source: out.source, mac: installationFor(out.deviceId, b.tv || "web").mac });
 });
