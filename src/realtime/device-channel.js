@@ -11,7 +11,7 @@ import { Activation, DeviceSession, sequelize } from '../db/models/index.js';
 import { verifyJwt } from '../shared/crypto.js';
 import { observe, ipFamily } from '../modules/connection-audit/service.js';
 import { telemetrySchema } from '../modules/connection-audit/routes.js';
-import { touchDevice } from '../modules/devices/presence.js';
+import { touchDevice, markDisconnected } from '../modules/devices/presence.js';
 import { env } from '../config/env.js';
 import { publishDeviceChange } from './change-bus.js';
 import { deviceOnline, livePlayback } from './live-snapshot.js';
@@ -252,6 +252,25 @@ async function deliverCommands(peer) {
 }
 
 export function currentSequence() { return sequence; }
+/*
+ * TV ligou/desligou: avisa os painéis das revendas donas das listas dela ("tv-presence"), para o "online" mudar na hora.
+ * Agrupado por revenda (no máximo 1 aviso a cada 2 s): mil TVs ligando juntas viram poucos avisos.
+ */
+const presenceDue = new Map(); let presenceTimer = null;
+function announcePresence(peer) {
+  const ids = peer.kind === 'dev' ? [...(peer.scope?.partnerIds || [])] : [peer.partnerId].filter(Boolean);
+  for (const id of ids) presenceDue.set(String(id), true);
+  if (presenceTimer || !presenceDue.size) return;
+  presenceTimer = setTimeout(async () => {
+    presenceTimer = null;
+    const list = [...presenceDue.keys()]; presenceDue.clear();
+    try { const { broadcastChange } = await import('./socket.js'); for (const partnerId of list) broadcastChange({ partnerId, topic: 'tv-presence' }); }
+    catch (e) { console.warn('[device-ws] presença:', e.message); }
+  }, 2000);
+  presenceTimer.unref?.();
+}
+/** O aparelho ainda tem outra conexão aberta (outra aba/lista)? Só fica offline quando a última fecha. */
+const stillConnected = (deviceId) => [...peers].some((p) => String(p.deviceId) === String(deviceId) && p.ws?.readyState === WebSocket.OPEN);
 /** Versão do app informada na conexão ({appVersion: "0.51-tv"}): vai para o aparelho, para os painéis mostrarem. */
 function noteVersionFrom(deviceId, msg) {
   const v = msg && (msg.appVersion ?? msg.appversion);
@@ -317,7 +336,14 @@ export function createDeviceWebSocketServer() {
     let pending = true;
     let authenticating = false;
     const timeout = setTimeout(() => { if (!peer) ws.close(1008, 'Authentication timeout'); }, 7000);
-    const cleanup = () => { clearTimeout(timeout); if (pending) { pendingAuth--; pending = false; } if (peer) peers.delete(peer); peer = null; };
+    const cleanup = () => {
+      clearTimeout(timeout); if (pending) { pendingAuth--; pending = false; }
+      if (peer) {
+        peers.delete(peer);
+        if (peer.deviceId && !isWhiteLabelPeer(peer) && !stillConnected(peer.deviceId)) { markDisconnected(peer.deviceId); announcePresence(peer); }
+      }
+      peer = null;
+    };
     ws.on('message', async (bytes, isBinary) => {
       if (isBinary) { ws.close(1003); return; }
       let msg;
@@ -352,6 +378,7 @@ export function createDeviceWebSocketServer() {
             touchDevice(peer.deviceId);
             touchDevicePeerTransport(peer);
             noteVersionFrom(peer.deviceId, msg);
+            announcePresence(peer);
             clearTimeout(timeout);
             safeSend(ws, { type: 'ready', transport: 'websocket', mode: 'device', heartbeatSeconds: 45, sequence });
             void deliverCommands(peer);
@@ -369,6 +396,7 @@ export function createDeviceWebSocketServer() {
           if (pending) { pendingAuth--; pending = false; }
           touchDevice(peer.deviceId);
           noteVersionFrom(peer.deviceId, msg);
+          announcePresence(peer);
           clearTimeout(timeout);
           safeSend(ws, { type: 'ready', transport: 'websocket', heartbeatSeconds: 45, sequence });
           if (Number(peer.build) >= 66) void deliverCommands(peer);

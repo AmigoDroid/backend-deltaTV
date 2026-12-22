@@ -111,7 +111,7 @@ async (req, res) => {
     if (!r.device) continue;
     const d = by.get(r.deviceId);
     const live = r.device.activationId ? liveForDevice(r.device.activationId) : null;
-    Object.assign(r.device, { ...(listOf.get(String(r.device.activationId)) || {}), id: r.device.activationId, platform: d?.platform ?? null, appVersion: d?.appVersion ?? null, lastSeenAt: d?.lastSeenAt ?? null, online: d ? Boolean(presenceOf(d.id, d.lastSeenAt).online) : false, playing: live?.playback?.title ?? null });
+    Object.assign(r.device, { ...(listOf.get(String(r.device.activationId)) || {}), id: r.device.activationId, platform: d?.platform ?? null, appVersion: d?.appVersion ?? null, lastSeenAt: d ? presenceOf(d.id, d.lastSeenAt).lastSeenAt : null, online: d ? Boolean(presenceOf(d.id, d.lastSeenAt).online) : false, playing: live?.playback?.title ?? null });
   }
   // Versão mais nova de cada app na Loja: o painel marca as TVs com o app desatualizado.
   noStore(res).json({ ...out, latestVersions: await latestVersions().catch(() => ({})) });

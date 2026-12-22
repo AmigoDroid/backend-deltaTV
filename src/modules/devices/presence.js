@@ -31,8 +31,20 @@ const windowMs = () => env.presenceWindowSeconds * 1000;
 /** Registra que o aparelho está vivo agora. Barato: só memória. */
 export function forgetDevice(deviceId) { seen.delete(deviceId); dirty.delete(deviceId); }
 
+/**
+ * Canal em tempo real fechado (a TV desligou ou saiu do app): fica offline NA HORA, sem esperar a janela de 90 s.
+ * Qualquer sinal de vida depois disso (touchDevice) volta a valer.
+ */
+const gone = new Map(); // deviceId -> epoch ms em que o canal fechou
+export function markDisconnected(deviceId, now = Date.now()) {
+  if (!deviceId) return;
+  gone.set(deviceId, now);
+  if (gone.size > MAX_TRACKED) for (const [k, t] of gone) if (now - t > windowMs()) gone.delete(k);
+}
+
 export function touchDevice(deviceId, now = Date.now()) {
   if (!deviceId) return;
+  gone.delete(deviceId);
   seen.set(deviceId, now);
   dirty.add(deviceId);
   if (seen.size > MAX_TRACKED) prune(now); // teto de memória
@@ -52,6 +64,8 @@ export function presenceOf(deviceId, dbLastSeen, opts = {}) {
   const db = toMs(dbLastSeen);
   const best = Math.max(mem ?? -Infinity, db ?? -Infinity);
   if (!Number.isFinite(best)) return { online: false, lastSeenAt: null };
+  const closed = deviceId ? gone.get(deviceId) : undefined;
+  if (closed != null && closed >= best) return { online: false, lastSeenAt: new Date(best) };
   return { online: isOnline(best, opts), lastSeenAt: new Date(best) };
 }
 
