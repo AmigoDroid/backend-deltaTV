@@ -4,12 +4,13 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { validate } from "../../shared/validate.js";
 import { AppError } from "../../shared/errors.js";
-import { activationIpLimiter, partnerCodeIpLimiter, partnerCredLimiter, refreshLimiter, deviceRegistrationLimiter, msxRegisterLimiter, pairingPollLimiter, heartbeatLimiter } from "../../middleware/security.js";
+import { activationIpLimiter, partnerCodeIpLimiter, partnerCredLimiter, refreshLimiter, deviceRegistrationLimiter, msxRegisterLimiter, msxIdentityLimiter, pairingPollLimiter, heartbeatLimiter } from "../../middleware/security.js";
 import { registerDevice, pollRegistration } from "../devices/registration.service.js";
 import { noticeForActivation } from "../clients/expiry-notice.service.js";
 import { claimRemoteCommands, acknowledgeRemoteCommand } from "../../realtime/remote-control.service.js";
 import { requireDevice } from "../access/access.middleware.js";
 import { removeListFromTv } from "../devices/device-lists-manage.service.js";
+import { resolveIdentity, cookieId, setIdCookie, validId } from "./msx-identity.js";
 import { refreshSession } from "../access/access.service.js";
 import { Device } from "../../db/models/index.js";
 import * as activationService from "../activations/activation.service.js";
@@ -76,6 +77,21 @@ async function markMsxDevice(mac, tv) {
   const device = await Device.findOne({ where: { mac } });
   if (device && (device.platform !== msxDeviceFields(tv).platform || device.appId !== "delta-tv-msx")) await device.update(msxDeviceFields(tv)).catch(() => {});
 }
+// Identidade da TV (um MAC único e estável por aparelho): ver msx-identity.js.
+const identityBody = z.object({
+  deviceId: z.string().trim().max(200).optional(),
+  tv: tvSchema,
+  fp: z.object({ screen: z.string().max(20).optional(), tz: z.string().max(60).optional(), lang: z.string().max(20).optional() }).strict().optional(),
+}).strict();
+router.post("/identity", msxIdentityLimiter, validate({ body: identityBody }), async (req, res) => {
+  const b = req.valid.body;
+  const known = (validId(b.deviceId) ? b.deviceId.trim() : null) || cookieId(req);
+  const out = await resolveIdentity({ known, ip: req.ip, ua: String(req.get("user-agent") || "").slice(0, 400), fp: b.fp, tv: b.tv || "web",
+    macOf: (id) => installationFor(id, b.tv || "web").mac });
+  setIdCookie(res, out.deviceId);
+  res.json({ deviceId: out.deviceId, source: out.source, mac: installationFor(out.deviceId, b.tv || "web").mac });
+});
+
 router.post("/register", deviceRegistrationLimiter, msxRegisterLimiter, validate({ body: registerBody }), async (req, res) => {
   const tv = req.valid.body.tv || "web";
   const { mac, installationId } = installationFor(req.valid.body.deviceId, tv);

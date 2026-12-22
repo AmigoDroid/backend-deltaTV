@@ -251,6 +251,12 @@ async function deliverCommands(peer) {
 }
 
 export function currentSequence() { return sequence; }
+/** Aparelho (id do banco) com canal WebSocket aberto agora (pelo MAC ou pela sessão). */
+export function isDeviceConnected(deviceId) {
+  if (!deviceId) return false;
+  for (const p of peers) if (String(p.deviceId) === String(deviceId) && p.ws?.readyState === WebSocket.OPEN) return true;
+  return false;
+}
 export function currentDeviceChannelStats() { return { websocket: peers.size, waitingPolls: 0, sequence }; }
 
 /** Checa a sessão real no banco; o token de auditoria isoladamente não autoriza comandos. */

@@ -9,11 +9,30 @@
   /* ---------- utilidades ---------- */
   function load() { try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch (_) { return null; } }
   function save(v) { S.auth = v; try { if (v) localStorage.setItem(KEY, JSON.stringify(v)); else localStorage.removeItem(KEY); } catch (_) {} }
+  /* ID do aparelho (gera o MAC virtual). Guardado no localStorage E num cookie (o cookie vale para http e https do mesmo
+     endereço). Se a TV apagou tudo, o servidor reconhece a TV e devolve o MESMO ID (ver identity()): um MAC por TV. */
+  var DID_KEY = "deltatv-msx-device-v1", DID_COOKIE = "dtv_msx_did", DID = null;
+  function storedId() {
+    var v = null; try { v = localStorage.getItem(DID_KEY); } catch (_) {}
+    if (!v) { var m = new RegExp("(?:^|;\\s*)" + DID_COOKIE + "=([^;]+)").exec(document.cookie || ""); if (m) try { v = decodeURIComponent(m[1]); } catch (_) {} }
+    return v && /^[A-Za-z0-9-]{8,64}$/.test(v) ? v : null;
+  }
+  function keepId(v) {
+    try { localStorage.setItem(DID_KEY, v); } catch (_) {}
+    try { document.cookie = DID_COOKIE + "=" + encodeURIComponent(v) + "; max-age=315360000; path=/; SameSite=Lax"; } catch (_) {}
+  }
   function deviceId() {
-    var k = "deltatv-msx-device-v1", v = null; try { v = localStorage.getItem(k); } catch (_) {}
-    if (v) return v;
-    v = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) { var r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); });
-    try { localStorage.setItem(k, v); } catch (_) {} return v;
+    if (DID) return DID;
+    DID = storedId() || "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) { var r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); });
+    keepId(DID); return DID;
+  }
+  function identity() {
+    var tz = ""; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (_) {}
+    var fp = { screen: (screen.width || 0) + "x" + (screen.height || 0), tz: tz || String(new Date().getTimezoneOffset()), lang: String(navigator.language || "").slice(0, 20) };
+    var known = storedId(), body = { tv: TV, fp: fp }; if (known) body.deviceId = known;
+    return api("/identity", { method: "POST", body: body }).then(function (d) {
+      if (d && d.deviceId) { DID = d.deviceId; keepId(DID); }
+    }, function () { deviceId(); });
   }
   /* Samsung ou LG: o navegador da TV se identifica (Tizen = Samsung; webOS/NetCast = LG). Outros: "web". */
   function tvKind() {
@@ -1287,7 +1306,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.23.0";
+  var APPV = "1.24.0";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
@@ -1433,6 +1452,9 @@
   /* no toque, segurar o dedo favorita */
   document.addEventListener("contextmenu", function (e) { var el = e.target; while (el && !el.item) el = el.parentElement; if (el) { e.preventDefault(); toggleFav(el.item); } });
   $("retry").onclick = resume;
-  if (S.auth && S.auth.refreshToken) { toLogin(); boot(true); resume(); }
-  else toLogin();
+  $("pair-status").textContent = "Identificando esta TV...";
+  identity().then(function () {
+    if (S.auth && S.auth.refreshToken) { toLogin(); boot(true); resume(); }
+    else toLogin();
+  });
 })();

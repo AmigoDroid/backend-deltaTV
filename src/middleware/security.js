@@ -95,6 +95,8 @@ export const deviceRegistrationLimiter = limiter(15 * 60_000, 20);
 export const registerMacLimiter = limiter(60 * 60_000, 12, (req) => `regmac:${String(req.body?.mac ?? "").toUpperCase().replace(/[^0-9A-F]/g, "")}`);
 // MSX: o registro vem pelo deviceId (o MAC virtual é calculado no servidor). Mesmo limite por aparelho.
 export const msxRegisterLimiter = limiter(60 * 60_000, 12, (req) => `regmsx:${String(req.body?.deviceId ?? "").slice(0, 64)}`);
+// Identidade da TV no MSX: uma chamada por abertura do app; por IP (TVs da mesma casa dividem o IP).
+export const msxIdentityLimiter = limiter(60 * 60_000, 120, (req) => `idmsx:${req.ip}`);
 // Login por chave de 6 dígitos: por IP e por MAC (a chave também se invalida após 5 erros).
 export const deviceKeyIpLimiter = limiter(15 * 60_000, 20);
 export const deviceKeyMacLimiter = limiter(15 * 60_000, 10, (req) => `dkey:${String(req.body?.mac ?? "").toUpperCase().replace(/[^0-9A-F]/g, "")}`);
