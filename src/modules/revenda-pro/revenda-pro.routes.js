@@ -114,6 +114,20 @@ async (req, res) => {
     const live = r.device.activationId ? liveForDevice(r.device.activationId) : null;
     Object.assign(r.device, { ...(listOf.get(String(r.device.activationId)) || {}), id: r.device.activationId, platform: d?.platform ?? null, appVersion: d?.appVersion ?? null, lastSeenAt: d ? presenceOf(d.id, d.lastSeenAt).lastSeenAt : null, online: d ? Boolean(presenceOf(d.id, d.lastSeenAt).online) : false, playing: live?.playback?.title ?? null });
   }
+  // Cadastro sem lista ativa (lista apagada / TV nova): a TV ligada no app ainda aparece online pelo MAC,
+  // para a revenda saber que pode mandar a lista agora.
+  const bare = out.data.filter((r) => !r.device || r.device.status !== "active").map((r) => String(r.mac || "").trim().toUpperCase()).filter(Boolean);
+  if (bare.length) {
+    const devs = await Device.findAll({ where: { mac: [...new Set(bare)] }, attributes: ["id", "mac", "platform", "lastSeenAt", "appVersion"] });
+    const byMac = new Map(devs.map((d) => [d.mac, d]));
+    for (const r of out.data) {
+      if (r.device && r.device.status === "active") continue;
+      const d = byMac.get(String(r.mac || "").trim().toUpperCase());
+      if (!d) continue;
+      const pr = presenceOf(d.id, d.lastSeenAt);
+      r.tv = { online: Boolean(pr.online), lastSeenAt: pr.lastSeenAt, platform: d.platform, appVersion: d.appVersion || null };
+    }
+  }
   // Versão mais nova de cada app na Loja: o painel marca as TVs com o app desatualizado.
   noStore(res).json({ ...out, latestVersions: await latestVersions().catch(() => ({})) });
 });

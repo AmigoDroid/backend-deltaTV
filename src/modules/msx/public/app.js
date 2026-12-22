@@ -1099,7 +1099,7 @@
   function sessionCheck() {
     call("/me").then(function () { connect().catch(function () {}); }, function (e) {
       if (S.removing || !S.auth) return; /* a própria TV apagou a lista: a mensagem certa vem do deleteList */
-      if (e.status === 401 || e.status === 403) { save(null); rtStop(); toLogin("A lista desta TV foi removida ou bloqueada pela revenda."); }
+      if (e.status === 401 || e.status === 403) { save(null); toLogin("A lista desta TV foi removida ou bloqueada pela revenda."); }
     });
   }
 
@@ -1355,7 +1355,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.25.4";
+  var APPV = "1.25.5";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
@@ -1411,7 +1411,7 @@
   function clearLocal() {
     try { localStorage.removeItem(favKey()); } catch (_) {}
     S.mem = {}; S.rows = []; S.previewItem = null; S.cfg = null; $("partner-code").value = $("username").value = $("password").value = "";
-    clearTimeout(RT.again); S.failedSaved = false; save(null); rtStop(); toLogin("Lista apagada. Leia o QR para receber uma nova lista."); rtRestart();
+    clearTimeout(RT.again); S.failedSaved = false; save(null); toLogin("Lista apagada. Leia o QR para receber uma nova lista.");
     setTimeout(function () { S.removing = false; }, 3000);
   }
   function closeConfirm() { $("confirm").classList.add("hidden"); focusSoon(ask.from); }

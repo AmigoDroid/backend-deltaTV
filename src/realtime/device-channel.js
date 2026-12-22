@@ -257,9 +257,23 @@ export function currentSequence() { return sequence; }
  * Agrupado por revenda (no máximo 1 aviso a cada 2 s): mil TVs ligando juntas viram poucos avisos.
  */
 const presenceDue = new Map(); let presenceTimer = null;
+/** Revendas que veem esta TV no painel: donas de listas dela (ativas ou não) e quem tem o cliente cadastrado pelo MAC. */
+async function panelPartnersOf(deviceId) {
+  const rows = await sequelize.query(`SELECT DISTINCT a.partner_id AS id FROM activations a WHERE a.device_id = :deviceId AND a.partner_id IS NOT NULL
+      UNION SELECT DISTINCT c.partner_id FROM reseller_clients c JOIN devices d ON upper(trim(c.mac)) = d.mac WHERE d.id = :deviceId`,
+    { replacements: { deviceId }, type: QueryTypes.SELECT }).catch(() => []);
+  return rows.map((r) => r.id).filter(Boolean);
+}
 function announcePresence(peer) {
   const ids = peer.kind === 'dev' ? [...(peer.scope?.partnerIds || [])] : [peer.partnerId].filter(Boolean);
+  // TV sem lista ativa (apagada) continua no painel de quem a cadastrou: avisa essas revendas também
+  if (peer.kind === 'dev' && peer.deviceId && !ids.length) {
+    void panelPartnersOf(peer.deviceId).then((more) => { if (more.length) { for (const id of more) presenceDue.set(String(id), true); flushPresenceSoon(); } });
+  }
   for (const id of ids) presenceDue.set(String(id), true);
+  flushPresenceSoon();
+}
+function flushPresenceSoon() {
   if (presenceTimer || !presenceDue.size) return;
   presenceTimer = setTimeout(async () => {
     presenceTimer = null;
