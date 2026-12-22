@@ -34,13 +34,16 @@
     /* aberto pelo menu do MSX: o plugin manda o ID do APARELHO (hash do MAC real / ID do sistema da TV) */
     var hw = urlParam("tvid"), hs = urlParam("tvsrc");
     if (hw && /^[A-Za-z0-9_.:-]{6,120}$/.test(hw)) { body.hw = hw; if (/^(mac|sys|msx)$/.test(hs)) body.hwSource = hs; }
-    return api("/identity", { method: "POST", body: body }).then(function (d) {
-      if (d && d.deviceId) {
+    /* no máximo 8 s: sem resposta, segue com o ID guardado (a tela nunca fica presa em "Identificando") */
+    var ask = api("/identity", { method: "POST", body: body }).then(function (d) {
+      if (d && d.deviceId && /^[A-Za-z0-9-]{8,64}$/.test(d.deviceId)) {
         /* o aparelho já tinha outro ID ligado a ele: a sessão guardada era do ID antigo */
         if (known && d.deviceId !== known && S.auth) save(null);
         DID = d.deviceId; keepId(DID); IDSRC = d.source || "";
-      }
-    }, function () { deviceId(); });
+      } else deviceId();
+    });
+    var limit = new Promise(function (ok) { setTimeout(ok, 8000); });
+    return Promise.race([ask, limit]).then(function () { deviceId(); }, function () { deviceId(); });
   }
   /* Samsung ou LG: o navegador da TV se identifica (Tizen = Samsung; webOS/NetCast = LG). Outros: "web". */
   function tvKind() {
@@ -989,7 +992,7 @@
   function pairStart() {
     clearTimeout(PR.timer); $("pair-status").textContent = "Gerando o QR..."; $("pair-spin").style.display = "";
     api("/register", { method: "POST", body: { deviceId: deviceId(), tv: TV } }).then(function (d) {
-      if (S.screen !== "login" || (S.auth && S.auth.refreshToken)) return;
+      if (S.screen !== "login") return;
       PR.mac = d.mac; PR.inst = d.installationId; $("pair-mac").textContent = d.mac;
       if (d.pairing) {
         PR.token = d.pairing.registrationToken; PR.exp = Date.parse(d.pairing.expiresAt) || 0; PR.t0 = new Date().getTime();
@@ -1238,6 +1241,7 @@
     boot(false); stopPlayer(); S.cfg = null; show("login"); $("login-error").textContent = msg || ""; focusSoon($("partner-code"));
     $("pair-tv").textContent = "TV: " + TV_LABEL + (/^(hardware|linked|hardware-new)$/.test(IDSRC) ? " · MAC fixo pelo aparelho" : "");
     if (!(S.auth && S.auth.refreshToken)) pairStart();
+    else { $("pair-status").textContent = "Conectando à sua lista..."; $("pair-spin").style.display = ""; }
   }
   function connect() {
     return authed("/xtream").then(function (c) { S.cfg = c; S.mem = {}; }).then(function () { return authed("/me").then(function (me) { $("acc").textContent = me.playlistName || "Conta conectada"; }).catch(function () {}); });
@@ -1258,7 +1262,7 @@
     if (e.refresh && e.status === 401) save(null);
     toLogin(e.message);
     var saved = !!(S.auth && S.auth.refreshToken); $("retry").classList.toggle("hidden", !saved);
-    if (saved) focusSoon($("retry"));
+    if (saved) { focusSoon($("retry")); pairStart(); } /* não conectou com a lista guardada: o QR aparece para a revenda mandar de novo */
   }
   function resume() { $("retry").classList.add("hidden"); $("login-error").textContent = "Conectando..."; refresh().then(openMain).then(function () { $("login-error").textContent = ""; }).catch(startError); }
   function doLogin() {
@@ -1314,7 +1318,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.25.0";
+  var APPV = "1.25.1";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
@@ -1461,8 +1465,14 @@
   document.addEventListener("contextmenu", function (e) { var el = e.target; while (el && !el.item) el = el.parentElement; if (el) { e.preventDefault(); toggleFav(el.item); } });
   $("retry").onclick = resume;
   $("pair-status").textContent = "Identificando esta TV...";
-  identity().then(function () {
-    if (S.auth && S.auth.refreshToken) { toLogin(); boot(true); resume(); }
-    else toLogin();
-  });
+  var started = false;
+  function start() {
+    if (started) return; started = true;
+    try {
+      if (S.auth && S.auth.refreshToken) { toLogin(); boot(true); resume(); }
+      else toLogin();
+    } catch (e) { started = false; deviceId(); try { save(null); toLogin(e && e.message); } catch (_) {} }
+  }
+  identity().then(start, start);
+  setTimeout(start, 12000); /* segurança extra: qualquer falha inesperada não prende a tela */
 })();
