@@ -23,7 +23,7 @@ const include = [
   { model: License, as: "GrantedLicense", attributes: ["id", "status", "statusReason", "startsAt", "expiresAt", "codeLast4"], required: false },
   { model: Partner, attributes: ["id", "name", "slug", "status", "statusReason", "startsAt", "endsAt", "suspendPolicy", "graceDays", "panelPlan", "panelGraceDays"] },
   { model: PartnerProvider, attributes: ["id", "name", "deliveryMode", "status"] },
-  { model: Device, attributes: ["id", "platform", "lastSeenAt"], required: false }, // tipo do aparelho (roku, android, tizen, webos, web) + presença
+  { model: Device, attributes: ["id", "platform", "lastSeenAt", "appVersion"], required: false }, // tipo do aparelho (roku, android, tizen, webos, web) + presença
 ];
 
 /** `scope.partnerId` restringe tudo ao parceiro (isolamento): nunca vem do cliente, vem do token. */
@@ -95,7 +95,7 @@ export async function listDevices({ q, status, showRemoved = false, online, page
     const d = device.toJSON();
     const activeCount = Number(d.activeCount || 0), blockedCount = Number(d.blockedCount || 0), removedCount = Number(d.removedCount || 0);
     const current = grouped.get(d.id) || [];
-    return { id: d.id, deviceId: d.id, mac: d.mac, platform: d.platform, ...presenceOf(d.id, d.lastSeenAt),
+    return { id: d.id, deviceId: d.id, mac: d.mac, platform: d.platform, appVersion: d.appVersion ?? null, ...presenceOf(d.id, d.lastSeenAt),
       createdAt: d.createdAt, updatedAt: d.updatedAt, activeCount, blockedCount, removedCount, currentCount: activeCount + blockedCount, restorableCount: Number(d.restorableCount || 0),
       status: d.displayStatus,
       // A telemetria da TV física pode ser compartilhada; nunca revelar IP/título de outra rede.
@@ -113,7 +113,7 @@ const accessOf = (a) => {
 
 const serialize = (a, { delivery = false } = {}) => ({
   access: accessOf(a),
-  id: a.id, deviceId: a.deviceId, live: liveForDevice(a.id), mac: a.mac, platform: a.Device?.platform ?? null, ...presenceOf(a.deviceId, a.Device?.lastSeenAt), status: a.status, statusReason: a.statusReason, blockedBy: a.blockedBy,
+  id: a.id, deviceId: a.deviceId, live: liveForDevice(a.id), mac: a.mac, platform: a.Device?.platform ?? null, appVersion: a.Device?.appVersion ?? null, ...presenceOf(a.deviceId, a.Device?.lastSeenAt), status: a.status, statusReason: a.statusReason, blockedBy: a.blockedBy,
   activatedAt: a.activatedAt, revokedAt: a.revokedAt, claimPending: a.claimPending,
   restorable: a.status === "revoked" && !!(a.licenseId || a.credentialsEnc || a.recoveryCredentialsEnc),
   licenseId: a.licenseId, partnerId: a.partnerId,

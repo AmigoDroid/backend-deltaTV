@@ -1,4 +1,5 @@
 import { resolvePairing } from "../devices/registration.service.js";
+import { latestVersions } from "../store/app-update.service.js";
 import { Router } from "express";
 import { z } from "zod";
 import { validate, partialInput } from "../../shared/validate.js";
@@ -93,15 +94,16 @@ async (req, res) => {
   if (query.online) await flushPresence();
   const out = await clientSvc.listClients({ partnerId: req.user.partnerId, ...query, removed: !!showRemoved, windowSeconds: env.presenceWindowSeconds });
   const ids = [...new Set(out.data.map((r) => r.deviceId).filter(Boolean))];
-  const rows = ids.length ? await Device.findAll({ where: { id: ids }, attributes: ["id", "platform", "lastSeenAt"] }) : [];
+  const rows = ids.length ? await Device.findAll({ where: { id: ids }, attributes: ["id", "platform", "lastSeenAt", "appVersion"] }) : [];
   const by = new Map(rows.map((d) => [d.id, d]));
   for (const r of out.data) {
     if (!r.device) continue;
     const d = by.get(r.deviceId);
     const live = r.device.activationId ? liveForDevice(r.device.activationId) : null;
-    Object.assign(r.device, { id: r.device.activationId, platform: d?.platform ?? null, online: d ? Boolean(presenceOf(d.id, d.lastSeenAt).online) : false, playing: live?.playback?.title ?? null });
+    Object.assign(r.device, { id: r.device.activationId, platform: d?.platform ?? null, appVersion: d?.appVersion ?? null, online: d ? Boolean(presenceOf(d.id, d.lastSeenAt).online) : false, playing: live?.playback?.title ?? null });
   }
-  noStore(res).json(out);
+  // Versão mais nova de cada app na Loja: o painel marca as TVs com o app desatualizado.
+  noStore(res).json({ ...out, latestVersions: await latestVersions().catch(() => ({})) });
 });
 /* "Cobrar na TV": a revenda escolhe o plano e a TV do cliente abre a tela com o QR (renovação pelo app ligada na rede). */
 const chargeParams = z.object({ id: z.string().uuid() });
@@ -352,7 +354,8 @@ async (req, res) => {
     const names = new Map(rows.map((r) => [r.mac, r.name]));
     for (const a of out.data) a.clientName = names.get(String(a.mac || "").trim().toUpperCase()) || null;
   }
-  res.json(out);
+  // Versão mais nova publicada na Loja por sistema: o painel marca as TVs com o app desatualizado.
+  res.json({ ...out, latestVersions: await latestVersions().catch(() => ({})) });
 });
 const bulkIds = z.array(z.string().uuid()).min(1).max(100).refine((v) => new Set(v).size === v.length, "IDs duplicados");
 for (const action of ["revoke", "delete"]) {

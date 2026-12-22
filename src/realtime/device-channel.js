@@ -5,6 +5,7 @@
  * A transmissão de mídia NÃO passa por aqui.
  */
 import { WebSocket, WebSocketServer } from 'ws';
+import { noteAppVersion } from '../modules/store/app-update.service.js';
 import { Op, QueryTypes } from 'sequelize';
 import { Activation, DeviceSession, sequelize } from '../db/models/index.js';
 import { verifyJwt } from '../shared/crypto.js';
@@ -251,6 +252,11 @@ async function deliverCommands(peer) {
 }
 
 export function currentSequence() { return sequence; }
+/** Versão do app informada na conexão ({appVersion: "0.51-tv"}): vai para o aparelho, para os painéis mostrarem. */
+function noteVersionFrom(deviceId, msg) {
+  const v = msg && (msg.appVersion ?? msg.appversion);
+  if (deviceId && typeof v === 'string' && v) void noteAppVersion({ deviceId, version: v }).catch(() => {});
+}
 /** Aparelho (id do banco) com canal WebSocket aberto agora (pelo MAC ou pela sessão). */
 export function isDeviceConnected(deviceId) {
   if (!deviceId) return false;
@@ -345,6 +351,7 @@ export function createDeviceWebSocketServer() {
             if (pending) { pendingAuth--; pending = false; }
             touchDevice(peer.deviceId);
             touchDevicePeerTransport(peer);
+            noteVersionFrom(peer.deviceId, msg);
             clearTimeout(timeout);
             safeSend(ws, { type: 'ready', transport: 'websocket', mode: 'device', heartbeatSeconds: 45, sequence });
             void deliverCommands(peer);
@@ -361,6 +368,7 @@ export function createDeviceWebSocketServer() {
           peers.add(peer);
           if (pending) { pendingAuth--; pending = false; }
           touchDevice(peer.deviceId);
+          noteVersionFrom(peer.deviceId, msg);
           clearTimeout(timeout);
           safeSend(ws, { type: 'ready', transport: 'websocket', heartbeatSeconds: 45, sequence });
           if (Number(peer.build) >= 66) void deliverCommands(peer);

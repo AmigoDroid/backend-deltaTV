@@ -13,6 +13,7 @@ import {
   deviceRegistrationLimiter,
   registerMacLimiter,
   pairingPollLimiter,
+  appUpdateLimiter,
   deviceKeyIssueLimiter,
   listUrlIpLimiter,
   listUrlMacLimiter,
@@ -34,6 +35,7 @@ import { clientRouter as webClientRoutes } from "../web/web.routes.js";
 import { kindOf, configurationStatusOf, statusOf } from "./client-status.js";
 import { sameInstallation, VIRTUAL_INSTALLATION_PATTERN, VIRTUAL_INSTALLATION_HINT, normalizeIdentity } from "../devices/device-identity.js";
 import { Device } from "../../db/models/index.js";
+import { checkUpdate, UPDATE_PLATFORMS } from "../store/app-update.service.js";
 import { appBindingByIdentifier, bindingForDevice, unavailable } from "../client-apps/client-app.service.js";
 
 /** API pública para os aplicativos/frontends clientes (prefixo /api/v1/client). */
@@ -99,6 +101,18 @@ const activationResponse = (r) => ({
     refreshToken: r.session.refreshToken,
     expiresIn: r.session.expiresIn,
   },
+});
+
+// Atualização do app (Loja Delta TV): "tem versão nova para mim?". Público (o pacote já é público na loja);
+// com MAC + instalação, grava a versão do app no aparelho para os painéis mostrarem.
+router.get("/app-update", appUpdateLimiter, validate({ query: z.object({
+  platform: z.enum(UPDATE_PLATFORMS),
+  version: z.string().trim().max(40).regex(/^[\w.+-]*$/).optional(),
+  mac: z.string().trim().max(20).optional(),
+  installationId: z.string().trim().max(100).optional(),
+}) }), async (req, res) => {
+  const q = req.valid.query;
+  res.set("Cache-Control", "no-store").json(await checkUpdate(q));
 });
 
 // Player Web: login pelo código AB123456 gerado pelo revendedor (POST /api/v1/client/web/login).
