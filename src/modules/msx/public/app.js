@@ -1081,10 +1081,15 @@
     if (m.type !== "check-status") return;
     var t = m.topic, targeted = m.scope === "targeted";
     if (t === "devices" || t === "activations" || t === "session" || t === "reconnect") {
-      if (S.screen === "login") { pairPoll(); return; }
+      if (S.screen === "login") {
+        /* lista guardada com erro (ex.: usuário recusado) e a revenda mexeu nela: tenta abrir de novo */
+        if (S.auth && S.auth.refreshToken && !$("retry").classList.contains("hidden")) { clearTimeout(RT.again); RT.again = setTimeout(resume, 1500); return; }
+        pairPoll(); return;
+      }
       if (logged() && t !== "reconnect") sessionCheck();
       return;
     }
+    if (/^dns-/.test(t) && S.screen === "login" && S.auth && S.auth.refreshToken && !$("retry").classList.contains("hidden")) { clearTimeout(RT.again); RT.again = setTimeout(resume, 1500); return; }
     if (!logged()) return;
     if (t === "expiry-notice") { setTimeout(checkNotices, targeted ? 500 + Math.random() * 1100 : 3000 + Math.random() * 24000); return; }
     if (t === "renew-charge") { checkNotices(true); return; }
@@ -1273,9 +1278,28 @@
     var saved = !!(S.auth && S.auth.refreshToken); $("retry").classList.toggle("hidden", !saved);
     /* não conectou com a lista guardada: mostra o motivo no lugar do QR e o botão "Tentar de novo" (sem gerar QR em
        laço: a revenda ainda pode reenviar pelo MAC, e "Apagar lista"/sair volta ao QR) */
-    if (saved) { focusSoon($("retry")); $("pair-spin").style.display = "none"; $("pair-status").textContent = "Não foi possível abrir a lista: " + (e && e.message || "erro desconhecido"); }
+    $("drop-list").classList.toggle("hidden", !saved);
+    if (saved) {
+      focusSoon($("retry")); $("pair-spin").style.display = "none";
+      $("pair-status").textContent = "Não foi possível abrir a lista: " + (e && e.message || "erro desconhecido");
+      /* o MAC continua na tela (a revenda corrige pelo MAC: "Trocar acesso") e o canal em tempo real fica ligado:
+         quando a revenda corrigir, a TV tenta de novo sozinha */
+      $("pair-mac").textContent = macOf(S.auth.installationId) || PR.mac || "--:--:--:--:--:--";
+      rtRestart();
+    }
   }
-  function resume() { $("retry").classList.add("hidden"); $("login-error").textContent = "Conectando..."; refresh().then(openMain).then(function () { $("login-error").textContent = ""; }).catch(startError); }
+  /* "Apagar esta lista e mostrar o QR": apaga no servidor (como em Ajustes) e volta ao QR */
+  function dropSaved() {
+    $("pair-status").textContent = "Apagando a lista no servidor..."; S.removing = true;
+    call("/list/remove", { method: "POST", body: {} }).then(function (r) {
+      if (r && r.removed === false) { S.removing = false; $("pair-status").textContent = r.message || "A lista não pôde ser apagada no servidor."; return; }
+      $("drop-list").classList.add("hidden"); $("retry").classList.add("hidden"); clearLocal();
+    }, function (e) {
+      if (e.status === 401 || e.status === 403 || e.status === 404) { $("drop-list").classList.add("hidden"); $("retry").classList.add("hidden"); clearLocal(); return; }
+      S.removing = false; $("pair-status").textContent = "Não foi possível apagar agora (" + e.message + "). Tente de novo.";
+    });
+  }
+  function resume() { if (!(S.auth && S.auth.refreshToken) || S.removing) return; $("retry").classList.add("hidden"); $("drop-list").classList.add("hidden"); $("login-error").textContent = "Conectando..."; refresh().then(openMain).then(function () { $("login-error").textContent = ""; }).catch(startError); }
   function doLogin() {
     $("login-error").textContent = "Conectando...";
     api("/login", { method: "POST", body: { code: $("partner-code").value.trim(), username: $("username").value.trim(), password: $("password").value, deviceId: deviceId(), tv: TV } }).then(function (d) {
@@ -1329,7 +1353,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.25.2";
+  var APPV = "1.25.3";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
@@ -1385,7 +1409,7 @@
   function clearLocal() {
     try { localStorage.removeItem(favKey()); } catch (_) {}
     S.mem = {}; S.rows = []; S.previewItem = null; S.cfg = null; $("partner-code").value = $("username").value = $("password").value = "";
-    save(null); rtStop(); toLogin("Lista apagada. Leia o QR para receber uma nova lista."); rtRestart();
+    clearTimeout(RT.again); save(null); rtStop(); toLogin("Lista apagada. Leia o QR para receber uma nova lista."); rtRestart();
     setTimeout(function () { S.removing = false; }, 3000);
   }
   function closeConfirm() { $("confirm").classList.add("hidden"); focusSoon(ask.from); }
@@ -1475,6 +1499,7 @@
   /* no toque, segurar o dedo favorita */
   document.addEventListener("contextmenu", function (e) { var el = e.target; while (el && !el.item) el = el.parentElement; if (el) { e.preventDefault(); toggleFav(el.item); } });
   $("retry").onclick = resume;
+  $("drop-list").onclick = dropSaved;
   $("pair-status").textContent = "Identificando esta TV...";
   var started = false;
   function start() {

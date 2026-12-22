@@ -120,7 +120,7 @@ router.post("/register/status", pairingPollLimiter, validate({ body: registerBod
     lists: (out.activations || []).filter((l) => l.tokens).length });
 });
 
-router.post("/session/refresh", refreshLimiter, validate({ body: z.object({ refreshToken: z.string().min(20).max(200), installationId: z.string().regex(/^webtv-[A-F0-9]{12}$/) }) }), async (req, res) => {
+router.post("/session/refresh", refreshLimiter, validate({ body: z.object({ refreshToken: z.string().min(20).max(200), installationId: z.string().regex(/^(webtv|samsungtv|lgtv)-[A-F0-9]{12}$/) }) }), async (req, res) => {
   const result = await refreshSession(req.valid.body.refreshToken, { installationId: req.valid.body.installationId });
   res.json({ expiresAt: result.decision.expiresAt, tokens: result.tokens });
 });
