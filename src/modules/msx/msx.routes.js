@@ -9,6 +9,7 @@ import { registerDevice, pollRegistration } from "../devices/registration.servic
 import { noticeForActivation } from "../clients/expiry-notice.service.js";
 import { claimRemoteCommands, acknowledgeRemoteCommand } from "../../realtime/remote-control.service.js";
 import { requireDevice } from "../access/access.middleware.js";
+import { removeListFromTv } from "../devices/device-lists-manage.service.js";
 import { refreshSession } from "../access/access.service.js";
 import { Device } from "../../db/models/index.js";
 import * as activationService from "../activations/activation.service.js";
@@ -144,6 +145,14 @@ router.post("/commands/:id/ack", heartbeatLimiter, validate({ params: z.object({
   result: z.object({ rttMs: z.number().int().min(0).max(30000).optional() }).strict().optional() }).strict() }), async (req, res) =>
   res.json(await acknowledgeRemoteCommand({ id: req.valid.params.id, activationId: req.device.activation.id, deviceId: req.device.activation.deviceId ?? null,
     status: req.valid.body.status, errorCode: req.valid.body.errorCode, result: req.valid.body.result })));
+
+// "Apagar lista" na TV: apaga a lista no SERVIDOR (igual Android/Roku), não só no aparelho. Sem isso a lista antiga
+// voltava sozinha no QR e a revenda não conseguia mandar outra ("Esta TV já tem acesso ativo").
+router.post("/list/remove", heartbeatLimiter, async (req, res) => {
+  const out = await removeListFromTv({ currentActivation: req.device.activation, targetActivationId: req.device.activation.id, meta: meta(req) });
+  if (out.removed) await req.device.session.update({ revokedAt: new Date() }).catch(() => {});
+  res.json(out);
+});
 
 router.post("/session/logout", async (req, res) => {
   await req.device.session.update({ revokedAt: new Date() });

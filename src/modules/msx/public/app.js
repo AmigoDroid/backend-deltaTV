@@ -1045,6 +1045,7 @@
   /* lista removida/bloqueada no painel: confere a sessão; se não vale mais, volta para a tela do QR */
   function sessionCheck() {
     call("/me").then(function () { connect().catch(function () {}); }, function (e) {
+      if (S.removing || !S.auth) return; /* a própria TV apagou a lista: a mensagem certa vem do deleteList */
       if (e.status === 401 || e.status === 403) { save(null); rtStop(); toLogin("A lista desta TV foi removida ou bloqueada pela revenda."); }
     });
   }
@@ -1277,7 +1278,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.21.0";
+  var APPV = "1.22.0";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
@@ -1318,11 +1319,23 @@
   function refreshLists() {
     S.mem = {}; paintShelves.key = null; $("actStatus").textContent = "Listas atualizadas. O catálogo será recarregado ao abrir cada aba."; notice("Listas atualizadas");
   }
-  /* remove deste aparelho: favoritos, cache do catálogo e sessão. A conta no provedor não é alterada. */
+  /* apaga a lista no servidor DeltaTV (como Android/Roku) e depois neste aparelho: favoritos, cache e sessão.
+     Assim a TV volta ao QR sem a lista antiga e a revenda pode mandar outra. A conta no provedor IPTV não é alterada. */
   function deleteList() {
+    $("actStatus").textContent = "Apagando a lista no servidor..."; S.removing = true;
+    call("/list/remove", { method: "POST", body: {} }).then(function (r) {
+      if (r && r.removed === false) { S.removing = false; $("actStatus").textContent = r.message || "A lista não pôde ser apagada no servidor."; return; }
+      clearLocal();
+    }, function (e) {
+      if (e.status === 401 || e.status === 403 || e.status === 404) { clearLocal(); return; } /* já não existe no servidor */
+      S.removing = false; $("actStatus").textContent = "Não foi possível apagar no servidor (" + e.message + "). Tente de novo.";
+    });
+  }
+  function clearLocal() {
     try { localStorage.removeItem(favKey()); } catch (_) {}
-    S.mem = {}; S.rows = []; S.previewItem = null; $("partner-code").value = $("username").value = $("password").value = "";
-    logout();
+    S.mem = {}; S.rows = []; S.previewItem = null; S.cfg = null; $("partner-code").value = $("username").value = $("password").value = "";
+    save(null); rtStop(); toLogin("Lista apagada. Leia o QR para receber uma nova lista."); rtRestart();
+    setTimeout(function () { S.removing = false; }, 3000);
   }
   function closeConfirm() { $("confirm").classList.add("hidden"); focusSoon(ask.from); }
   function exitToMsx() {
@@ -1392,7 +1405,7 @@
   $("live-home").onclick = function () { setPane("home"); };
   $("set-home").onclick = function () { setPane("home"); };
   $("stay").onclick = closeConfirm; $("leave").onclick = function () { $("confirm").classList.add("hidden"); ask.action(); };
-  $("del-list").onclick = function () { ask("Apagar a lista atual?", "A lista e os favoritos serão removidos deste aparelho. Para usar de novo, será preciso entrar outra vez.", "Cancelar", "Apagar lista", deleteList); };
+  $("del-list").onclick = function () { ask("Apagar a lista atual?", "A lista será apagada desta TV e do servidor DeltaTV, junto com os favoritos. Depois é só ler o QR para receber outra lista.", "Não", "Sim, apagar", deleteList); };
   $("pv-fav").onclick = function () { if (S.previewItem) toggleFav(S.previewItem); };
   $("player-fav").onclick = function () { if (S.item) toggleFav(S.item); };
   $("cat-home").onclick = function () { if (S.series) leaveSeries(); else setPane("home"); };
