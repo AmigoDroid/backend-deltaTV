@@ -1,3 +1,4 @@
+import { effectiveBrand } from "./brand.service.js";
 import crypto from "node:crypto";
 import { env } from "../../config/env.js";
 import { Op, QueryTypes, UniqueConstraintError } from "sequelize";
@@ -72,6 +73,7 @@ export async function overview(partnerId) {
     ...view, credits, priceCents: priceFor(p, settings), priceTiers: canBuyCredits(p) ? priceTableFor(p, settings).tiers : [],
     // Master principal com renovação pelo app: a mensalidade inclui o valor por conta da árvore.
     monthlyFeeCents: isHouse(p) ? 0 : feeFor(p, settings) + appRenew.addonCents,
+    brand: await effectiveBrand(p.id).catch(() => null),
     appRenew: { enabled: appRenewNetwork.enabled, ...(appRenew.addonCents ? { accounts: appRenew.accounts, feeCents: appRenew.feeCents, addonCents: appRenew.addonCents, baseFeeCents: feeFor(p, settings) } : {}) }, houseAccount: isHouse(p), minCredits: settings.minCredits, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
     supportContact: contact || settings.supportContact, parent: parent ? { name: parent.name, phone: parent.contactPhone } : null,
     canCreateResellers: canManageNetwork(p), canBuyCredits: canBuyCredits(p), canRenewSelf: true,

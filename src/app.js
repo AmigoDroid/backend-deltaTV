@@ -23,6 +23,7 @@ import adminRoutes from "./modules/admin.routes.js";
 import clientRoutes from "./modules/activations/client.routes.js";
 import portalRoutes from "./modules/portal/portal.routes.js";
 import revendaRoutes from "./modules/revenda-pro/revenda-pro.routes.js";
+import { brandLogo } from "./modules/revenda-pro/brand.service.js";
 import { revendaProWebhooks } from "./modules/revenda-pro/network.routes.js";
 import webhookRoutes from "./modules/billing/webhook.routes.js";
 import { webhookRouter as pixWebhookRoutes } from "./modules/pix/pix.routes.js";
@@ -184,6 +185,16 @@ export function createApp() {
   app.use("/api/v1/content-partner", contentPartnerRoutes);
   app.use("/api/v1/admin", adminRoutes);
   app.use("/api/v1/partner", portalRoutes);
+  // Logo do painel da revenda: pública (aparece para a rede dela) e com versão no endereço, então pode ficar em cache.
+  app.get("/api/v1/revenda-pro/brand/:id/logo", async (req, res, next) => {
+    try {
+      if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(404).end();
+      const img = await brandLogo(req.params.id);
+      if (!img) return res.status(404).end();
+      res.set({ "Content-Type": img.type, "Cache-Control": "public, max-age=2592000, immutable", "Cross-Origin-Resource-Policy": "cross-origin" });
+      res.send(img.body);
+    } catch (e) { next(e); }
+  });
   app.use("/api/v1/revenda-pro", revendaRoutes);
   app.use("/api/v1/device-access", deviceAccessRoutes);
   app.use("/api/v1/webhooks/payments", webhookRoutes);

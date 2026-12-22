@@ -56,11 +56,22 @@ export async function partnerDeletionPreview(id, actor, scopeOwnerId = undefined
     retainedFinancialHistory: true, deleteIsArchive: true };
 }
 
-export async function deletePartnerAsSuper(id, { confirmation, confirmSlug, deleteClients = false, deleteDevices = false, reason }, actor, scopeOwnerId = undefined) {
-  checkDeletionAuthority(actor,scopeOwnerId);
+/*
+ * upline = { masterId }: a revenda de cima apagando uma conta EM TESTE da própria rede (link de convite / cadastro).
+ * A checagem de dono e de "em teste, sem revendas abaixo" é refeita aqui dentro, com a linha travada.
+ */
+export async function deletePartnerAsSuper(id, { confirmation, confirmSlug, deleteClients = false, deleteDevices = false, reason }, actor, scopeOwnerId = undefined, upline = null) {
+  if (!upline) checkDeletionAuthority(actor,scopeOwnerId);
   const result = await sequelize.transaction(async (transaction) => {
     const partner = await Partner.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
     if (!partner || (scopeOwnerId!==undefined && partner.ownerAdminId!==scopeOwnerId))throw notFound('Revenda ou parceiro');
+    if (upline) {
+      if (partner.parentPartnerId !== upline.masterId) throw notFound("Revenda");
+      if (partner.panelPlan !== "trial") throw new AppError(409, "RESELLER_NOT_TRIAL", "Só contas em teste podem ser apagadas aqui.");
+      const [{ n }] = await sequelize.query(`SELECT count(*)::int AS n FROM partners WHERE parent_partner_id = :id AND status <> 'deleted'`,
+        { replacements: { id }, type: QueryTypes.SELECT, transaction });
+      if (n) throw new AppError(409, "RESELLER_HAS_CHILDREN", "Esta conta tem revendas abaixo dela. Apague ou mova essas revendas antes.");
+    }
     if (!matchesPartnerDeletionConfirmation(confirmation ?? confirmSlug, partner)) throw new AppError(422, "CONFIRMATION_MISMATCH", "Confirme o nome ou identificador da revenda ou parceiro mostrado no formulário.");
     if (partner.status === "deleted") throw new AppError(409, "ALREADY_DELETED", "Esta parceria já foi excluída da operação.");
     if (!reason?.trim() || reason.trim().length < 8) throw new AppError(422, "REASON_REQUIRED", "Informe o motivo da exclusão (mínimo de 8 caracteres).");
@@ -121,7 +132,7 @@ export async function deletePartnerAsSuper(id, { confirmation, confirmSlug, dele
       }
     }
     await partner.update({ status: "deleted", statusReason: `Excluído por administração autorizada: ${reason.trim()}`.slice(0, 500) }, { transaction });
-    await audit({ actor, action: scopeOwnerId!==undefined?"partner.delete.network_admin":"partner.delete.admin", entityType: "partner", entityId: id,
+    await audit({ actor, action: upline ? "revenda.reseller.delete_trial" : scopeOwnerId!==undefined?"partner.delete.network_admin":"partner.delete.admin", entityType: "partner", entityId: id,
       metadata: { name: partner.name, slug: partner.slug, kind: partner.kind, deleteClients, deleteDevices,
         removedClients, removedActivations, removedDevices, retainedFinancialHistory: true, reason }, transaction });
     return { deleted: true, mode: "archived_with_financial_history", removedClients, removedActivations, removedDevices, removedDeviceIds };

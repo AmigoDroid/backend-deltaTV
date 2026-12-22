@@ -31,6 +31,7 @@ import * as svc from "./revenda-pro.service.js";
 import * as appRenew from "../whatsapp/app-renew.service.js";
 import * as tickets from "./tickets.service.js";
 import * as invites from "./invite.service.js";
+import * as brand from "./brand.service.js";
 import * as reseller from "../devices/reseller-devices.service.js";
 import * as upline from "./upline.service.js";
 import { broadcastRouter } from "../broadcast/broadcast.routes.js";
@@ -139,6 +140,13 @@ router.patch("/resellers/:id", stockWriteLimiter, noImpersonation, validate({ pa
   async (req, res) => noStore(res).json(await upline.updateReseller(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req))));
 router.post("/resellers/:id/suspend", stockWriteLimiter, noImpersonation, validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(300) }).strict() }),
   async (req, res) => noStore(res).json(await upline.suspendReseller(req.user.partnerId, req.valid.params.id, req.valid.body.reason, actorOf(req))));
+// Limpar de uma vez as revendas em teste já vencidas (confirmação explícita no corpo).
+router.post("/resellers/delete-expired-trials", stockWriteLimiter, noImpersonation, validate({ body: z.object({ confirm: z.literal("APAGAR") }).strict() }),
+  async (req, res) => noStore(res).json(await upline.deleteExpiredTrials(req.user.partnerId, actorOf(req))));
+// Apagar revenda EM TESTE da própria rede (link de convite): confirma digitando o nome da conta.
+router.post("/resellers/:id/delete", stockWriteLimiter, noImpersonation, validate({ params: id, body: z.object({
+  confirmation: z.string().trim().min(1).max(160) }).strict() }),
+async (req, res) => noStore(res).json(await upline.deleteTrialReseller(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req))));
 router.post("/resellers/:id/reactivate", stockWriteLimiter, noImpersonation, validate({ params: id }),
   async (req, res) => noStore(res).json(await upline.reactivateReseller(req.user.partnerId, req.valid.params.id, actorOf(req))));
 router.post("/resellers/:id/password", profileSensitiveLimiter, noImpersonation, validate({ params: id, body: z.object({ password: z.string().min(8).max(128) }).strict() }),
@@ -165,6 +173,14 @@ router.post("/resellers/:id/renew", stockWriteLimiter, noImpersonation,
     res.json(await svc.renewPanel(req.user.partnerId, { targetId: req.valid.params.id, ...req.valid.body }, actorOf(req)));
   });
 router.get("/invite", async (req, res) => noStore(res).json(await invites.inviteLink(req.user.partnerId)));
+
+/* Marca do painel (logo, nome e cor). Vale para a revenda e para a rede abaixo dela. */
+router.get("/brand", async (req, res) => noStore(res).json(await brand.brandSettings(req.user.partnerId)));
+router.put("/brand", stockWriteLimiter, validate({ body: z.object({
+  name: z.string().trim().max(40).nullable().optional(),
+  color: z.enum(brand.BRAND_COLORS).nullable().optional(),
+  logo: z.string().max(160_000).nullable().optional() }).strict() }),
+async (req, res) => noStore(res).json(await brand.saveBrand(req.user.partnerId, req.valid.body, actorOf(req))));
 router.post("/invite/rotate", stockWriteLimiter, noImpersonation,
   async (req, res) => noStore(res).json(await invites.rotateInviteLink(req.user.partnerId, actorOf(req))));
 router.post("/resellers/:id/transfer-credits", stockWriteLimiter, noImpersonation,
