@@ -276,13 +276,19 @@ export async function panelChargeOptions(partnerId, clientId) {
   return { ...base, ready: true, options: offer.options, open: open ? await chargeView(open.id) : null };
 }
 
+/** Aparelho da ativação: o aviso vai pelo aparelho, assim chega também na conexão pelo MAC aberta antes de a lista existir. */
+async function deviceOf(activationId) {
+  const [a] = await q("SELECT device_id AS \"deviceId\" FROM activations WHERE id = :activationId", { activationId });
+  return a?.deviceId || null;
+}
+
 /** Gera a cobrança e manda a TV abrir o QR na hora (se estiver ligada). */
 export async function panelCharge(partnerId, clientId, optionIndex, actor, custom = null) {
   const info = await panelChargeOptions(partnerId, clientId);
   if (!info.ready) throw new AppError(422, "RENEW_UNAVAILABLE", info.reason);
   const { activationId } = await panelTarget(partnerId, clientId);
   const charge = await createAppCharge(activationId, optionIndex, { channel: "panel", custom });
-  broadcastDeviceHint({ topic: "renew-charge", activationId, partnerId });
+  broadcastDeviceHint({ topic: "renew-charge", activationId, partnerId, deviceId: await deviceOf(activationId) });
   await audit({ actor, action: "revenda.app_renew.charge", entityType: "reseller_client", entityId: clientId,
     metadata: { partnerId, chargeId: charge.id, months: charge.months, amountCents: charge.amountCents, custom: !!custom } }).catch(() => null);
   return { ...charge, online: !!transportForActivation(activationId).connected };
@@ -303,7 +309,7 @@ export async function panelChargeCancel(partnerId, clientId, id, actor) {
       FROM reseller_clients c WHERE c.id = r.client_id AND r.id = :id AND r.partner_id = :partnerId AND c.id = :clientId
       AND r.channel = 'panel' AND r.status = 'pending' RETURNING r.activation_id AS "activationId"`, { id, partnerId, clientId });
   if (!r) throw new AppError(409, "RENEW_NOT_OPEN", "Esta cobrança não está mais aberta.");
-  if (r.activationId) broadcastDeviceHint({ topic: "renew-charge", activationId: r.activationId, partnerId });
+  if (r.activationId) broadcastDeviceHint({ topic: "renew-charge", activationId: r.activationId, partnerId, deviceId: await deviceOf(r.activationId) });
   await audit({ actor, action: "revenda.app_renew.charge_cancel", entityType: "reseller_client", entityId: clientId, metadata: { partnerId, chargeId: id } }).catch(() => null);
   return { ok: true };
 }
