@@ -1000,14 +1000,21 @@
     return PR.mac ? { mac: PR.mac, inst: PR.inst } : null;
   }
   function rtRestart() { rtStop(); RT.fails = 0; rtStart(); }
-  function rtStop() { RT.id++; clearTimeout(RT.timer); var w = RT.ws; RT.ws = null; RT.authed = false; if (w) { try { w.close(); } catch (_) {} } }
+  function rtStop() { RT.id++; clearTimeout(RT.timer); var w = RT.ws; RT.ws = null; RT.authed = false; if (w) { try { w.close(); } catch (_) {} } rtPaint("wait", "Servidor: aguardando o MAC..."); }
+  /* indicador na tela do QR: verde = canal do MAC autenticado no WebSocket; amarelo = conectando; vermelho = sem WebSocket (HTTPS) */
+  function rtPaint(kind, text) {
+    RT.state = kind; var el = $("pair-rt"); if (!el) return;
+    el.className = "pair-rt is-" + kind; el.lastChild.textContent = text;
+  }
+  function rtWhen() { var d = new Date(); return (d.getHours() < 10 ? "0" : "") + d.getHours() + ":" + (d.getMinutes() < 10 ? "0" : "") + d.getMinutes(); }
   function rtStart() {
-    clearTimeout(RT.timer); var id = rtIdent(); if (!id || !id.mac) return;
-    if (!window.WebSocket) { rtHttp(true); return; }
+    clearTimeout(RT.timer); var id = rtIdent(); if (!id || !id.mac) { rtPaint("wait", "Servidor: aguardando o MAC..."); return; }
+    if (!window.WebSocket) { rtHttp(true); rtPaint("off", "TV sem WebSocket · consultando a cada minuto"); return; }
+    rtPaint("wait", "Conectando ao WebSocket..." + (RT.fails ? " (tentativa " + (RT.fails + 1) + ")" : ""));
     var my = ++RT.id, ws;
     try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/device"); } catch (_) { rtRetry(); return; }
     RT.ws = ws; RT.authed = false;
-    ws.onopen = function () { if (my !== RT.id) return; ws.send(JSON.stringify({ type: "auth", mode: "device", token: "device", mac: id.mac, installationId: id.inst, build: "msx-" + APPV, launchId: RT.launch, model: TV })); };
+    ws.onopen = function () { if (my !== RT.id) return; rtPaint("wait", "WebSocket aberto · autenticando o MAC..."); ws.send(JSON.stringify({ type: "auth", mode: "device", token: "device", mac: id.mac, installationId: id.inst, build: "msx-" + APPV, launchId: RT.launch, model: TV })); };
     ws.onmessage = function (ev) { if (my !== RT.id) return; var m; try { m = JSON.parse(ev.data); } catch (_) { return; } rtMsg(m); };
     ws.onclose = ws.onerror = function () { if (my !== RT.id || RT.ws !== ws) return; RT.ws = null; RT.authed = false; try { ws.close(); } catch (_) {} rtRetry(); };
   }
@@ -1016,6 +1023,7 @@
     RT.fails++; rtHttp(true); clearTimeout(RT.timer);
     var p = RT.fails > 5 ? 60000 + Math.random() * 60000 : RT.fails > 2 ? 20000 + Math.random() * 20000 : 5000 + Math.random() * 10000;
     RT.timer = setTimeout(rtStart, p);
+    rtPaint("off", "WebSocket sem conexão · nova tentativa em " + Math.round(p / 1000) + " s (falha " + RT.fails + ")");
   }
   function rtSend(o) { if (RT.ws && RT.authed) { try { RT.ws.send(JSON.stringify(o)); return true; } catch (_) {} } return false; }
   function rtHttp(on) {
@@ -1026,6 +1034,7 @@
   function rtMsg(m) {
     if (m.type === "ready") {
       RT.authed = true; RT.fails = 0; rtHttp(false);
+      rtPaint("on", "WebSocket conectado · canal do MAC ativo desde " + rtWhen());
       clearInterval(RT.beat); RT.beat = setInterval(function () { rtSend({ type: "heartbeat" }); }, 45000);
       return;
     }
@@ -1278,7 +1287,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.22.0";
+  var APPV = "1.23.0";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {

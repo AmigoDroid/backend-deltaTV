@@ -420,3 +420,13 @@ button,input{font:inherit;color:inherit}
 .pay .pplan{font-size:18px;color:#a8b4cf}.pay .pamt{font-size:46px;font-weight:800;margin:4px 0 10px}
 .pay .phint{font-size:17px;color:#d9ddf0;margin:0 0 12px}.pay .pwait{font-size:18px;font-weight:700;color:#f5b942}
 .dlg-btns{margin-top:20px}
+
+/* indicador do canal em tempo real (WebSocket pelo MAC) na tela do QR */
+.pair-rt{display:flex;align-items:center;font-size:15px!important;margin-top:4px!important}
+.pair-rt i{flex:none;width:12px;height:12px;border-radius:50%;margin-right:9px;background:#f5b942;box-shadow:0 0 0 4px rgba(245,185,66,.18)}
+.pair-rt.is-on i{background:#33d17a;box-shadow:0 0 0 4px rgba(51,209,122,.2)}
+.pair-rt.is-on span{color:#8ff0b5}
+.pair-rt.is-off i{background:#ff5c6c;box-shadow:0 0 0 4px rgba(255,92,108,.2)}
+.pair-rt.is-off span{color:#ffb0b8}
+.pair-rt.is-wait i{animation:rtpulse 1.2s ease-in-out infinite}
+@keyframes rtpulse{50%{opacity:.35}}
