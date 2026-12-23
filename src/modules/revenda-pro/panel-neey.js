@@ -173,12 +173,17 @@ function checkOptions(o, { packageName, vodPackage, connections }) {
 }
 /**
  * Segunda chamada da tela do painel, só para cliente NOVO. Devolve um aviso quando não dá para garantir os canais; nunca desfaz o já salvo.
- * Pacote sem número conhecido: salva a ficha como a tela de edição faz, que é como o painel troca de pacote.
+ * Pacote sem número conhecido (ex.: S/ ADULTOS): salva a ficha como a tela de edição faz. No painel, é o campo `package` dessa ficha
+ * que troca entre com e sem adultos, nos dois sentidos. Sem aviso só se a gravação passou e a lista mostra o pacote pedido.
  */
 async function applyPackage(cfg, s, c, name) {
   const id = String(c.id); const bouquet = PACKAGE_BOUQUET[name];
   const look = `Confira no painel se os canais do pacote “${name}” estão certos.`;
-  if (!bouquet) { await api(cfg, "/api/update_client", { method: "POST", token: s.token, body: { ...sheet(c, s.user, 0), expiresAt: c.expiresAt } }).catch(() => null); return look; }
+  if (!bouquet) {
+    const saved = await api(cfg, "/api/update_client", { method: "POST", token: s.token, body: { ...sheet(c, s.user, 0), package: name, expiresAt: c.expiresAt } }).catch(() => null);
+    const now = saved?.ok ? await findClient(cfg, s, c.username).catch(() => null) : null;
+    return now?.package === name ? null : `O painel não confirmou o pacote. ${look}`;
+  }
   const r = await api(cfg, "/api/update_package", { method: "POST", token: s.token, body: { id, package: name, bouquet } }).catch(() => null);
   return r?.ok ? null : `O painel não confirmou os canais do pacote. ${look}`;
 }
