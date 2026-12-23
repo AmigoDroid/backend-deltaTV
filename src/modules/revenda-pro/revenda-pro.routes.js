@@ -435,7 +435,7 @@ router.get("/panels/:panelId/packages", panelReadLimiter, noImpersonation, valid
   noStore(res).json(await panelClient.panelPackages(req.user.partnerId, req.valid.params.panelId)));
 router.post("/mac/panel-client", macWriteLimiter, noImpersonation, validate({ body: z.object({
   mac: z.string().trim().min(12).max(17).nullable().default(null), panelId: z.string().uuid().optional(), providerId: z.string().uuid().optional(), name: z.string().trim().min(1).max(120), phone: z.string().trim().max(30).nullable().optional(),
-  packageName: z.string().trim().max(120).default(""), connections: z.number().int().min(1).max(10).default(1), months: z.number().int().min(1).max(12).default(1),
+  packageName: z.string().trim().max(120).default(""), vodPackage: z.string().trim().max(60).default(""), connections: z.number().int().min(1).max(10).default(1), months: z.number().int().min(1).max(12).default(1),
   priceCents: z.number().int().min(0).max(10_000_000).nullable().default(null),
 }).strict() }), async (req, res) => noStore(res).json(await panelClient.createPanelClient(req.user.partnerId, req.valid.body, actorOf(req))));
 /* Clientes que já existem no painel IPTV: ver, editar, renovar, mostrar o acesso, apagar e pôr numa TV. */
@@ -452,7 +452,7 @@ router.post("/panels/:panelId/clients/empty-trash", macWriteLimiter, noImpersona
 const panelRef = { panelClientId: z.string().trim().min(1).max(80), username: z.string().trim().min(1).max(128) };
 router.patch("/panels/:panelId/clients", macWriteLimiter, noImpersonation, validate({ params: panelParams, body: z.object({ ...panelRef, syncCard: z.boolean().default(false),
   patch: z.object({ name: z.string().trim().min(2).max(120).optional(), phone: z.string().trim().max(30).optional(), packageName: z.string().trim().min(1).max(120).optional(),
-    connections: z.number().int().min(1).max(10).optional(), until: z.string().date().optional(), priceCents: z.number().int().min(0).max(10_000_000).optional(), notes: z.string().trim().max(500).optional(),
+    connections: z.number().int().min(1).max(10).optional(), until: z.string().date().optional(), priceCents: z.number().int().min(0).max(10_000_000).optional(), notes: z.string().trim().max(500).optional(), vodPackage: z.string().trim().min(1).max(60).optional(),
   }).strict().refine((v) => Object.keys(v).length > 0, "Nada para mudar.") }).strict() }), async (req, res) =>
   noStore(res).json(await panelClient.updatePanelClient(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 router.post("/panels/:panelId/clients/renew", macWriteLimiter, noImpersonation, validate({ params: panelParams,

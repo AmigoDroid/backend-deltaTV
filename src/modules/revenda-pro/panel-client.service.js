@@ -75,8 +75,8 @@ async function turnOn({ partner, actor, mac, code }, { username, password }, wai
   return tvError;
 }
 
-export async function createPanelClient(partnerId, { mac: macInput, panelId, providerId: dnsId, name, phone, packageName, connections, months, priceCents }, actor) {
-  if (!macInput) return createWithoutTv(partnerId, { panelId, providerId: dnsId, name, phone, packageName, connections, months, priceCents }, actor);
+export async function createPanelClient(partnerId, { mac: macInput, panelId, providerId: dnsId, name, phone, packageName, vodPackage, connections, months, priceCents }, actor) {
+  if (!macInput) return createWithoutTv(partnerId, { panelId, providerId: dnsId, name, phone, packageName, vodPackage, connections, months, priceCents }, actor);
   clientSvc.fieldsFrom({ mac: macInput, name, phone: phone || null, priceCents }, { create: true }); // telefone ou nome inválido: avisa antes de criar no painel
   const { panel: { cfg }, providerId } = await target(partnerId, { panelId, providerId: dnsId });
   need(capsOf(cfg).create, "criar clientes");
@@ -85,7 +85,7 @@ export async function createPanelClient(partnerId, { mac: macInput, panelId, pro
   if (running.has(key)) throw new AppError(409, "PANEL_CREATE_RUNNING", "O cadastro desta TV já está em andamento.");
   running.add(key);
   try {
-    const made = await createOn(cfg, { name, phone: phone || "", packageName, connections, months, priceCents }, { verify: reader(partnerId, [{ id: providerId }]), waits: WAITS() });
+    const made = await createOn(cfg, { name, phone: phone || "", packageName, vodPackage, connections, months, priceCents }, { verify: reader(partnerId, [{ id: providerId }]), waits: WAITS() });
     const dueDate = isoDay(made.until);
     await audit({ actor, action: "panel_client.create", entityType: "device", entityId: device.id, metadata: { mac, providerId, username: made.username, months, connections, package: packageName } });
 
@@ -98,7 +98,7 @@ export async function createPanelClient(partnerId, { mac: macInput, panelId, pro
 }
 
 /** Só no painel IPTV: a TV pode ser ativada depois, na tela "Clientes Painel". */
-async function createWithoutTv(partnerId, { panelId, providerId, name, phone, packageName, connections, months, priceCents }, actor) {
+async function createWithoutTv(partnerId, { panelId, providerId, name, phone, packageName, vodPackage, connections, months, priceCents }, actor) {
   clientSvc.fieldsFrom({ name, phone: phone || null, priceCents }, { create: false });
   const panel = panelId ? await configOf(partnerId, panelId) : (await target(partnerId, { providerId })).panel;
   need(capsOf(panel.cfg).create, "criar clientes");
@@ -106,7 +106,7 @@ async function createWithoutTv(partnerId, { panelId, providerId, name, phone, pa
   if (running.has(key)) throw new AppError(409, "PANEL_CREATE_RUNNING", "O cadastro deste cliente já está em andamento.");
   running.add(key);
   try {
-    const made = await createOn(panel.cfg, { name, phone: phone || "", packageName, connections, months, priceCents }, { verify: reader(partnerId, panel.dns), waits: WAITS() });
+    const made = await createOn(panel.cfg, { name, phone: phone || "", packageName, vodPackage, connections, months, priceCents }, { verify: reader(partnerId, panel.dns), waits: WAITS() });
     await audit({ actor, action: "panel_client.create", entityType: "iptv_panel", entityId: panel.id, metadata: { username: made.username, months, connections, package: packageName } });
     return { ok: true, mac: null, provider: panel.name, username: made.username, password: made.password, dueDate: isoDay(made.until), tvError: null, clientError: null, warning: made.warning || null };
   } finally { running.delete(key); }
@@ -165,13 +165,13 @@ async function localClients(partnerId, dns) {
 export async function panelClients(partnerId, panelId) {
   const { cfg, dns } = await configOf(partnerId, panelId);
   const local = capsOf(cfg).source === "local";
-  const { clients, trash, caps = capsOf(cfg), tvs: known } = local ? await localClients(partnerId, dns) : await clientsOf(cfg);
+  const { clients, trash, caps = capsOf(cfg), tvs: known, account = null, options = null } = local ? await localClients(partnerId, dns) : await clientsOf(cfg);
   const tvs = known || await linkedTvs(partnerId, dns);
   const now = Math.floor(Date.now() / 1000);
   const view = ({ password: _p, until, price, ...c }) => ({ ...c, priceCents: price > 0 ? Math.round(price * 100) : null, until: until ? isoDay(until) : null, expired: !!until && until <= now, daysToExpire: until ? Math.ceil((until - now) / 86_400) : null });
   // Painel que não guarda o nome do cliente: usa o da ficha, ou a observação.
   const named = (c) => ({ ...c, name: c.name || c.tvs.find((t) => t.client)?.client || c.notes?.split("\n")[0].slice(0, 80) || "" });
-  return { caps, clients: clients.map((c) => named({ ...view(c), tvs: tvs.get(c.username) || [] })).sort((a, b) => (a.until || "9").localeCompare(b.until || "9")), trash: trash && trash.map(view) };
+  return { caps, account, options, clients: clients.map((c) => named({ ...view(c), tvs: tvs.get(c.username) || [] })).sort((a, b) => (a.until || "9").localeCompare(b.until || "9")), trash: trash && trash.map(view) };
 }
 
 /** Põe numa TV um cliente que já existe no painel. O navegador manda só o id; a senha é lida do painel aqui no servidor. */
@@ -225,7 +225,7 @@ export async function updatePanelClient(partnerId, panelId, { panelClientId, use
   const account = capsOf(cfg).source === "local" ? await localAccount(partnerId, dns, username) : null;
   const out = await updateOn(cfg, { id: panelClientId, username, patch, account, verify: reader(partnerId, account ? [{ id: account.providerId }] : dns), waits: WAITS() });
   await audit({ actor, action: "panel_client.update", entityType: "iptv_panel", entityId: panelId, metadata: { username, fields: Object.keys(patch), ...(patch.until ? { until: patch.until } : {}) } });
-  return { ok: true, until: out.until ? isoDay(out.until) : null, cards: syncCard && patch.until && out.until ? await syncCards(partnerId, dns, username, isoDay(out.until), actor) : 0 };
+  return { ok: true, until: out.until ? isoDay(out.until) : null, warning: out.warning || null, cards: syncCard && patch.until && out.until ? await syncCards(partnerId, dns, username, isoDay(out.until), actor) : 0 };
 }
 
 /** Renova pelo mesmo caminho do Pix: soma ao que já tem, confere no painel e não repete a chamada. */
@@ -243,7 +243,7 @@ export async function panelClientAccess(partnerId, panelId, { panelClientId, use
   const { cfg, dns } = await configOf(partnerId, panelId);
   const c = capsOf(cfg).source === "local" ? await localAccount(partnerId, dns, username) : await accessOn(cfg, { id: panelClientId, username });
   await audit({ actor, action: "panel_client.access", entityType: "iptv_panel", entityId: panelId, metadata: { username } });
-  return { username: c.username, password: c.password };
+  return { username: c.username, password: c.password, dns: c.dns || null };
 }
 
 /** Bloqueia ou libera o cliente no painel (sem apagar). */

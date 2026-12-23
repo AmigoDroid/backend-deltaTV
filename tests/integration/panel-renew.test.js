@@ -13,7 +13,7 @@ const br = (sec) => new Date((sec - 3 * 3600) * 1000).toISOString().slice(0, 19)
 const xui = { rows: [], mode: "" };
 const xuiRow = (days, more = {}) => { Object.assign(xui, { mode: "", plain: false, brackets: false, wipe: false }); xui.rows = [{ id: "6", username: "ana10", password: "z", exp_date: now() + 9 * DAY, enabled: "1", admin_enabled: "1", is_trial: "0", bouquet: "[1]", allowed_outputs: "[1]", package_id: "P1" },
   { id: "7", username: "ana1", password: "s-ana1", exp_date: now() + days * DAY, enabled: "1", admin_enabled: "1", is_trial: "0", max_connections: "3", active_connections: 1, reseller_notes: "Ana - (98) 9", admin_notes: "", bouquet: "[1,2,5]", allowed_outputs: "[1,2]", package_id: "P1", ...more }]; return xui.rows[1]; };
-const neey = { user: { id: 20, username: "Rev", billing_type: "mensalista", credits: 500, is_special_admin: false }, rows: [], trash: [], open: 0, mode: "" };
+const neey = { user: { id: 20, username: "Rev", billing_type: "mensalista", credits: 500, is_special_admin: false }, rows: [], trash: [], applied: [], open: 0, mode: "" };
 const extend = (u, months) => { const l = lines.get(u); l.exp = Math.max(l.exp, now()) + months * 30 * DAY; };
 const panel = http.createServer((req, res) => {
   let raw = ""; req.on("data", (d) => { raw += d; }); req.on("end", () => {
@@ -26,8 +26,14 @@ const panel = http.createServer((req, res) => {
     if (p === "/" && neey.home) { res.writeHead(200, { "content-type": "text/html" }); return res.end(neey.home); }
     if (p === "/api/login" && neey.home) { if (neey.block) { res.writeHead(403); return res.end("<html>"); } return neey.json ? send({ message: "Not Found" }, 404) : (res.writeHead(200), res.end("<!doctype html><html></html>")); }
     if (p === "/api/login") { if (b.username !== "Rev" || b.password !== "SENHA-NEEY") return send({ success: false, message: "Credenciais inválidas" }, 401); neey.open += 1; return send({ success: true, session_token: "SESSAO", user: neey.user }); }
-    if (["/api/logout", "/api/clients", "/api/clients/trash", "/api/clients/trash/permanent_delete", "/api/delete_client", "/api/activate_trial", "/api/update_client"].includes(p)) {
+    if (["/api/logout", "/api/clients", "/api/clients/max_screens", "/api/resellers", "/api/vod/bouquets", "/api/update_package", "/api/client_dns", "/api/clients/trash", "/api/clients/trash/permanent_delete", "/api/delete_client", "/api/activate_trial", "/api/update_client"].includes(p)) {
       if (req.headers.authorization !== "Bearer SESSAO") return send({ success: false, message: "Não autorizado" }, 401);
+      if (req.headers.cookie !== "gp_session=SESSAO") return send({ success: false }, 401);
+      if (neey.mode === "simples" && /max_screens|resellers|vod|client_dns/.test(p)) return send("x", 500);
+      if (p === "/api/clients/max_screens") return send({ success: true, value: 5 }); if (p === "/api/client_dns") return send({ success: true, domain: "dns.neey.top", rotation: true });
+      if (p === "/api/vod/bouquets") return send({ bouquets: [{ key: "all", name: "🌐 Todos os Bouquets" }, { key: "principal", name: "📦 PRINCIPAL" }, { key: "vod_01", name: "📦 VOD 01" }] });
+      if (p === "/api/resellers") return send([{ id: 77, due_date: "2030-01-01" }, { id: 20, email: "SEGREDO@x", pix_key: "CHAVEPIX", credits: 500, billing_type: "mensalista", price_per_active_client: 2, due_date: "2027-01-10", clients_count: 5, is_overdue: false, is_blocked: false, has_access: true }]);
+      if (p === "/api/update_package") { neey.applied.push(b); return neey.mode === "sempacote" ? send({ success: false }, 500) : send({ success: true, message: `Plano alterado para ${b.package}` }); }
       if (p === "/api/logout") { neey.open -= 1; return send({ success: true }); }
       if (p === "/api/clients/trash") return neey.mode === "semlixo" ? send("x", 500) : send({ success: true, total: neey.trash.length, items: neey.trash });
       if (p === "/api/clients") return send(neey.rows);
@@ -193,7 +199,7 @@ const pay = async () => {
 };
 /* ---------- Neey Imports: usuário e senha do próprio painel ---------- */
 const NEEY = { type: "neey", url: P, userId: "Rev", apiKey: "SENHA-NEEY" };
-const neeyRow = (days, more = {}) => { neey.mode = ""; neey.open = 0; neey.trash = []; neey.user.billing_type = "mensalista";
+const neeyRow = (days, more = {}) => { neey.mode = ""; neey.open = 0; neey.trash = []; neey.applied = []; neey.user.billing_type = "mensalista";
   neey.rows = [{ id: "CLI-9", name: "Outro", username: "ana10", password: "x", package: "P", expiresAt: "2027-01-15", deleted_at: null, is_trial: 0 },
     { id: "CLI-1", name: "Ana", username: "ana1", password: "s-ana1", connections: 3, whatsapp: "(98) 9", expiresAt: br(now() + days * DAY), vod_package: "principal", stream_token: "tk", status: "active", package: "COMPLETO S/ ADULTOS", price: 0, custom_price: 30,
       reseller_id: 20, reseller_name: "Rev", notes: "nota", is_trial: 0, plan_ids: "", deleted_at: null, ...more }]; return neey.rows[1]; };
@@ -229,7 +235,7 @@ test("neey: senha não volta, não segue para outro endereço ou usuário, e a p
 const newTv = async () => { const m = `CC:${randomUUID().slice(0, 8).match(/../g).join(":")}:02`.toUpperCase(); await sql(`INSERT INTO devices (id, mac, created_at, updated_at) VALUES (:d, :m, now(), now())`, { d: randomUUID(), m }); return m; };
 const create = (mac, more = {}) => call("/revenda-pro/mac/panel-client", "POST", { mac, providerId, name: "Fulano", phone: "(98) 98888-7777", packageName: "P", connections: 2, months: 3, priceCents: 3500, ...more });
 test("neey: cria cliente (não teste), ativa a TV e cadastra a ficha com o mesmo vencimento", async () => {
-  neeyRow(10); await setup(NEEY); const pk = await call(`${pn()}/packages`); assert.deepEqual(pk.body.packages.map((x) => x.id).sort(), ["COMPLETO S/ ADULTOS", "P"]);
+  neeyRow(10); await setup(NEEY); const pk = await call(`${pn()}/packages`); assert.deepEqual(pk.body.packages.map((x) => x.id).sort(), ["COMPLETO C/ ADULTOS", "COMPLETO S/ ADULTOS", "P"]); assert.equal(pk.body.maxScreens, 5); assert.deepEqual(pk.body.vods.map((v) => v.name), ["Todos os Bouquets", "PRINCIPAL", "VOD 01"]);
   const mac = await newTv(); assert.equal((await create(mac)).status, 409, "sem código do DNS não cria"); assert.equal(posts().length, 0);
   await sql(`INSERT INTO partner_codes (partner_id, provider_id, code, status) VALUES (:p, :v, :c, 'active')`, { p: partnerId, v: providerId, c: `T${sfx.slice(0, 5)}`.toUpperCase() });
   assert.equal((await create(mac, { packageName: "INVENTADO" })).status, 422); assert.equal((await create("CC:00:00:00:00:99")).status, 404); assert.equal(posts().length, 0);
@@ -287,7 +293,7 @@ test("neey: renovar pela tela, ver o acesso e criar sem TV", async () => {
   neeyRow(10); await setup(NEEY); let r = await call(`${pn()}/clients/renew`, "POST", { username: "ana1", months: 1, syncCard: true, confirm: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(left() > 37); assert.equal(posts().length, 1);
   assert.equal((await sql(`SELECT due_date::text AS due FROM reseller_clients WHERE id = :id`, { id: clientId }))[0].due, r.body.until);
   assert.equal((await call(`${pn()}/clients/renew`, "POST", { username: "ana1", months: 1 })).status, 400); neey.mode = "mente"; assert.equal((await call(`${pn()}/clients/renew`, "POST", { username: "ana1", months: 1, confirm: true })).status, 502); neey.mode = "";
-  r = await call(`${pn()}/clients/access`, "POST", { panelClientId: "CLI-1", username: "ana1" }); assert.deepEqual(r.body, { username: "ana1", password: "s-ana1" }); assert.equal((await call(`${pn()}/clients/access`, "POST", { panelClientId: "CLI-1", username: "ana10" })).status, 404);
+  r = await call(`${pn()}/clients/access`, "POST", { panelClientId: "CLI-1", username: "ana1" }); assert.deepEqual(r.body, { username: "ana1", password: "s-ana1", dns: "dns.neey.top" }); assert.equal((await call(`${pn()}/clients/access`, "POST", { panelClientId: "CLI-1", username: "ana10" })).status, 404);
   assert.doesNotMatch(JSON.stringify(await sql(`SELECT metadata FROM audit_logs WHERE action LIKE 'panel_client.%'`)), /s-ana1/);
   calls.length = 0; const rs = await Promise.all([create(null), create(null)]); assert.deepEqual(rs.map((x) => x.status).sort(), [200, 409]); assert.equal(posts().length, 1); const ok1 = rs.find((x) => x.status === 200).body; assert.ok(ok1.ok && ok1.username && ok1.password && ok1.mac === null); assert.equal(neey.rows.length, 3);
 });
@@ -315,6 +321,16 @@ test("painéis: configuração antiga, salva por DNS, renova como estava e vira 
   const gens = (await call("/revenda-pro/trial-generators")).body.generators; assert.equal(gens.length, 1, "o gerador de teste do DNS B continua"); assert.equal(gens[0].providerId, b);
   neeyRow(5); assert.equal((await run()).status, "renewed"); await call(`/revenda-pro/providers/${providerId}/panel`, "PUT", { panelId: null }); assert.equal((await call("/revenda-pro/panels")).body.panels[0].dns.length, 1, "tirado do painel, não volta sozinho");
   await call(`/revenda-pro/providers/${providerId}/panel`, "PUT", { panelId }); await call(`/revenda-pro/providers/${b}/panel`, "PUT", { panelId: null }); await call(`/revenda-pro/trial-generators/${b}`, "DELETE"); await sql(`UPDATE partner_providers SET deleted_at = now() WHERE id = :b`, { b });
+});
+test("neey: pacote aplicado como na tela do painel, limite de telas, filmes, mensalidade e falha dos complementos", async () => {
+  neeyRow(10); await setup(NEEY); const mk = (more) => create(null, { panelId, providerId: undefined, ...more }); const upd = (patch) => call(`${pn()}/clients`, "PATCH", { panelClientId: "CLI-1", username: "ana1", patch });
+  let r = await mk({ packageName: "COMPLETO C/ ADULTOS", vodPackage: "vod_01" }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.warning, null); const made = neey.rows.at(-1); assert.deepEqual(neey.applied, [{ id: made.id, package: "COMPLETO C/ ADULTOS", bouquet: "[1]" }]); assert.equal(made.vod_package, "vod_01");
+  neey.applied = []; r = await mk({ packageName: "COMPLETO S/ ADULTOS", name: "Família" }); assert.equal(r.status, 200); assert.match(r.body.warning, /canais/); assert.equal(neey.applied.length, 0, "número de canais nunca é adivinhado"); assert.equal(neey.rows.at(-1).vod_package, "principal");
+  calls.length = 0; assert.equal((await mk({ connections: 6 })).status, 422); assert.equal((await mk({ vodPackage: "nada" })).status, 422); assert.equal((await upd({ connections: 6 })).status, 422); assert.equal(posts().length, 0);
+  r = await upd({ packageName: "COMPLETO C/ ADULTOS", vodPackage: "vod_01" }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.warning, null); assert.equal(neey.applied[0].id, "CLI-1"); assert.equal(neey.rows[1].vod_package, "vod_01"); neey.applied = []; await upd({ notes: "x" }); assert.equal(neey.applied.length, 0, "sem mudar o pacote, não mexe nos canais");
+  neey.mode = "sempacote"; r = await mk({ packageName: "COMPLETO C/ ADULTOS", name: "Outro nome" }); assert.equal(r.status, 200); assert.match(r.body.warning, /não confirmou os canais/); neey.mode = "";
+  r = await cl("", undefined, "GET"); assert.deepEqual(r.body.account, { dueDate: "2027-01-10", monthly: true, perClient: 2, active: 5, credits: 500, late: false, blocked: false }); assert.doesNotMatch(JSON.stringify(r.body), /SEGREDO@x|CHAVEPIX/); assert.equal(r.body.options.maxScreens, 5);
+  neey.mode = "simples"; r = await cl("", undefined, "GET"); assert.equal(r.status, 200, "complementos fora do ar não derrubam a lista"); assert.equal(r.body.account, null); assert.equal((await mk({ packageName: "P", connections: 6, name: "Sem limite" })).status, 200); neey.mode = ""; assert.equal(neey.open, 0);
 });
 test("neey: criar com clique duplo, resposta perdida, recusa, TV que não ativa e conta por crédito", async () => {
   neeyRow(10); await setup(NEEY); let rs = await newTv().then((m) => Promise.all([create(m), create(m)])); assert.deepEqual(rs.map((x) => x.status).sort(), [200, 409]); assert.equal(posts().length, 1);
@@ -360,7 +376,7 @@ test("xui: criar, bloquear, ver acesso, apagar, conferir a chave", async () => {
     calls.length = 0; r = await create(null, { panelId, providerId: undefined, packageName: "P1", months: 1 }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.warning, null); const made = xui.rows.at(-1); assert.equal(made.username, r.body.username); assert.equal(made.is_trial, "0"); assert.equal(made.bouquet, "[1,2]"); assert.match(made.reseller_notes, /Fulano/); assert.equal(edits().length, 1);
     if (cfg === XR) assert.equal(edits()[0].b.trial, "0"); assert.equal((await create(null, { panelId, packageName: "PT" })).status, 422);
     const ref = { panelClientId: "7", username: "ana1" }; assert.equal((await cl("/block", { ...ref, on: true, confirm: true })).status, 200); assert.equal(xui.rows[1].enabled, "0"); assert.equal((await cl("", undefined, "GET")).body.clients.find((c) => c.id === "7").blocked, true); assert.equal((await cl("/block", { ...ref, on: false, confirm: true })).status, 200);
-    assert.deepEqual((await cl("/access", ref)).body, { username: "ana1", password: "s-ana1" }); assert.equal((await cl("/access", { ...ref, username: "ana10" })).status, 404);
+    assert.deepEqual((await cl("/access", ref)).body, { username: "ana1", password: "s-ana1", dns: null }); assert.equal((await cl("/access", { ...ref, username: "ana10" })).status, 404);
     assert.equal((await cl("/trash", { ...ref, confirm: true })).status, 409); assert.equal((await cl("/purge", { ...ref, username: "ana10", confirm: true })).status, 404); assert.equal((await cl("/purge", { ...ref, confirm: true })).status, 200); assert.equal(xui.rows.some((x) => x.id === "7"), false);
     r = await call(`${pn()}/check`, "POST", {}); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.clients, 2); assert.equal(r.body.credits, cfg === XR ? 12 : null);
   }

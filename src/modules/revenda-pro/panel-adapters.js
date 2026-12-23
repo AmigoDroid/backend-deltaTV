@@ -5,14 +5,14 @@
  */
 import crypto from "node:crypto";
 import { AppError } from "../../shared/errors.js";
-import { neeyCheck, neeyClients, neeyCreate, neeyDelete, neeyPackages, neeyUpdate } from "./panel-neey.js";
+import { neeyAccess, neeyCheck, neeyClients, neeyCreate, neeyDelete, neeyPackages, neeyUpdate } from "./panel-neey.js";
 import { addMonthsSec, byLogin, sleep } from "./panel-renew.util.js";
 import { xuiAccess, xuiBlock, xuiCheck, xuiClients, xuiCreate, xuiDelete, xuiPackages, xuiUpdate } from "./panel-xui.js";
 import { form, mask, panelSays, parseCredentials, request } from "./trial-generator.service.js";
 
 const NONE = { source: "local", create: false, packages: false, screens: false, period: "months", months: [1, 2, 3, 6, 12], edit: [], trash: false, purge: false, block: false, check: false };
 export const CAPS = {
-  neey: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["name", "phone", "packageName", "connections", "until", "priceCents", "notes"], trash: true, check: true },
+  neey: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["name", "phone", "packageName", "connections", "until", "priceCents", "notes", "vodPackage"], trash: true, check: true },
   get login() { return this.neey; }, // mesmo sistema do Neey, em outro endereço
   xui: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["notes", "connections", "until"], purge: true, block: true, check: true },
   xtream: { ...NONE, create: true, screens: true, edit: ["connections", "until"] },
@@ -88,7 +88,7 @@ async function settle(read, waits = [0, 2_000]) {
 }
 
 export async function packagesOf(cfg) {
-  if (byLogin(cfg)) return { period: "months", packages: (await neeyPackages(cfg)).packages.map((name) => ({ id: name, name })) };
+  if (byLogin(cfg)) { const o = await neeyPackages(cfg); return { period: "months", ...o, packages: o.packages.map((name) => ({ id: name, name })) }; }
   if (cfg.type === "xui") return xuiPackages(cfg);
   if (cfg.type === "activation") {
     const { rows } = await activation(cfg, { action: "bouquet" });
@@ -127,9 +127,7 @@ export async function removeFrom(cfg, { id, username, purge }) {
 export async function blockOn(cfg, ref) { need(capsOf(cfg).block, "bloquear clientes"); return xuiBlock(cfg, ref); }
 export async function accessOn(cfg, { id, username }) {
   if (cfg.type === "xui") return xuiAccess(cfg, { id, username });
-  const c = (await neeyClients(cfg)).clients.find((x) => x.id === id && x.username === username);
-  if (!c) throw new AppError(404, "PANEL_CLIENT_NOT_FOUND", "Este cliente não está mais na lista do painel. Atualize a lista.");
-  return { username: c.username, password: c.password };
+  return neeyAccess(cfg, { id, username });
 }
 /** Confere o acesso sem mudar nada. */
 export async function checkOn(cfg) {

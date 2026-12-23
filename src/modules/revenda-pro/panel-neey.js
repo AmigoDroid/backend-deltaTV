@@ -27,7 +27,7 @@ export const neeyDate = (sec) => new Date((sec - 3 * 3600) * 1000).toISOString()
 
 async function api(cfg, path, { method = "GET", token = "", body = null } = {}) {
   const res = await request({ method, url: `${origin(cfg)}${path}`, maxBody: 12 * 1024 * 1024,
-    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : null }, 0);
+    headers: { ...(token ? { authorization: `Bearer ${token}`, cookie: `gp_session=${token}` } : {}) /* a tela do painel usa o cookie na maioria das rotas */, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : null }, 0);
   let json = null; try { json = JSON.parse(res.text); } catch { /* página */ }
   // Ao salvar, o painel pode responder só com o status 200 e o corpo vazio: quem confirma é a leitura da lista.
   if (json === null && res.status < 300 && !String(res.text || "").trim()) json = {};
@@ -149,26 +149,55 @@ export async function neeyRenew(cfg, { username, months, paidUntil = 0, retry = 
 
 /* ------------------------------------------------------------------ cliente novo (não é teste) */
 
+/** Pacotes fixos da tela do Neey (não há rota que os liste). Em outros painéis do mesmo sistema valem só os já usados. */
+const NEEY_PACKAGES = ["COMPLETO S/ ADULTOS", "COMPLETO C/ ADULTOS"];
+/**
+ * Depois de salvar a ficha, a tela do painel aplica o pacote com update_package e o número do grupo de canais.
+ * Só entram aqui os números VISTOS numa gravação da tela: um número errado poderia liberar canal adulto para quem não quer.
+ */
+const PACKAGE_BOUQUET = { "COMPLETO C/ ADULTOS": "[1]" };
+const optionalGet = (cfg, s, path) => api(cfg, path, { token: s.token }).then((r) => (r.ok ? r.json : null), () => null); // complemento: se falhar, a tela segue sem ele
+
+/** O que a tela oferece ao criar e editar: pacotes, grupos de filmes e séries (VOD) e o máximo de telas da conta. */
+async function optionsOf(cfg, s, rows) {
+  const [max, vod] = await Promise.all([optionalGet(cfg, s, "/api/clients/max_screens"), optionalGet(cfg, s, "/api/vod/bouquets")]);
+  const vods = (Array.isArray(vod?.bouquets) ? vod.bouquets : []).filter((b) => b?.key).map((b) => ({ id: String(b.key), name: String(b.name || b.key).replace(/^[^\p{L}\d]+/u, "") }));
+  return { packages: [...new Set([...packagesOf(rows), ...(cfg.type === "neey" ? NEEY_PACKAGES : [])])], vods, maxScreens: Number(max?.value) > 0 ? Number(max.value) : null };
+}
+function checkOptions(o, { packageName, vodPackage, connections }) {
+  if (packageName !== undefined && o.packages.length && !o.packages.includes(packageName)) throw new AppError(422, "PANEL_BAD_PACKAGE", "Escolha um pacote da lista.");
+  if (vodPackage && !o.vods.some((v) => v.id === vodPackage)) throw new AppError(422, "PANEL_BAD_VOD", "Escolha um grupo de filmes e séries da lista.");
+  if (connections !== undefined && o.maxScreens && connections > o.maxScreens) throw new AppError(422, "PANEL_MAX_SCREENS", `Sua conta no painel permite até ${o.maxScreens} telas por cliente.`);
+}
+/** Segunda chamada da tela do painel. Devolve um aviso quando não dá para garantir os canais; nunca desfaz o cliente já salvo. */
+async function applyPackage(cfg, s, id, name) {
+  const bouquet = PACKAGE_BOUQUET[name];
+  const look = `Confira no painel se os canais do pacote “${name}” estão certos.`;
+  if (!bouquet) return look;
+  const r = await api(cfg, "/api/update_package", { method: "POST", token: s.token, body: { id, package: name, bouquet } }).catch(() => null);
+  return r?.ok ? null : `O painel não confirmou os canais do pacote. ${look}`;
+}
+
 const packagesOf = (rows) => {
   const n = new Map();
   for (const c of rows) if (!c?.deleted_at && c?.package) n.set(c.package, (n.get(c.package) || 0) + 1);
   return [...n].sort((a, b) => b[1] - a[1]).map(([name]) => name);
 };
-/** Pacotes que a revenda já usa (o painel não tem uma lista própria que a gente conheça). */
-export const neeyPackages = (cfg) => withSession(cfg, async (s) => ({ packages: packagesOf(await listClients(cfg, s)), monthly: s.user.billing_type === "mensalista" }));
+export const neeyPackages = (cfg) => withSession(cfg, async (s) => optionsOf(cfg, s, await listClients(cfg, s)));
 
 const digits = (n) => String(randomInt(1, 10)) + Array.from({ length: n - 1 }, () => randomInt(0, 10)).join("");
 
 /**
  * Cria o cliente no painel: a mesma rota da edição, com um id novo. Um id repetido EDITARIA outro cliente, então id e usuário
- * são conferidos na lista antes. Uma chamada só; só devolve sucesso se o cliente aparecer na lista depois.
+ * são conferidos na lista antes. O cadastro é enviado uma vez só, e em seguida o pacote; só devolve sucesso se o cliente aparecer na lista depois.
  */
-export async function neeyCreate(cfg, { name, phone = "", packageName, connections = 1, months = 1, priceCents = null, waits = [0, 2_000] }) {
+export async function neeyCreate(cfg, { name, phone = "", packageName, vodPackage = "", connections = 1, months = 1, priceCents = null, waits = [0, 2_000] }) {
   return withSession(cfg, async (s) => {
     if (s.user.billing_type !== "mensalista") throw new AppError(409, "PANEL_CREDIT_ACCOUNT", "Sua conta no painel é por crédito. Crie o cliente no painel, para o crédito ser descontado certo.");
     const rows = await listClients(cfg, s);
-    const known = packagesOf(rows);
-    if (known.length && !known.includes(packageName)) throw new AppError(422, "PANEL_BAD_PACKAGE", "Escolha um pacote da lista.");
+    const options = await optionsOf(cfg, s, rows);
+    checkOptions(options, { packageName, vodPackage, connections });
+    const vod = vodPackage || (!options.vods.length || options.vods.some((v) => v.id === "principal") ? "principal" : options.vods[0].id);
     const ids = new Set(rows.map((c) => String(c.id))); const users = new Set([...rows, ...((await listTrash(cfg, s)) || [])].map((c) => String(c.username)));
     let stamp = Date.now(); while (ids.has(`CLI-${stamp}`)) stamp += 1;
     let username = digits(12); while (users.has(username)) username = digits(12);
@@ -178,14 +207,14 @@ export async function neeyCreate(cfg, { name, phone = "", packageName, connectio
     try {
       answer = await api(cfg, "/api/update_client", { method: "POST", token: s.token, body: {
         id: `CLI-${stamp}`, name, username, password, connections, whatsapp: phone || "", expiresAt: neeyDate(until).slice(0, 10), status: "active", package: packageName,
-        custom_price: priceCents == null ? 0 : priceCents / 100, notes: "Criado pelo Revenda Pro", is_trial: 0, plan_ids: [], vod_package: "principal",
+        custom_price: priceCents == null ? 0 : priceCents / 100, notes: "Criado pelo Revenda Pro", is_trial: 0, plan_ids: [], vod_package: vod,
         allowed_ip: "", is_restream: 0, restream_type: "all", stream_token: "", reseller_id: s.user.id, reseller_name: s.user.username, caller_user: s.user.username, is_special_admin: 0 } });
     } catch { /* a resposta se perdeu: a lista diz se criou */ }
     if (answer && !answer.ok) throw new AppError(502, "PANEL_CREATE_REFUSED", `O painel recusou o cadastro (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
     for (const w of waits) {
       if (w) await sleep(w);
       const c = await findClient(cfg, s, username).catch(() => null);
-      if (c) return { username, password: String(c.password || password), until: neeyExpiry(c.expiresAt) || until };
+      if (c) return { username, password: String(c.password || password), until: neeyExpiry(c.expiresAt) || until, warning: await applyPackage(cfg, s, String(c.id), packageName) };
     }
     throw new AppError(502, "PANEL_CREATE_UNCONFIRMED", `O painel não confirmou o cadastro. Antes de tentar de novo, procure “${name}” (usuário ${username}) no painel, para não criar duas vezes.`);
   });
@@ -193,10 +222,16 @@ export async function neeyCreate(cfg, { name, phone = "", packageName, connectio
 
 /** Clientes e lixeira do painel (só leitura). Quem chama decide o que mostrar: aqui ainda vai a senha da linha. */
 export const neeyClients = (cfg) => withSession(cfg, async (s) => {
-  const [rows, trash] = await Promise.all([listClients(cfg, s), listTrash(cfg, s)]);
+  const [rows, trash, resellers] = await Promise.all([listClients(cfg, s), listTrash(cfg, s),
+    optionalGet(cfg, s, `/api/resellers?${new URLSearchParams({ owner_user: s.user.username, owner_id: String(s.user.id) })}`)]);
+  const me = Array.isArray(resellers) ? resellers.find((r) => Number(r?.id) === Number(s.user.id)) : null;
+  // Só o que interessa à revenda: e-mail, chave Pix e IP que vêm junto não saem daqui.
+  const account = me ? { dueDate: /^\d{4}-\d\d-\d\d/.test(me.due_date || "") ? me.due_date.slice(0, 10) : null, monthly: me.billing_type === "mensalista", perClient: Number(me.price_per_active_client) || 0,
+    active: Number(me.clients_count) || 0, credits: Number(me.credits) || 0, late: !!me.is_overdue, blocked: !!me.is_blocked || me.has_access === false } : null;
+  const options = await optionsOf(cfg, s, rows);
   const pick = (c) => ({ id: String(c.id), name: String(c.name ?? ""), username: String(c.username ?? ""), password: String(c.password ?? ""), phone: String(c.whatsapp ?? ""), until: neeyExpiry(c.expiresAt),
-    trial: !!Number(c.is_trial), package: String(c.package ?? ""), screens: Number(c.connections) || 0, online: Number(c.online_conns) || 0, status: String(c.status ?? ""), price: Number(c.custom_price) || Number(c.price) || 0, notes: String(c.notes ?? "") });
-  return { clients: rows.filter((c) => !c?.deleted_at).map(pick), trash: trash && trash.map((c) => ({ ...pick(c), daysLeft: Number(c.days_remaining) || 0 })) };
+    trial: !!Number(c.is_trial), package: String(c.package ?? ""), screens: Number(c.connections) || 0, online: Number(c.online_conns) || 0, status: String(c.status ?? ""), price: Number(c.custom_price) || Number(c.price) || 0, notes: String(c.notes ?? ""), vod: String(c.vod_package ?? "") });
+  return { account, options, clients: rows.filter((c) => !c?.deleted_at).map(pick), trash: trash && trash.map((c) => ({ ...pick(c), daysLeft: Number(c.days_remaining) || 0 })) };
 });
 
 /**
@@ -243,7 +278,7 @@ export const neeyEmptyTrash = (cfg, ids) => withSession(cfg, async (s) => {
 });
 
 /**
- * Edita um cliente. `patch` traz só o que a revenda mudou: { name, phone, packageName, connections, until "AAAA-MM-DD", priceCents, notes }.
+ * Edita um cliente. `patch` traz só o que a revenda mudou: { name, phone, packageName, connections, until "AAAA-MM-DD", priceCents, notes, vodPackage }.
  * O resto vai como está no painel AGORA (inclusive teste e situação), porque a rota grava a ficha inteira.
  */
 export const neeyUpdate = (cfg, { id, username, patch, waits = [0, 2_000] }) => withSession(cfg, async (s) => {
@@ -253,23 +288,31 @@ export const neeyUpdate = (cfg, { id, username, patch, waits = [0, 2_000] }) => 
   if (!c.password || !c.package) throw new AppError(502, "RENEW_PANEL_ANSWER", "O painel não devolveu a ficha completa do cliente. Edite no painel.");
   if (s.user.billing_type !== "mensalista" && ["packageName", "connections", "until"].some((k) => patch[k] !== undefined))
     throw new AppError(409, "PANEL_CREDIT_ACCOUNT", "Sua conta no painel é por crédito. Mude pacote, telas e vencimento no painel, para o crédito ser descontado certo.");
-  if (patch.packageName !== undefined && !packagesOf(rows).includes(patch.packageName)) throw new AppError(422, "PANEL_BAD_PACKAGE", "Escolha um pacote da lista.");
+  if (["packageName", "vodPackage", "connections"].some((k) => patch[k] !== undefined)) checkOptions(await optionsOf(cfg, s, rows), patch);
   const body = { ...sheet(c, s.user, 0), expiresAt: patch.until ? `${patch.until} 23:59:59` : c.expiresAt, status: c.status ?? "active", is_trial: Number(c.is_trial) || 0,
     ...(patch.name !== undefined ? { name: patch.name } : {}), ...(patch.phone !== undefined ? { whatsapp: patch.phone } : {}), ...(patch.packageName !== undefined ? { package: patch.packageName } : {}),
-    ...(patch.connections !== undefined ? { connections: patch.connections } : {}), ...(patch.priceCents !== undefined ? { custom_price: patch.priceCents / 100 } : {}), ...(patch.notes !== undefined ? { notes: patch.notes } : {}) };
+    ...(patch.connections !== undefined ? { connections: patch.connections } : {}), ...(patch.priceCents !== undefined ? { custom_price: patch.priceCents / 100 } : {}), ...(patch.notes !== undefined ? { notes: patch.notes } : {}), ...(patch.vodPackage ? { vod_package: patch.vodPackage } : {}) };
   let answer = null;
   try { answer = await api(cfg, "/api/update_client", { method: "POST", token: s.token, body }); } catch { /* a lista diz se gravou */ }
   if (answer && !answer.ok) throw new AppError(502, "PANEL_UPDATE_REFUSED", `O painel recusou a edição (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
   // Telefone, valor e observação ficam de fora da conferência: o painel pode guardar em outro formato.
   const saved = (x) => (patch.name === undefined || String(x.name).trim() === patch.name) && (patch.packageName === undefined || x.package === patch.packageName)
-    && (patch.connections === undefined || Number(x.connections) === patch.connections) && (!patch.until || String(x.expiresAt).slice(0, 10) === patch.until);
+    && (!patch.vodPackage || x.vod_package === patch.vodPackage) && (patch.connections === undefined || Number(x.connections) === patch.connections) && (!patch.until || String(x.expiresAt).slice(0, 10) === patch.until);
   for (const w of waits) {
     if (w) await sleep(w);
     const now = await findClient(cfg, s, username).catch(() => null);
-    if (now && saved(now)) return { until: neeyExpiry(now.expiresAt) };
+    if (now && saved(now)) return { until: neeyExpiry(now.expiresAt), warning: patch.packageName !== undefined ? await applyPackage(cfg, s, id, patch.packageName) : null };
   }
   throw new AppError(502, "PANEL_UPDATE_UNCONFIRMED", "O painel não confirmou a edição. Atualize a lista e confira antes de tentar de novo.");
 });
 
 /** Confere o login e conta os clientes. Não muda nada. */
 export const neeyCheck = (cfg) => withSession(cfg, async (s) => ({ ok: true, clients: (await listClients(cfg, s)).filter((c) => !c?.deleted_at).length, monthly: s.user.billing_type === "mensalista", credits: s.user.credits ?? null }));
+
+/** Usuário, senha e o DNS que o painel deu a ESTE cliente (o Neey alterna entre vários endereços). */
+export const neeyAccess = (cfg, { id, username }) => withSession(cfg, async (s) => {
+  const c = (await listClients(cfg, s)).find((x) => !x?.deleted_at && String(x?.id) === id && String(x?.username) === username);
+  if (!c) throw new AppError(404, "PANEL_CLIENT_NOT_FOUND", "Este cliente não está mais na lista do painel. Atualize a lista.");
+  const dns = await optionalGet(cfg, s, `/api/client_dns?${new URLSearchParams({ username })}`);
+  return { username, password: String(c.password ?? ""), dns: String(dns?.domain || c.dns_domain || "") || null };
+});
