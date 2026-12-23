@@ -179,9 +179,11 @@ export async function xuiRenew(cfg, { username, months, paidUntil = 0, retry = f
 }
 
 export async function xuiClients(cfg) {
-  const [acc, all] = await Promise.all([account(cfg), lines(cfg)]);
+  const acc = await account(cfg);
+  const [all, me] = await Promise.all([lines(cfg), acc.reseller ? api(cfg, "user_info").catch(() => null) : null]);
   const names = new Map(acc.packages.map((p) => [p.id, p.name]));
-  return { reseller: acc.reseller, clients: all.map(({ notesField: _n, packageId, packageName, ...l }) => ({ ...l, name: "", phone: "", price: 0, package: packageName || names.get(packageId) || "" })) };
+  const credits = me?.ok && me.data?.credits != null ? Number(me.data.credits) : NaN;
+  return { reseller: acc.reseller, account: Number.isFinite(credits) ? { credits, monthly: false } : null, clients: all.map(({ notesField: _n, packageId, packageName, ...l }) => ({ ...l, name: "", phone: "", price: 0, package: packageName || names.get(packageId) || "" })) };
 }
 export const xuiPackages = async (cfg) => { const a = await account(cfg); return { period: a.reseller ? "package" : "months", packages: a.packages.map(({ id, name, months, credits }) => ({ id, name, months, credits: a.reseller ? credits : 0 })) }; };
 

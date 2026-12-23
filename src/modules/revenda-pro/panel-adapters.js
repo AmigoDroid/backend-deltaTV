@@ -100,9 +100,9 @@ export async function packagesOf(cfg) {
 /** Lista do próprio painel: { clients, trash, caps }. */
 export async function clientsOf(cfg) {
   if (byLogin(cfg)) return { ...(await neeyClients(cfg)), caps: capsOf(cfg) };
-  const { reseller, clients } = await xuiClients(cfg);
+  const { reseller, clients, account } = await xuiClients(cfg);
   // Conta de revenda do XUI: telas e vencimento vêm do pacote.
-  return { clients, trash: null, caps: reseller ? { ...capsOf(cfg), screens: false, period: "package", edit: ["notes"] } : capsOf(cfg) };
+  return { clients, account, trash: null, caps: reseller ? { ...capsOf(cfg), screens: false, period: "package", edit: ["notes"] } : capsOf(cfg) };
 }
 
 /** `account`: { password } do cliente, nos painéis sem lista. */

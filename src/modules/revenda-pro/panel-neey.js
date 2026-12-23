@@ -230,14 +230,18 @@ export async function neeyCreate(cfg, { name, phone = "", packageName, vodPackag
   });
 }
 
-/** Clientes e lixeira do painel (só leitura). Quem chama decide o que mostrar: aqui ainda vai a senha da linha. */
-export const neeyClients = (cfg) => withSession(cfg, async (s) => {
-  const [rows, trash, resellers] = await Promise.all([listClients(cfg, s), listTrash(cfg, s),
-    optionalGet(cfg, s, `/api/resellers?${new URLSearchParams({ owner_user: s.user.username, owner_id: String(s.user.id) })}`)]);
+/** Situação da conta da revenda e da licença do próprio painel. null quando o painel não informa. */
+async function accountOf(cfg, s) {
+  const [resellers, license] = await Promise.all([optionalGet(cfg, s, `/api/resellers?${new URLSearchParams({ owner_user: s.user.username, owner_id: String(s.user.id) })}`), optionalGet(cfg, s, "/api/license_status")]);
   const me = Array.isArray(resellers) ? resellers.find((r) => Number(r?.id) === Number(s.user.id)) : null;
   // Só o que interessa à revenda: e-mail, chave Pix e IP que vêm junto não saem daqui.
-  const account = me ? { dueDate: /^\d{4}-\d\d-\d\d/.test(me.due_date || "") ? me.due_date.slice(0, 10) : null, monthly: me.billing_type === "mensalista", perClient: Number(me.price_per_active_client) || 0,
-    active: Number(me.clients_count) || 0, credits: Number(me.credits) || 0, late: !!me.is_overdue, blocked: !!me.is_blocked || me.has_access === false } : null;
+  return me ? { dueDate: /^\d{4}-\d\d-\d\d/.test(me.due_date || "") ? me.due_date.slice(0, 10) : null, monthly: me.billing_type === "mensalista", perClient: Number(me.price_per_active_client) || 0,
+    active: Number(me.clients_count) || 0, credits: Number(me.credits) || 0, late: !!me.is_overdue, blocked: !!me.is_blocked || me.has_access === false,
+    licenseUntil: Number(license?.expires_at) > 1e9 ? new Date(Number(license.expires_at) * 1000).toISOString() : null } : null;
+}
+/** Clientes e lixeira do painel (só leitura). Quem chama decide o que mostrar: aqui ainda vai a senha da linha. */
+export const neeyClients = (cfg) => withSession(cfg, async (s) => {
+  const [rows, trash, account] = await Promise.all([listClients(cfg, s), listTrash(cfg, s), accountOf(cfg, s)]);
   const options = await optionsOf(cfg, s, rows);
   const pick = (c) => ({ id: String(c.id), name: String(c.name ?? ""), username: String(c.username ?? ""), password: String(c.password ?? ""), phone: String(c.whatsapp ?? ""), until: neeyExpiry(c.expiresAt),
     trial: !!Number(c.is_trial), package: String(c.package ?? ""), screens: Number(c.connections) || 0, online: Number(c.online_conns) || 0, status: String(c.status ?? ""), price: Number(c.custom_price) || Number(c.price) || 0, notes: String(c.notes ?? ""), vod: vodKey(c.vod_package) });
@@ -317,7 +321,10 @@ export const neeyUpdate = (cfg, { id, username, patch, waits = [0, 2_000] }) => 
 });
 
 /** Confere o login e conta os clientes. Não muda nada. */
-export const neeyCheck = (cfg) => withSession(cfg, async (s) => ({ ok: true, clients: (await listClients(cfg, s)).filter((c) => !c?.deleted_at).length, monthly: s.user.billing_type === "mensalista", credits: s.user.credits ?? null }));
+export const neeyCheck = (cfg) => withSession(cfg, async (s) => {
+  const [rows, account] = await Promise.all([listClients(cfg, s), accountOf(cfg, s)]);
+  return { ok: true, monthly: s.user.billing_type === "mensalista", credits: s.user.credits ?? null, ...account, clients: rows.filter((c) => !c?.deleted_at).length };
+});
 
 /** Usuário, senha e o DNS que o painel deu a ESTE cliente (o Neey alterna entre vários endereços). */
 export const neeyAccess = (cfg, { id, username }) => withSession(cfg, async (s) => {
