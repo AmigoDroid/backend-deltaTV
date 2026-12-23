@@ -17,7 +17,7 @@ import { xtreamApiUrl } from "../provider-monitor/url-utils.js";
 import { chatbotIdentity, fill, form, mask, request, withIdentity } from "./trial-generator.service.js";
 import { neeyLookup, neeyRenew } from "./panel-neey.js";
 import { xuiLookup, xuiRenew } from "./panel-xui.js";
-import { addMonthsSec, sleep } from "./panel-renew.util.js";
+import { addMonthsSec, byLogin, sleep } from "./panel-renew.util.js";
 import { panelById, panelOfDns } from "./iptv-panel.service.js";
 import { readRenewAnswer } from "./panel-renew.types.js";
 
@@ -119,8 +119,8 @@ export async function renewOnPanel(partnerId, { id: panelId, cfg }, providerId, 
   if (running.has(key)) return manual("Já havia uma renovação desta linha em andamento. Confira no painel IPTV.");
   running.add(key);
   try {
-    if (cfg.type === "neey" || cfg.type === "xui") { // informam a lista e o vencimento: a conferência é feita no próprio painel
-      const r = await (cfg.type === "neey" ? neeyRenew : xuiRenew)(cfg, { username, months, retry, packageId, paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
+    if (byLogin(cfg) || cfg.type === "xui") { // informam a lista e o vencimento: a conferência é feita no próprio painel
+      const r = await (byLogin(cfg) ? neeyRenew : xuiRenew)(cfg, { username, months, retry, packageId, paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
       if (r.status === "renewed") return { status: "renewed", panelUntil: isoDay(r.until), verified: true, ...(r.already ? { already: true } : {}) };
       return { status: r.status, reason: mask(r.reason, [password, cfg.apiKey]) };
     }
@@ -174,7 +174,7 @@ async function accountOf(partnerId, dns, username) {
 export async function previewRenewal(partnerId, panelId, { username, months }) {
   const { cfg, dns } = await panelById(partnerId, panelId);
   const acc = await accountOf(partnerId, dns, username);
-  if (cfg.type === "neey") {
+  if (byLogin(cfg)) {
     const c = await neeyLookup(cfg, username);
     return { method: "POST", host: new URL(cfg.url).host, body: "", known: !!acc, currentUntil: c.until ? isoDay(c.until) : null, login: true, trial: c.trial, monthly: c.monthly, credits: c.credits };
   }

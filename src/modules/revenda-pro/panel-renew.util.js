@@ -7,3 +7,6 @@ export function addMonthsSec(sec, months) {
   d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()));
   return Math.floor(d.getTime() / 1000);
 }
+
+/** Tipos em que o DeltaTV entra com o usuário e a senha do painel: Neey Imports e outros painéis com o mesmo sistema. */
+export const byLogin = (cfg) => cfg?.type === "neey" || cfg?.type === "login";

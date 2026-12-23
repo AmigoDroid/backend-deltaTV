@@ -1,5 +1,5 @@
 /*
- * Painel Neey Imports: renova com o usuário e a senha do próprio painel (ele não tem API com token fixo; a sessão dura 8 horas).
+ * Painel Neey Imports, e outros com o mesmo sistema (tipo "login"): trabalha com o usuário e a senha do próprio painel (ele não tem API com token fixo; a sessão dura 8 horas).
  *
  * entra → acha o cliente pelo usuário da lista → renova → lê a lista de novo para PROVAR a data → sai.
  *   - teste ou vencido: POST /api/activate_trial { id, days } (conta de hoje);
@@ -31,13 +31,30 @@ async function api(cfg, path, { method = "GET", token = "", body = null } = {}) 
   let json = null; try { json = JSON.parse(res.text); } catch { /* página */ }
   // Ao salvar, o painel pode responder só com o status 200 e o corpo vazio: quem confirma é a leitura da lista.
   if (json === null && res.status < 300 && !String(res.text || "").trim()) json = {};
-  if (json === null || typeof json !== "object") throw new AppError(502, "RENEW_PANEL_ANSWER", `O painel Neey não respondeu como esperado (HTTP ${res.status}). Se continuar, ele pode estar bloqueando o servidor DeltaTV: fale com o dono do painel.`);
+  if (json === null || typeof json !== "object") throw new AppError(502, "RENEW_PANEL_ANSWER", `O painel não respondeu como esperado (HTTP ${res.status}). Se continuar, ele pode estar bloqueando o servidor DeltaTV: fale com o dono do painel.`);
   return { ok: res.status < 400 && json.success !== false && !json.error, status: res.status, json, said: panelSays(res.text) };
 }
 
+/** O endereço não tem o sistema do Neey: diz o que dá para reconhecer na página de entrada, para a revenda saber o que fazer. */
+async function incompatible(cfg) {
+  let page = ""; try { page = (await request({ method: "GET", url: `${origin(cfg)}/` }, 3)).text || ""; } catch { /* sem página, sem dica */ }
+  const system = /xui\.?one|\bXUI\b/i.test(page) ? "XUI.one" : /xtream[\s-]*(ui|codes)/i.test(page) ? "Xtream UI / Xtream Codes (antigo)" : /\b(sigma|qpanel)\b/i.test(page) ? "Sigma / QPanel" : "";
+  const captcha = /turnstile|recaptcha|hcaptcha/i.test(page);
+  return new AppError(422, "PANEL_INCOMPATIBLE", `Este painel usa outro sistema, e não dá para ligar só com usuário e senha.${captcha ? " A entrada dele pede captcha." : ""} ${system ? `Ele parece ser ${system}: escolha esse tipo na lista.` : "Se ele tiver API ou link de renovação, escolha o tipo correspondente na lista."}`);
+}
+
 async function login(cfg) {
+  if (cfg.type === "login") {
+    // 403, 429 e 503 com página costumam ser bloqueio do servidor, não sistema diferente: api() já explica.
+    const res = await request({ method: "POST", url: `${origin(cfg)}/api/login`, headers: { "content-type": "application/json" }, body: JSON.stringify({ username: cfg.userId, password: cfg.apiKey }) }, 0);
+    let j = null; try { j = JSON.parse(res.text); } catch { /* página */ }
+    if (j?.session_token && j.user?.id) return { token: j.session_token, user: j.user };
+    const refused = j && typeof j === "object" && ([400, 401, 403, 422].includes(res.status) || j.success === false) && ![404, 405].includes(res.status);
+    if (!refused) { if (!j && [403, 429, 503].includes(res.status)) throw new AppError(502, "RENEW_PANEL_ANSWER", `O painel bloqueou o servidor DeltaTV (HTTP ${res.status}). Fale com o dono do painel.`); throw await incompatible(cfg); }
+    throw new AppError(422, "RENEW_LOGIN", "O painel não aceitou o usuário e a senha. Confira e digite de novo.");
+  }
   const r = await api(cfg, "/api/login", { method: "POST", body: { username: cfg.userId, password: cfg.apiKey } });
-  if (!r.ok || !r.json.session_token || !r.json.user?.id) throw new AppError(422, "RENEW_LOGIN", "O painel Neey não aceitou o usuário e a senha. Confira os dados em Painéis e DNS → Editar painel.");
+  if (!r.ok || !r.json.session_token || !r.json.user?.id) throw new AppError(422, "RENEW_LOGIN", "O painel não aceitou o usuário e a senha. Confira os dados em Painéis e DNS → Editar painel.");
   return { token: r.json.session_token, user: r.json.user };
 }
 /** Entra, executa e sempre sai (não deixa sessão aberta no painel). */
@@ -49,7 +66,7 @@ async function listClients(cfg, { token, user }) {
   const q = new URLSearchParams({ reseller_user: user.username, reseller_id: String(user.id) });
   const r = await api(cfg, `/api/clients?${q}`, { token });
   const rows = Array.isArray(r.json) ? r.json : Array.isArray(r.json.clients) ? r.json.clients : null;
-  if (!r.ok || !rows) throw new AppError(502, "RENEW_PANEL_ANSWER", "O painel Neey não devolveu a lista de clientes.");
+  if (!r.ok || !rows) throw new AppError(502, "RENEW_PANEL_ANSWER", "O painel não devolveu a lista de clientes.");
   return rows;
 }
 /** Lixeira do painel: ele move para lá os testes vencidos e guarda por 90 dias. Só complementa: se falhar, segue sem ela. */
@@ -61,8 +78,8 @@ async function findClient(cfg, s, username) {
   const rows = await listClients(cfg, s);
   const hit = rows.find((c) => !c?.deleted_at && String(c?.username ?? "") === String(username));
   if (!hit?.id && (await listTrash(cfg, s))?.some((c) => String(c?.username ?? "") === String(username)))
-    throw new AppError(409, "RENEW_LINE_IN_TRASH", `O usuário ${username} está na lixeira do painel Neey. Restaure o cliente lá e tente de novo.`);
-  if (!hit?.id) throw new AppError(404, "RENEW_LINE_NOT_FOUND", `Não achei o usuário ${username} na sua lista de clientes do painel Neey.`);
+    throw new AppError(409, "RENEW_LINE_IN_TRASH", `O usuário ${username} está na lixeira do painel. Restaure o cliente lá e tente de novo.`);
+  if (!hit?.id) throw new AppError(404, "RENEW_LINE_NOT_FOUND", `Não achei o usuário ${username} na sua lista de clientes do painel.`);
   return hit;
 }
 
@@ -102,7 +119,7 @@ export async function neeyRenew(cfg, { username, months, paidUntil = 0, retry = 
       const target = Math.max(paidUntil, addMonthsSec(Math.max(had || 0, now), months));
       const monthly = s.user.billing_type === "mensalista";
       const fresh = !!Number(before.is_trial) || !had || had <= now;
-      if (!fresh && !monthly) return { status: "manual", reason: "Sua conta no painel Neey é por crédito e este cliente ainda está em dia. Renove no painel, para o crédito ser descontado certo." };
+      if (!fresh && !monthly) return { status: "manual", reason: "Sua conta no painel é por crédito e este cliente ainda está em dia. Renove no painel, para o crédito ser descontado certo." };
       let current = before; let answer = null; let net = "";
       const post = async (path, body) => {
         sent = true;
@@ -115,17 +132,17 @@ export async function neeyRenew(cfg, { username, months, paidUntil = 0, retry = 
       const refused = answer && !answer.ok;
       // Cliente em dia, ou a rota contou de hoje e ficou aquém da data paga.
       if (monthly && !refused && !net && at() < target - 3 * HALF_DAY) {
-        if (!current.password || !current.package) return { status: "manual", reason: "O painel Neey não devolveu a ficha completa do cliente. Renove no painel." };
+        if (!current.password || !current.package) return { status: "manual", reason: "O painel não devolveu a ficha completa do cliente. Renove no painel." };
         await post("/api/update_client", sheet(current, s.user, target));
       }
       if (at() >= Math.max(had || 0, now) + HALF_DAY) return { status: "renewed", until: at() };
       const said = answer?.said ? ` O painel disse: “${answer.said}”` : "";
-      if (answer && !answer.ok) return { status: "failed", reason: `O painel Neey recusou a renovação (HTTP ${answer.status}).${said}` };
-      if (net) return { status: "manual", reason: `O painel Neey não respondeu à renovação. Confira no painel antes de tentar de novo.` };
-      return { status: "manual", reason: `O painel Neey respondeu, mas o vencimento não mudou. Confira no painel antes de tentar de novo.${said}` };
+      if (answer && !answer.ok) return { status: "failed", reason: `O painel recusou a renovação (HTTP ${answer.status}).${said}` };
+      if (net) return { status: "manual", reason: `O painel não respondeu à renovação. Confira no painel antes de tentar de novo.` };
+      return { status: "manual", reason: `O painel respondeu, mas o vencimento não mudou. Confira no painel antes de tentar de novo.${said}` };
     });
   } catch (e) {
-    const reason = e instanceof AppError ? e.message : "Não foi possível falar com o painel Neey.";
+    const reason = e instanceof AppError ? e.message : "Não foi possível falar com o painel.";
     return sent ? { status: "manual", reason: `${reason} Confira no painel antes de tentar de novo.` } : { status: "failed", reason };
   }
 }
@@ -148,7 +165,7 @@ const digits = (n) => String(randomInt(1, 10)) + Array.from({ length: n - 1 }, (
  */
 export async function neeyCreate(cfg, { name, phone = "", packageName, connections = 1, months = 1, priceCents = null, waits = [0, 2_000] }) {
   return withSession(cfg, async (s) => {
-    if (s.user.billing_type !== "mensalista") throw new AppError(409, "PANEL_CREDIT_ACCOUNT", "Sua conta no painel Neey é por crédito. Crie o cliente no painel, para o crédito ser descontado certo.");
+    if (s.user.billing_type !== "mensalista") throw new AppError(409, "PANEL_CREDIT_ACCOUNT", "Sua conta no painel é por crédito. Crie o cliente no painel, para o crédito ser descontado certo.");
     const rows = await listClients(cfg, s);
     const known = packagesOf(rows);
     if (known.length && !known.includes(packageName)) throw new AppError(422, "PANEL_BAD_PACKAGE", "Escolha um pacote da lista.");
@@ -164,13 +181,13 @@ export async function neeyCreate(cfg, { name, phone = "", packageName, connectio
         custom_price: priceCents == null ? 0 : priceCents / 100, notes: "Criado pelo Revenda Pro", is_trial: 0, plan_ids: [], vod_package: "principal",
         allowed_ip: "", is_restream: 0, restream_type: "all", stream_token: "", reseller_id: s.user.id, reseller_name: s.user.username, caller_user: s.user.username, is_special_admin: 0 } });
     } catch { /* a resposta se perdeu: a lista diz se criou */ }
-    if (answer && !answer.ok) throw new AppError(502, "PANEL_CREATE_REFUSED", `O painel Neey recusou o cadastro (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
+    if (answer && !answer.ok) throw new AppError(502, "PANEL_CREATE_REFUSED", `O painel recusou o cadastro (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
     for (const w of waits) {
       if (w) await sleep(w);
       const c = await findClient(cfg, s, username).catch(() => null);
       if (c) return { username, password: String(c.password || password), until: neeyExpiry(c.expiresAt) || until };
     }
-    throw new AppError(502, "PANEL_CREATE_UNCONFIRMED", `O painel Neey não confirmou o cadastro. Antes de tentar de novo, procure “${name}” (usuário ${username}) no painel, para não criar duas vezes.`);
+    throw new AppError(502, "PANEL_CREATE_UNCONFIRMED", `O painel não confirmou o cadastro. Antes de tentar de novo, procure “${name}” (usuário ${username}) no painel, para não criar duas vezes.`);
   });
 }
 
@@ -191,7 +208,7 @@ export const neeyDelete = (cfg, { id, username, purge = false }) => withSession(
   const read = () => (purge ? listTrash(cfg, s) : listClients(cfg, s));
   const has = (rows) => rows.some((c) => String(c?.id) === id && !(c?.deleted_at && !purge));
   const rows = await read();
-  if (!rows) throw new AppError(502, "RENEW_PANEL_ANSWER", "Não consegui ler a lixeira do painel Neey. Nada foi apagado.");
+  if (!rows) throw new AppError(502, "RENEW_PANEL_ANSWER", "Não consegui ler a lixeira do painel. Nada foi apagado.");
   if (!has(rows) || !rows.some((c) => String(c.id) === id && String(c.username) === username))
     throw new AppError(404, "PANEL_CLIENT_NOT_FOUND", `Este cliente não está mais ${purge ? "na lixeira" : "na lista"} do painel. Atualize a lista.`);
   let answer = null;
@@ -199,9 +216,9 @@ export const neeyDelete = (cfg, { id, username, purge = false }) => withSession(
     answer = purge ? await api(cfg, "/api/clients/trash/permanent_delete", { method: "POST", token: s.token, body: { id } })
       : await api(cfg, "/api/delete_client", { method: "POST", token: s.token, body: { id, permanent: false, caller_user: s.user.username, is_special_admin: false } });
   } catch { /* a resposta se perdeu: a lista diz se apagou */ }
-  if (answer && !answer.ok) throw new AppError(502, "PANEL_DELETE_REFUSED", `O painel Neey recusou (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
+  if (answer && !answer.ok) throw new AppError(502, "PANEL_DELETE_REFUSED", `O painel recusou (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
   const after = await Promise.resolve(read()).catch(() => null);
-  if (!after || has(after)) throw new AppError(502, "PANEL_DELETE_UNCONFIRMED", "O painel Neey não confirmou a exclusão. Atualize a lista e confira antes de tentar de novo.");
+  if (!after || has(after)) throw new AppError(502, "PANEL_DELETE_UNCONFIRMED", "O painel não confirmou a exclusão. Atualize a lista e confira antes de tentar de novo.");
   return { ok: true };
 });
 
@@ -211,17 +228,17 @@ export const neeyDelete = (cfg, { id, username, purge = false }) => withSession(
  */
 export const neeyEmptyTrash = (cfg, ids) => withSession(cfg, async (s) => {
   const rows = await listTrash(cfg, s);
-  if (!rows) throw new AppError(502, "RENEW_PANEL_ANSWER", "Não consegui ler a lixeira do painel Neey. Nada foi apagado.");
+  if (!rows) throw new AppError(502, "RENEW_PANEL_ANSWER", "Não consegui ler a lixeira do painel. Nada foi apagado.");
   const seen = new Set(ids);
   if (rows.length !== seen.size || rows.some((c) => !seen.has(String(c?.id)))) throw new AppError(409, "PANEL_TRASH_CHANGED", "A lixeira mudou desde que você abriu a tela. Nada foi apagado: atualize a lista e confira.");
   const own = Number(s.user.id);
   if (!Number.isInteger(own) || own <= 0 || rows.some((c) => Number(c.reseller_id) !== own)) throw new AppError(409, "PANEL_TRASH_MIXED", "A lixeira tem clientes que não são desta conta. Apague um por um.");
   let answer = null;
   try { answer = await api(cfg, "/api/clients/trash/permanent_delete", { method: "POST", token: s.token, body: { empty_trash: true, reseller_id: own } }); } catch { /* a lista diz se apagou */ }
-  if (answer && !answer.ok) throw new AppError(502, "PANEL_DELETE_REFUSED", `O painel Neey recusou (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
+  if (answer && !answer.ok) throw new AppError(502, "PANEL_DELETE_REFUSED", `O painel recusou (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
   const after = await listTrash(cfg, s);
   const left = after?.filter((c) => seen.has(String(c?.id))).length;
-  if (!after || left) throw new AppError(502, "PANEL_DELETE_UNCONFIRMED", `O painel Neey não confirmou a limpeza${left ? `: ${left} ainda na lixeira` : ""}. Atualize a lista e confira.`);
+  if (!after || left) throw new AppError(502, "PANEL_DELETE_UNCONFIRMED", `O painel não confirmou a limpeza${left ? `: ${left} ainda na lixeira` : ""}. Atualize a lista e confira.`);
   return { ok: true, deleted: rows.length, items: rows.map((c) => ({ id: String(c.id), username: String(c.username ?? "") })) };
 });
 
@@ -233,16 +250,16 @@ export const neeyUpdate = (cfg, { id, username, patch, waits = [0, 2_000] }) => 
   const rows = await listClients(cfg, s);
   const c = rows.find((x) => !x?.deleted_at && String(x?.id) === id && String(x?.username) === username);
   if (!c) throw new AppError(404, "PANEL_CLIENT_NOT_FOUND", "Este cliente não está mais na lista do painel. Atualize a lista.");
-  if (!c.password || !c.package) throw new AppError(502, "RENEW_PANEL_ANSWER", "O painel Neey não devolveu a ficha completa do cliente. Edite no painel.");
+  if (!c.password || !c.package) throw new AppError(502, "RENEW_PANEL_ANSWER", "O painel não devolveu a ficha completa do cliente. Edite no painel.");
   if (s.user.billing_type !== "mensalista" && ["packageName", "connections", "until"].some((k) => patch[k] !== undefined))
-    throw new AppError(409, "PANEL_CREDIT_ACCOUNT", "Sua conta no painel Neey é por crédito. Mude pacote, telas e vencimento no painel, para o crédito ser descontado certo.");
+    throw new AppError(409, "PANEL_CREDIT_ACCOUNT", "Sua conta no painel é por crédito. Mude pacote, telas e vencimento no painel, para o crédito ser descontado certo.");
   if (patch.packageName !== undefined && !packagesOf(rows).includes(patch.packageName)) throw new AppError(422, "PANEL_BAD_PACKAGE", "Escolha um pacote da lista.");
   const body = { ...sheet(c, s.user, 0), expiresAt: patch.until ? `${patch.until} 23:59:59` : c.expiresAt, status: c.status ?? "active", is_trial: Number(c.is_trial) || 0,
     ...(patch.name !== undefined ? { name: patch.name } : {}), ...(patch.phone !== undefined ? { whatsapp: patch.phone } : {}), ...(patch.packageName !== undefined ? { package: patch.packageName } : {}),
     ...(patch.connections !== undefined ? { connections: patch.connections } : {}), ...(patch.priceCents !== undefined ? { custom_price: patch.priceCents / 100 } : {}), ...(patch.notes !== undefined ? { notes: patch.notes } : {}) };
   let answer = null;
   try { answer = await api(cfg, "/api/update_client", { method: "POST", token: s.token, body }); } catch { /* a lista diz se gravou */ }
-  if (answer && !answer.ok) throw new AppError(502, "PANEL_UPDATE_REFUSED", `O painel Neey recusou a edição (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
+  if (answer && !answer.ok) throw new AppError(502, "PANEL_UPDATE_REFUSED", `O painel recusou a edição (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
   // Telefone, valor e observação ficam de fora da conferência: o painel pode guardar em outro formato.
   const saved = (x) => (patch.name === undefined || String(x.name).trim() === patch.name) && (patch.packageName === undefined || x.package === patch.packageName)
     && (patch.connections === undefined || Number(x.connections) === patch.connections) && (!patch.until || String(x.expiresAt).slice(0, 10) === patch.until);
@@ -251,7 +268,7 @@ export const neeyUpdate = (cfg, { id, username, patch, waits = [0, 2_000] }) => 
     const now = await findClient(cfg, s, username).catch(() => null);
     if (now && saved(now)) return { until: neeyExpiry(now.expiresAt) };
   }
-  throw new AppError(502, "PANEL_UPDATE_UNCONFIRMED", "O painel Neey não confirmou a edição. Atualize a lista e confira antes de tentar de novo.");
+  throw new AppError(502, "PANEL_UPDATE_UNCONFIRMED", "O painel não confirmou a edição. Atualize a lista e confira antes de tentar de novo.");
 });
 
 /** Confere o login e conta os clientes. Não muda nada. */

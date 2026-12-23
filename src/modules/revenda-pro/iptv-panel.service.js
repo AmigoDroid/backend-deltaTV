@@ -90,6 +90,14 @@ export async function listPanels(partnerId) {
 /** Cria (`id` nulo) ou edita. `providerIds`, quando vem, é a lista completa de DNS do painel: entra quem está nela e sai quem não está. */
 export async function savePanel(partnerId, id, { name, config, providerIds }, actor) {
   await adoptLegacy(partnerId);
+  // Painel por usuário e senha: só guarda se o endereço for compatível e o login entrar. Mudar só o nome ou os DNS não depende disso.
+  let check = null;
+  if (config?.type === "login") {
+    const old = id ? (await load(partnerId, id)).cfg : null;
+    const out = mergeRenewConfig(config, old);
+    if (out.error) throw new AppError(422, "RENEW_CONFIG_INVALID", out.error);
+    if (!old || !sameAccess(old, out.cfg)) { await assertPublicUrl(out.cfg.url); check = await checkOn(out.cfg); }
+  }
   const saved = await sequelize.transaction(async (t) => {
     await lock(partnerId, t);
     const old = id ? await load(partnerId, id, t) : null;
@@ -125,7 +133,8 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
     return { panelId, title, type: cfg?.type || old.type };
   });
   await audit({ actor, action: id ? "iptv_panel.update" : "iptv_panel.create", entityType: "iptv_panel", entityId: saved.panelId, metadata: { name: saved.title, type: saved.type, access: !!config, ...(providerIds ? { dns: providerIds.length } : {}) } });
-  return (await listPanels(partnerId)).panels.find((p) => p.id === saved.panelId);
+  const panel = (await listPanels(partnerId)).panels.find((p) => p.id === saved.panelId);
+  return check ? { ...panel, check } : panel;
 }
 
 /** Põe um DNS num painel, ou tira (`panelId` nulo). */

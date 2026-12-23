@@ -6,13 +6,14 @@
 import crypto from "node:crypto";
 import { AppError } from "../../shared/errors.js";
 import { neeyCheck, neeyClients, neeyCreate, neeyDelete, neeyPackages, neeyUpdate } from "./panel-neey.js";
-import { addMonthsSec, sleep } from "./panel-renew.util.js";
+import { addMonthsSec, byLogin, sleep } from "./panel-renew.util.js";
 import { xuiAccess, xuiBlock, xuiCheck, xuiClients, xuiCreate, xuiDelete, xuiPackages, xuiUpdate } from "./panel-xui.js";
 import { form, mask, panelSays, parseCredentials, request } from "./trial-generator.service.js";
 
 const NONE = { source: "local", create: false, packages: false, screens: false, period: "months", months: [1, 2, 3, 6, 12], edit: [], trash: false, purge: false, block: false, check: false };
 export const CAPS = {
   neey: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["name", "phone", "packageName", "connections", "until", "priceCents", "notes"], trash: true, check: true },
+  get login() { return this.neey; }, // mesmo sistema do Neey, em outro endereço
   xui: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["notes", "connections", "until"], purge: true, block: true, check: true },
   xtream: { ...NONE, create: true, screens: true, edit: ["connections", "until"] },
   activation: { ...NONE, create: true, packages: true, months: [1, 3, 6, 12], check: true },
@@ -56,7 +57,7 @@ const okRow = (x) => /^(true|1|ok|success)$/i.test(String(x?.status ?? ""));
  */
 export async function createOn(cfg, input, { verify, waits }) {
   if (capsOf(cfg).packages && !input.packageName) throw new AppError(422, "PANEL_BAD_PACKAGE", "Escolha o pacote.");
-  if (cfg.type === "neey") return neeyCreate(cfg, { ...input, ...(waits ? { waits } : {}) });
+  if (byLogin(cfg)) return neeyCreate(cfg, { ...input, ...(waits ? { waits } : {}) });
   if (cfg.type === "xui") return xuiCreate(cfg, { ...input, ...(waits ? { waits } : {}) });
   const until = addMonthsSec(now(), input.months);
   if (cfg.type === "xtream") {
@@ -87,7 +88,7 @@ async function settle(read, waits = [0, 2_000]) {
 }
 
 export async function packagesOf(cfg) {
-  if (cfg.type === "neey") return { period: "months", packages: (await neeyPackages(cfg)).packages.map((name) => ({ id: name, name })) };
+  if (byLogin(cfg)) return { period: "months", packages: (await neeyPackages(cfg)).packages.map((name) => ({ id: name, name })) };
   if (cfg.type === "xui") return xuiPackages(cfg);
   if (cfg.type === "activation") {
     const { rows } = await activation(cfg, { action: "bouquet" });
@@ -98,7 +99,7 @@ export async function packagesOf(cfg) {
 
 /** Lista do próprio painel: { clients, trash, caps }. */
 export async function clientsOf(cfg) {
-  if (cfg.type === "neey") return { ...(await neeyClients(cfg)), caps: capsOf(cfg) };
+  if (byLogin(cfg)) return { ...(await neeyClients(cfg)), caps: capsOf(cfg) };
   const { reseller, clients } = await xuiClients(cfg);
   // Conta de revenda do XUI: telas e vencimento vêm do pacote.
   return { clients, trash: null, caps: reseller ? { ...capsOf(cfg), screens: false, period: "package", edit: ["notes"] } : capsOf(cfg) };
@@ -109,7 +110,7 @@ export async function updateOn(cfg, { id, username, patch, account, verify, wait
   const caps = capsOf(cfg);
   for (const k of Object.keys(patch)) need(caps.edit.includes(k), "mudar esse campo");
   const more = waits ? { waits } : {};
-  if (cfg.type === "neey") return neeyUpdate(cfg, { id, username, patch, ...more });
+  if (byLogin(cfg)) return neeyUpdate(cfg, { id, username, patch, ...more });
   if (cfg.type === "xui") return xuiUpdate(cfg, { id, username, patch, ...more });
   const sec = patch.until ? Math.floor(Date.parse(`${patch.until}T23:59:59-03:00`) / 1000) : null;
   await xtream(cfg, "edit", { username, password: account.password, ...(sec ? { "user_data[exp_date]": sec } : {}), ...(patch.connections !== undefined ? { "user_data[max_connections]": patch.connections } : {}) });
@@ -119,7 +120,7 @@ export async function updateOn(cfg, { id, username, patch, account, verify, wait
 }
 export async function removeFrom(cfg, { id, username, purge }) {
   const caps = capsOf(cfg);
-  if (cfg.type === "neey") return neeyDelete(cfg, { id, username, purge });
+  if (byLogin(cfg)) return neeyDelete(cfg, { id, username, purge });
   need(purge ? caps.purge : caps.trash, purge ? "apagar clientes" : "mover para a lixeira");
   return xuiDelete(cfg, { id, username });
 }
@@ -132,7 +133,7 @@ export async function accessOn(cfg, { id, username }) {
 }
 /** Confere o acesso sem mudar nada. */
 export async function checkOn(cfg) {
-  if (cfg.type === "neey") return neeyCheck(cfg);
+  if (byLogin(cfg)) return neeyCheck(cfg);
   if (cfg.type === "xui") return xuiCheck(cfg);
   need(cfg.type === "activation", "conferir o acesso; teste com um cliente seu");
   let r = await activation(cfg, { action: "reseller" });

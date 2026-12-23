@@ -23,6 +23,8 @@ const panel = http.createServer((req, res) => {
     if (p.startsWith("/v1/payments")) return send(req.method === "GET" ? { id: 1, status: paidRef ? "approved" : "pending", payment_method_id: "pix", transaction_amount: 9999, external_reference: paidRef }
       : { id: Date.now(), date_of_expiration: b.date_of_expiration, point_of_interaction: { transaction_data: { qr_code: "PIX" } } });
     calls.push({ method: req.method, path: p, qs: Object.fromEntries(qs), b, auth: req.headers.authorization });
+    if (p === "/" && neey.home) { res.writeHead(200, { "content-type": "text/html" }); return res.end(neey.home); }
+    if (p === "/api/login" && neey.home) { if (neey.block) { res.writeHead(403); return res.end("<html>"); } return neey.json ? send({ message: "Not Found" }, 404) : (res.writeHead(200), res.end("<!doctype html><html></html>")); }
     if (p === "/api/login") { if (b.username !== "Rev" || b.password !== "SENHA-NEEY") return send({ success: false, message: "Credenciais inválidas" }, 401); neey.open += 1; return send({ success: true, session_token: "SESSAO", user: neey.user }); }
     if (["/api/logout", "/api/clients", "/api/clients/trash", "/api/clients/trash/permanent_delete", "/api/delete_client", "/api/activate_trial", "/api/update_client"].includes(p)) {
       if (req.headers.authorization !== "Bearer SESSAO") return send({ success: false, message: "Não autorizado" }, 401);
@@ -326,6 +328,18 @@ test("neey: criar com clique duplo, resposta perdida, recusa, TV que não ativa 
 /* ---------- XUI.one, Xtream e Activation com a mesma gestão ---------- */
 const XR = { type: "xui", url: `${P}/CODE/`, apiKey: "XUIKEY", packages: {} }; const XA = { ...XR, url: `${P}/ADM/` };
 const cl = (path, body, m = "POST") => call(`${pn()}/clients${path}`, m, body); const edits = () => calls.filter((c) => /edit_line|create_line|delete_line/.test(c.qs.action || ""));
+test("outro painel com usuário e senha: mesmo sistema funciona igual; outro sistema é recusado antes de salvar", async () => {
+  neeyRow(10); if (panelId) await call(pn(), "DELETE"); panelId = null; const L = { type: "login", url: `${P}/entrar?x=1`, userId: "Rev", apiKey: "SENHA-NEEY" }; const n = async () => (await call("/revenda-pro/panels")).body.panels.length;
+  let r = await save({ ...L, apiKey: "ERRADA-7" }); assert.equal(r.status, 422); assert.match(JSON.stringify(r.body), /usuário e a senha/); assert.doesNotMatch(JSON.stringify(r.body), /ERRADA-7/); assert.equal(await n(), 0, "senha errada não fica salva");
+  for (const [home, more, want] of [["<title>XUI</title>", {}, /XUI\.one/], ["<div class=cf-turnstile></div>Sigma", { json: true }, /captcha.*Sigma/], ["<h1>Oi</h1>", {}, /outro sistema/], ["<h1>x</h1>", { block: true }, /bloqueou/]]) { Object.assign(neey, { home, json: false, block: false }, more); r = await save(L); assert.ok(r.status >= 400); assert.match(JSON.stringify(r.body), want); }
+  Object.assign(neey, { home: "", json: false, block: false }); assert.equal(await n(), 0);
+  const v = await setup(L); assert.equal(v.type, "login"); assert.equal(v.check.clients, 2); assert.equal(v.insecure, true); assert.equal(v.caps.trash, true); assert.doesNotMatch(JSON.stringify(v), /SENHA-NEEY/);
+  assert.equal((await run()).status, "renewed"); assert.equal((await cl("", undefined, "GET")).body.clients.length, 2); assert.equal((await cl("", { panelClientId: "CLI-1", username: "ana1", patch: { notes: "oi" } }, "PATCH")).status, 200);
+  assert.equal((await create(null, { panelId, providerId: undefined })).status, 200); const pv = await call(`${pn()}/renewal/preview`, "POST", { username: "ana1", months: 1 }); assert.equal(pv.body.login, true); assert.equal((await cl("/trash", { panelClientId: "CLI-1", username: "ana1", confirm: true })).status, 200);
+  neey.home = "<h1>fora</h1>"; r = await call(pn(), "PATCH", { name: "Novo nome", config: { type: "login", userId: "Rev" } }); neey.home = ""; assert.equal(r.status, 200, "só o nome: não depende do painel"); assert.equal(r.body.name, "Novo nome");
+  assert.equal((await save({ type: "login", userId: "Rev", url: "https://example.com" })).status, 422, "senha salva não vai para outro endereço"); assert.equal((await save({ type: "login", userId: "Rev", url: P.replace("http:", "https:") })).status, 422); assert.equal(neey.open, 0);
+  await call(pn(), "DELETE"); panelId = null;
+});
 test("xui administrador: renovar e editar preservam canais, formatos, telas, senha e notas", async () => {
   for (const mode of ["", "plain", "brackets"]) { reset(5); if (mode) xui[mode] = true; const b = { ...xui.rows[1] }; await setup(XA); const r = await run(); assert.equal(r.status, "renewed", mode + JSON.stringify(r)); assert.deepEqual({ ...xui.rows[1], exp_date: 0 }, { ...b, exp_date: 0 }, mode); }
   reset(5); const b = { ...xui.rows[1] }; const day = new Date(Date.now() + 50 * DAY * 1000).toISOString().slice(0, 10); let r = await cl("", { panelClientId: "7", username: "ana1", patch: { connections: 5, until: day, notes: "Ana VIP" }, syncCard: true }, "PATCH"); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.until, day); assert.equal(r.body.cards, 1);

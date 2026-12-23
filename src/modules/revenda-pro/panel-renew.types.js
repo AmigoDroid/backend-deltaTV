@@ -4,6 +4,7 @@
  * Cada painel renova de um jeito. A revenda escolhe o tipo por DNS e preenche só os campos dele. Nenhum tipo é tratado como
  * "deu certo" só porque o painel respondeu: a renovação é conferida no vencimento da própria linha (ver panel-renew.service.js).
  */
+import { byLogin } from "./panel-renew.util.js";
 import { panelSays, parseCredentials } from "./trial-generator.service.js";
 
 export const PERIODS = [1, 3, 6, 12];
@@ -11,6 +12,9 @@ export const RENEW_TYPES = {
   neey: { label: "Neey Imports", fields: ["userId", "apiKey", "url"], defaultUrl: "https://painel.neeyimports.sbs",
     help: "Use o mesmo usuário e senha com que você entra no painel Neey. O DeltaTV entra, renova o cliente, confere o vencimento e sai.",
     labels: { userId: "Usuário do painel", apiKey: "Senha do painel", url: "Endereço do painel (só se mudar)" } },
+  login: { label: "Outro painel (usuário e senha)", fields: ["url", "userId", "apiKey"],
+    help: "Para painéis com o mesmo sistema do Neey Imports. Digite o endereço, o usuário e a senha com que você entra no painel. O DeltaTV confere na hora se dá para ligar.",
+    labels: { url: "Endereço do painel", userId: "Usuário do painel", apiKey: "Senha do painel" } },
   xui: { label: "XUI.one", fields: ["url", "apiKey", "packages"],
     help: "Endereço da API com o código de acesso (ex.: http://painel.com:8080/AbCdEf/) e a API Key do seu usuário. Os pacotes podem ficar vazios: o DeltaTV descobre pelo período. Só informe o ID se houver mais de um pacote do mesmo período.",
     labels: { url: "Endereço da API do XUI", apiKey: "API Key" } },
@@ -46,7 +50,7 @@ export function renewView(cfg) {
   const r = renewConfigOf(cfg);
   if (!r) return { configured: false };
   return { configured: true, type: r.type, label: RENEW_TYPES[r.type]?.label || r.type, host: hostOf(r.url), userId: r.userId || "", packages: r.packages || {},
-    method: r.method || "", message: r.message || "", body: r.body || "", bouquets: r.bouquets || "", saved: Object.fromEntries(SECRET_FIELDS.map((k) => [k, !!r[k]])) };
+    method: r.method || "", message: r.message || "", body: r.body || "", bouquets: r.bouquets || "", insecure: r.type === "login" && /^http:/i.test(r.url), saved: Object.fromEntries(SECRET_FIELDS.map((k) => [k, !!r[k]])) };
 }
 export const renewTypesView = () => Object.fromEntries(Object.entries(RENEW_TYPES).map(([k, v]) => [k, v]));
 
@@ -59,6 +63,7 @@ export function sameLink(a, b) {
 }
 
 /** Junta o que veio da tela com o que já estava salvo e valida. Devolve { cfg } ou { error }. */
+const originOf = (url) => { try { return new URL(url).origin; } catch { return ""; } };
 export function mergeRenewConfig(input, old, trialCfg = {}, trialType = "") {
   const def = RENEW_TYPES[input.type];
   if (!def) return { error: "Escolha o tipo do painel para renovar." };
@@ -75,15 +80,16 @@ export function mergeRenewConfig(input, old, trialCfg = {}, trialType = "") {
   // Mesmo painel do gerador de teste: aproveita endereço e chave.
   if (trialType === input.type && ["xui", "xtream"].includes(input.type)) { cfg.url ||= trialCfg.url || ""; if (input.type === "xui") cfg.apiKey ||= trialCfg.apiKey || ""; }
   if (def.defaultUrl) cfg.url ||= def.defaultUrl;
+  if (input.type === "login" && cfg.url && !/^[a-z]+:\/\//i.test(cfg.url)) cfg.url = `https://${cfg.url}`; // digitou só "painel.exemplo.com"
   if (!cfg.url) return { error: "Informe o endereço (URL) para renovar." };
   if (!/^https?:\/\//i.test(cfg.url)) return { error: "O endereço precisa começar com http:// ou https://." };
   for (const f of ["apiKey", "secret"]) if (def.fields.includes(f) && !cfg[f]) return { error: `Preencha “${def.labels[f]}”.` };
-  if (["sigma", "neey"].includes(input.type) && !cfg.userId) return { error: `Preencha “${def.labels.userId}”.` };
-  if (input.type === "neey") {
+  if (["sigma", "neey", "login"].includes(input.type) && !cfg.userId) return { error: `Preencha “${def.labels.userId}”.` };
+  if (byLogin(input)) {
     try { cfg.url = new URL(cfg.url).origin; } catch { return { error: "Endereço do painel inválido." }; }
     // A senha salva nunca é enviada a outro endereço nem usada com outro usuário sem ser digitada de novo.
-    if (prev.apiKey && !input.apiKey && (hostOf(prev.url) !== hostOf(cfg.url) || prev.userId !== cfg.userId)) return { error: "Você mudou o usuário ou o endereço: digite a senha do painel de novo." };
-    if (cfg.url.startsWith("http:") && process.env.ALLOW_PRIVATE_SOURCES !== "true") return { error: "Use o endereço com https://, para a sua senha ir protegida." };
+    if (prev.apiKey && !input.apiKey && (originOf(prev.url) !== cfg.url || prev.userId !== cfg.userId)) return { error: "Você mudou o usuário ou o endereço: digite a senha do painel de novo." };
+    if (input.type === "neey" && cfg.url.startsWith("http:") && process.env.ALLOW_PRIVATE_SOURCES !== "true") return { error: "Use o endereço com https://, para a sua senha ir protegida." };
   }
   if (def.packagesRequired && !Object.keys(cfg.packages).length) return { error: "Informe o ID do pacote de pelo menos um período." };
   if (input.type === "chatbot" && trialCfg.url && sameLink(cfg.url, trialCfg.url)) return { error: "Este é o link de TESTE: ele criaria um teste novo em vez de renovar. Use o link de renovação do seu painel." };
