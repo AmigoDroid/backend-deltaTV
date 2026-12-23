@@ -140,7 +140,7 @@ export function xuiPickPackage(packages, { months, packageId = "", configured = 
   const id = packageId || configured || (ofPeriod.some((p) => p.id === current) ? current : ofPeriod.length === 1 ? ofPeriod[0].id : "");
   return id || null;
 }
-const noPackage = (months) => new AppError(422, "RENEW_NO_PACKAGE", `Não sei qual pacote do XUI usar para ${months === 1 ? "1 mês" : `${months} meses`}. Informe o ID do pacote desse período em Painéis e DNS → Editar painel.`);
+const noPackage = (months) => new AppError(422, "RENEW_NO_PACKAGE", `Não sei qual pacote do XUI usar para ${months === 1 ? "1 mês" : `${months} meses`}. Informe o ID do pacote desse período em Painéis → Editar painel.`);
 
 export async function xuiLookup(cfg, { username, months }) {
   const [acc, l] = await Promise.all([account(cfg), find(cfg, username)]);

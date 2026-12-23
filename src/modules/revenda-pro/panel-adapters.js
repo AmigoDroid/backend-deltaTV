@@ -62,7 +62,7 @@ export async function createOn(cfg, input, { verify, waits }) {
   const until = addMonthsSec(now(), input.months);
   if (cfg.type === "xtream") {
     const bouquet = bouquetsOf(cfg);
-    if (!bouquet.length) throw new AppError(422, "PANEL_BOUQUETS_REQUIRED", "Informe os IDs dos bouquets em Painéis e DNS → Editar painel. Sem eles o cliente seria criado sem canais.");
+    if (!bouquet.length) throw new AppError(422, "PANEL_BOUQUETS_REQUIRED", "Informe os IDs dos bouquets em Painéis → Editar painel. Sem eles o cliente seria criado sem canais.");
     const username = digits(12); const password = digits(12); let net = false;
     try {
       await xtream(cfg, "create", { "user_data[username]": username, "user_data[password]": password, "user_data[max_connections]": input.connections, "user_data[exp_date]": until, "user_data[is_trial]": 0,

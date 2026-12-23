@@ -54,7 +54,7 @@ async function login(cfg) {
     throw new AppError(422, "RENEW_LOGIN", "O painel não aceitou o usuário e a senha. Confira e digite de novo.");
   }
   const r = await api(cfg, "/api/login", { method: "POST", body: { username: cfg.userId, password: cfg.apiKey } });
-  if (!r.ok || !r.json.session_token || !r.json.user?.id) throw new AppError(422, "RENEW_LOGIN", "O painel não aceitou o usuário e a senha. Confira os dados em Painéis e DNS → Editar painel.");
+  if (!r.ok || !r.json.session_token || !r.json.user?.id) throw new AppError(422, "RENEW_LOGIN", "O painel não aceitou o usuário e a senha. Confira os dados em Painéis → Editar painel.");
   return { token: r.json.session_token, user: r.json.user };
 }
 /** Entra, executa e sempre sai (não deixa sessão aberta no painel). */

@@ -420,7 +420,7 @@ export async function removeGenerator(partnerId, providerId, actor) {
 export async function loadGenerator(partnerId, providerId) {
   const [g] = await q(`SELECT ${VIEW} FROM trial_generators g WHERE g.partner_id = :partnerId
     ${providerId ? "AND g.provider_id = :providerId" : "AND g.enabled"} ORDER BY g.updated_at DESC LIMIT 1`, { partnerId, providerId: providerId || null });
-  if (!g) throw new AppError(404, "TRIAL_NOT_CONFIGURED", "Configure o gerador de teste em “Painéis e DNS” primeiro.");
+  if (!g) throw new AppError(404, "TRIAL_NOT_CONFIGURED", "Configure o gerador de teste em “DNS e códigos” primeiro.");
   let cfg;
   try { cfg = JSON.parse(decryptSecret(g.configEnc)); } catch { throw new AppError(409, "TRIAL_CONFIG_UNREADABLE", "Não consegui ler a configuração do gerador. Salve de novo a URL e o token."); }
   return { g, cfg };
@@ -473,7 +473,7 @@ export async function generateTrialForMac(partnerId, { mac: macInput, providerId
   if (provider.status !== "active") throw new AppError(409, "DNS_INACTIVE", `O DNS “${provider.name}” está desativado.`);
   const [code] = await q(`SELECT code FROM partner_codes WHERE partner_id = :partnerId AND provider_id = :providerId AND deleted_at IS NULL
     AND status = 'active' AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC LIMIT 1`, { partnerId, providerId: g.providerId });
-  if (!code) throw new AppError(409, "CODE_REQUIRED", `Crie o código do DNS “${provider.name}” em “Painéis e DNS”.`);
+  if (!code) throw new AppError(409, "CODE_REQUIRED", `Crie o código do DNS “${provider.name}” em “DNS e códigos”.`);
 
   // Antes de gastar um teste no painel: a TV existe, não tem acesso ativo desta conta e não ganhou teste recentemente.
   const device = await Device.findOne({ where: { mac }, attributes: ["id"] });

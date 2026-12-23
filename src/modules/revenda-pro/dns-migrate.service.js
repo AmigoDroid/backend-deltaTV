@@ -36,7 +36,7 @@ async function pair(partnerId, fromId, toId) {
   const to = rows.find((r) => r.id === toId);
   if (!to) throw new AppError(404, "NOT_FOUND", "DNS de destino não encontrado.");
   if (to.id === from.id) throw new AppError(422, "SAME_DNS", "Escolha um DNS de destino diferente do de origem.");
-  if (to.status !== "active") throw new AppError(409, "DNS_INACTIVE", "O DNS de destino está desativado. Ative-o em “Painéis e DNS”.");
+  if (to.status !== "active") throw new AppError(409, "DNS_INACTIVE", "O DNS de destino está desativado. Ative-o em “DNS e códigos”.");
   return { from, to };
 }
 

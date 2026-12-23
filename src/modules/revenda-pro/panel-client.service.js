@@ -34,12 +34,12 @@ const configOf = (partnerId, panelId) => panelById(partnerId, panelId);
 async function target(partnerId, { panelId, providerId }) {
   if (!panelId) {
     const p = providerId ? await panelOfDns(partnerId, providerId) : null;
-    if (!p) throw new AppError(409, "PANEL_CREATE_UNSUPPORTED", "Este DNS não está em nenhum painel. Coloque ele num em Painéis e DNS.");
+    if (!p) throw new AppError(409, "PANEL_CREATE_UNSUPPORTED", "Este DNS não está em nenhum painel. Coloque ele num em Painéis.");
     return { panel: p, providerId };
   }
   const panel = await configOf(partnerId, panelId);
   const dns = providerId ? panel.dns.find((d) => d.id === providerId) : panel.dns.length === 1 ? panel.dns[0] : null;
-  if (!dns) throw new AppError(422, "PANEL_DNS_REQUIRED", panel.dns.length ? "Escolha um DNS deste painel." : "Este painel ainda não tem DNS. Coloque um em Painéis e DNS.");
+  if (!dns) throw new AppError(422, "PANEL_DNS_REQUIRED", panel.dns.length ? "Escolha um DNS deste painel." : "Este painel ainda não tem DNS. Coloque um em Painéis.");
   return { panel, providerId: dns.id };
 }
 
@@ -54,7 +54,7 @@ async function readyTv(partnerId, providerId, macInput) {
   if (provider.status !== "active") throw new AppError(409, "DNS_INACTIVE", `O DNS “${provider.name}” está desativado.`);
   const [code] = await q(`SELECT code FROM partner_codes WHERE partner_id = :partnerId AND provider_id = :providerId AND deleted_at IS NULL
     AND status = 'active' AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC LIMIT 1`, { partnerId, providerId });
-  if (!code) throw new AppError(409, "CODE_REQUIRED", `Crie o código do DNS “${provider.name}” em “Painéis e DNS”.`);
+  if (!code) throw new AppError(409, "CODE_REQUIRED", `Crie o código do DNS “${provider.name}” em “DNS e códigos”.`);
   const device = await Device.findOne({ where: { mac }, attributes: ["id"] });
   if (!device) throw new AppError(404, "DEVICE_NOT_FOUND", "MAC não encontrado. Abra o aplicativo DeltaTV na TV e leia o QR code de novo.");
   const [live] = await q(`SELECT id FROM activations WHERE device_id = :deviceId AND partner_id = :partnerId AND status = 'active' LIMIT 1`, { deviceId: device.id, partnerId });
