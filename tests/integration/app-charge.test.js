@@ -8,13 +8,13 @@ if (!process.env.DATABASE_URL_TEST) throw new Error("Use DATABASE_URL_TEST de um
 process.env.DATABASE_URL = process.env.DATABASE_URL_TEST;
 process.env.RATE_LIMIT_DISABLED = "true";
 
-let mpFail = null; let lastMp = null; let lastIp = null; let seq = 1000;
+let paidRef = null; let mpFail = null; let lastMp = null; let lastIp = null; let seq = 1000;
 const json = (res, status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
 const provider = http.createServer((req, res) => {
   let raw = ""; req.on("data", (d) => { raw += d; }); req.on("end", () => {
     const body = raw ? JSON.parse(raw) : {};
     if (req.url === "/links") { lastIp = body; return json(res, 200, { url: "https://checkout.example.test/abc", slug: "abc" }); }
-    if (req.method === "GET") return json(res, 200, { id: Number(req.url.split("/").pop()), status: "pending", payment_method_id: "pix", transaction_amount: 1 });
+    if (req.method === "GET") return json(res, 200, { id: Number(req.url.split("/").pop()), status: paidRef ? "approved" : "pending", payment_method_id: "pix", transaction_amount: 9999, external_reference: paidRef });
     lastMp = body;
     if (mpFail) return json(res, 401, { message: mpFail });
     // Relógio e rede: chega sempre um pouco depois de a data ter sido calculada.
@@ -89,7 +89,30 @@ test("InfinitePay: gera o link", async () => {
   const { charge } = await mustCharge(await client()); assert.equal(charge.payUrl, "https://checkout.example.test/abc"); assert.ok(lastIp);
   await pay({ prices: {} });
 });
-test("cliente sem vencimento cadastrado pode ser cobrado", async () => { await mustCharge(await client({ due: null })); });
+const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Fortaleza" });
+const plus = (d) => new Date(Date.parse(`${today()}T12:00:00Z`) + d * 86400e3).toISOString().slice(0, 10);
+const dueOf = async (id) => (await sql(`SELECT to_char(due_date, 'YYYY-MM-DD') AS d FROM reseller_clients WHERE id = :id`, { id }))[0].d;
+const payNow = async (c, charge) => { paidRef = charge.id; const r = await call(`${c.url}/${charge.id}`); paidRef = null; assert.equal(r.body.status, "paid"); return r.body; };
+test("cliente sem vencimento: pede confirmação; confirmado e pago, conta de hoje + 30 dias", async () => {
+  const c = await client({ due: null });
+  assert.equal((await call(c.url)).body.noDueDate, true);
+  const no = await call(c.url, "POST", { option: 0 }); assert.equal(no.status, 409); assert.equal(no.body.code, "CLIENT_NO_DUE_DATE");
+  assert.equal((await call(c.url)).body.open, null);
+  const { charge } = await mustCharge(c, { option: 0, confirmNoDue: true });
+  assert.equal(charge.renewedUntil, undefined); assert.equal(await dueOf(c.id), null); // só muda quando o Pix cair
+  const paid = await payNow(c, charge); assert.equal(paid.renewedUntil, plus(30)); assert.equal(await dueOf(c.id), plus(30));
+});
+test("cliente sem vencimento, 3 meses: 90 dias", async () => {
+  const c = await client({ due: null }); const { charge } = await mustCharge(c, { custom: { months: 3, amountCents: 9000 }, confirmNoDue: true });
+  await payNow(c, charge); assert.equal(await dueOf(c.id), plus(90));
+});
+test("vencimento cadastrado depois da cobrança é respeitado; e cliente com vencimento segue somando mês", async () => {
+  const c = await client({ due: null }); const { charge } = await mustCharge(c, { option: 0, confirmNoDue: true });
+  await sql(`UPDATE reseller_clients SET due_date = '2031-01-10' WHERE id = :id`, { id: c.id });
+  await payNow(c, charge); assert.equal(await dueOf(c.id), "2031-02-10");
+  const d = await client({ due: "2031-01-31" }); const info = await mustCharge(d); assert.equal(info.info.noDueDate, false);
+  await payNow(d, info.charge); assert.equal(await dueOf(d.id), "2031-02-28");
+});
 test("cliente sem valor e sem tabela: a revenda digita o valor", async () => {
   const c = await client({ price: null }); const { info, charge } = await mustCharge(c, { custom: { months: 2, amountCents: 5990 } });
   assert.deepEqual(info.options, []); assert.equal(charge.amountCents, 5990); assert.equal(charge.months, 2);

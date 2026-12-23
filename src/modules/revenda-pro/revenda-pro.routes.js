@@ -171,11 +171,12 @@ router.get("/clients/:id/app-charge", validate({ params: chargeParams }),
 router.post("/clients/:id/app-charge", pixCreateLimiter, noImpersonation,
   // Plano da lista ({ option }) ou valor digitado pela revenda ({ custom: { months, amountCents } }): R$ 1,00 a R$ 5.000,00, 1 a 24 meses.
   validate({ params: chargeParams, body: z.union([
-    z.object({ option: z.number().int().min(0).max(20) }).strict(),
-    z.object({ custom: z.object({ months: z.number().int().min(1).max(24), amountCents: z.number().int().min(100).max(500_000) }).strict() }).strict(),
+    // confirmNoDue: a revenda respondeu "sim" para cobrar um cliente sem vencimento (conta de hoje + 30 dias por mês).
+    z.object({ option: z.number().int().min(0).max(20), confirmNoDue: z.boolean().optional() }).strict(),
+    z.object({ confirmNoDue: z.boolean().optional(), custom: z.object({ months: z.number().int().min(1).max(24), amountCents: z.number().int().min(100).max(500_000) }).strict() }).strict(),
   ]) }),
   async (req, res) => noStore(res).status(201).json(await appRenew.panelCharge(req.user.partnerId, req.valid.params.id, req.valid.body.option ?? 0,
-    actorOf(req), req.valid.body.custom ?? null)));
+    actorOf(req), req.valid.body.custom ?? null, req.valid.body.confirmNoDue === true)));
 router.get("/clients/:id/app-charge/:chargeId", pixReadLimiter, validate({ params: chargeIdParams }),
   async (req, res) => noStore(res).json(await appRenew.panelChargeStatus(req.user.partnerId, req.valid.params.id, req.valid.params.chargeId)));
 router.delete("/clients/:id/app-charge/:chargeId", noImpersonation, validate({ params: chargeIdParams }),

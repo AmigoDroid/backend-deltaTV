@@ -25,7 +25,7 @@ import { daysUntil } from "../clients/client.rules.js";
 import * as evo from "./evolution.client.js";
 import * as ip from "./infinitepay.client.js";
 import { broadcastDeviceHint, transportForActivation } from "../../realtime/device-channel.js";
-import { renewSettings, planOptions, mpOf, ipOf, checkRenewal, money, brDate, plural, digitsOf, PIX_MINUTES } from "./renew.service.js";
+import { renewSettings, planOptions, mpOf, ipOf, checkRenewal, money, brDate, plural, digitsOf, PIX_MINUTES, noDueRenewal, todayIso } from "./renew.service.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const exec = (sql, replacements = {}) => sequelize.query(sql, { replacements });
@@ -171,7 +171,7 @@ const optionViews = (options) => options.map((o, i) => ({ index: i, months: o.mo
 
 /* ------------------------------------------------------------------ cobrança */
 
-export async function createAppCharge(activationId, optionIndex, { channel = "app", custom = null } = {}) {
+export async function createAppCharge(activationId, optionIndex, { channel = "app", custom = null, confirmNoDue = false } = {}) {
   const ctx = await contextOf(activationId);
   // Pela TV: só na janela do vencimento. Pelo painel: a revenda cobra quando quiser, mesmo sem vencimento ou preço na ficha.
   const offer = channel === "panel" ? await panelOffer(ctx) : ctx ? await offerFor(activationId) : null;
@@ -179,10 +179,13 @@ export async function createAppCharge(activationId, optionIndex, { channel = "ap
   // Valor digitado pela revenda (só pelo painel): quantos meses renova e quanto cobra.
   const opt = channel === "panel" && custom ? { months: custom.months, amountCents: custom.amountCents } : offer.options[optionIndex];
   if (!opt) throw new AppError(422, "RENEW_BAD_OPTION", "Escolha um dos planos da lista.");
+  // Sem vencimento no cadastro (só acontece pelo painel): a revenda confirma, e a renovação conta de hoje.
+  const until = ctx.dueDate ? null : noDueRenewal(opt.months);
+  if (until && !confirmNoDue) throw new AppError(409, "CLIENT_NO_DUE_DATE", `Este cliente está sem vencimento. Confirme para contar de hoje (${brDate(todayIso())}) e renovar até ${brDate(until)}, ou cadastre o vencimento.`);
   const [{ n }] = await q(`SELECT count(*)::int AS n FROM whatsapp_renewals WHERE activation_id = :activationId AND channel = 'app' AND status = 'pending' AND created_at > now() - interval '1 hour'`, { activationId });
   // Mesmo plano já aberto e válido: reaproveita (cliente apertou de novo / reabriu a tela).
   const [open] = await q(`SELECT id FROM whatsapp_renewals WHERE activation_id = :activationId AND status = 'pending' AND months = :months AND amount_cents = :cents
-      AND channel = :channel AND expires_at > now() + interval '2 minutes' ORDER BY created_at DESC LIMIT 1`, { activationId, months: opt.months, cents: opt.amountCents, channel });
+      AND channel = :channel AND renewed_until IS NOT DISTINCT FROM CAST(:until AS date) AND expires_at > now() + interval '2 minutes' ORDER BY created_at DESC LIMIT 1`, { activationId, months: opt.months, cents: opt.amountCents, channel, until });
   if (open) return chargeView(open.id);
   // Limite só para o cliente na TV. A revenda pode refazer a cobrança: a TV mostra sempre a mais nova (e o painel já limita por minuto).
   if (channel === "app" && n >= MAX_OPEN_PER_TV) throw new AppError(429, "RENEW_TOO_MANY", "Muitos pagamentos abertos. Pague o último QR ou tente de novo daqui a pouco.");
@@ -190,10 +193,10 @@ export async function createAppCharge(activationId, optionIndex, { channel = "ap
   const secret = crypto.randomBytes(24).toString("hex");
   const qrKey = crypto.randomBytes(18).toString("hex");
   const [row] = await q(`INSERT INTO whatsapp_renewals (partner_id, bot_id, client_id, phone, mac, client_name, months, amount_cents, status, webhook_secret,
-      provider, channel, activation_id, qr_key)
-    VALUES (:partnerId, :botId, :clientId, :phone, :mac, :name, :months, :cents, 'pending', :secret, :provider, :channel, :activationId, :qrKey) RETURNING id`,
+      provider, channel, activation_id, qr_key, renewed_until)
+    VALUES (:partnerId, :botId, :clientId, :phone, :mac, :name, :months, :cents, 'pending', :secret, :provider, :channel, :activationId, :qrKey, CAST(:until AS date)) RETURNING id`,
   { partnerId: ctx.partnerId, botId: ctx.botId, clientId: ctx.clientId, phone: ctx.phone || null, mac: ctx.mac, name: ctx.name || null,
-    months: opt.months, cents: opt.amountCents, secret, provider: offer.provider, activationId, qrKey, channel });
+    months: opt.months, cents: opt.amountCents, secret, provider: offer.provider, activationId, qrKey, channel, until });
   const description = `Renovação ${plural(opt.months)} - ${ctx.partnerName || "assinatura"}`;
   const notify = `${evo.webhookBase()}/api/v1/whatsapp/pix/${row.id}/${secret}`;
   try {
@@ -296,11 +299,12 @@ export async function panelChargeOptions(partnerId, clientId) {
   if (!root?.enabled) return { ...base, ready: false, reason: "A renovação pelo app não está ligada na sua rede. Fale com o seu Master/administrador." };
   if (blocked) return { ...base, ready: false, reason: "A TV deste cliente está bloqueada e não abre a tela de pagamento. Desbloqueie a TV e cobre de novo." };
   if (!activationId) return { ...base, ready: false, reason: "Este cliente não tem uma TV ativa com a sua lista." };
-  const offer = await panelOffer(await contextOf(activationId));
+  const ctx = await contextOf(activationId);
+  const offer = await panelOffer(ctx);
   if (!offer) return { ...base, ready: false, reason: "Conecte o Mercado Pago ou a InfinitePay em WhatsApp → Renovação para receber." };
   const [open] = await q(`SELECT id FROM whatsapp_renewals WHERE partner_id = :partnerId AND client_id IN (SELECT x.id FROM (${SAME_CLIENT}) x)
       AND channel = 'panel' AND status = 'pending' AND expires_at > now() + interval '1 minute' ORDER BY created_at DESC LIMIT 1`, { partnerId, clientId });
-  return { ...base, ready: true, options: offer.options, open: open ? await chargeView(open.id) : null };
+  return { ...base, ready: true, noDueDate: !ctx.dueDate, today: todayIso(), options: offer.options, open: open ? await chargeView(open.id) : null };
 }
 
 /** Aparelho da ativação: o aviso vai pelo aparelho, assim chega também na conexão pelo MAC aberta antes de a lista existir. */
@@ -310,12 +314,12 @@ async function deviceOf(activationId) {
 }
 
 /** Gera a cobrança e manda a TV abrir o QR na hora (se estiver ligada). */
-export async function panelCharge(partnerId, clientId, optionIndex, actor, custom = null) {
+export async function panelCharge(partnerId, clientId, optionIndex, actor, custom = null, confirmNoDue = false) {
   const info = await panelChargeOptions(partnerId, clientId);
   if (!info.ready) throw new AppError(422, "RENEW_UNAVAILABLE", info.reason);
   const { activationId } = await panelTarget(partnerId, clientId);
   if (!activationId) throw new AppError(422, "RENEW_UNAVAILABLE", "Este cliente não tem uma TV ativa com a sua lista.");
-  const charge = await createAppCharge(activationId, optionIndex, { channel: "panel", custom });
+  const charge = await createAppCharge(activationId, optionIndex, { channel: "panel", custom, confirmNoDue });
   broadcastDeviceHint({ topic: "renew-charge", activationId, partnerId, deviceId: await deviceOf(activationId) });
   await audit({ actor, action: "revenda.app_renew.charge", entityType: "reseller_client", entityId: clientId,
     metadata: { partnerId, chargeId: charge.id, months: charge.months, amountCents: charge.amountCents, custom: !!custom } }).catch(() => null);

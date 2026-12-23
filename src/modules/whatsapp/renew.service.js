@@ -54,6 +54,12 @@ export const renewSettings = (bot) => ({ ...RENEW_DEFAULTS, ...(bot?.settings?.r
 
 export const money = (cents) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }).replace(/\s/g, " ");
 export const brDate = (iso) => (iso ? new Date(`${String(iso).slice(0, 10)}T12:00:00Z`).toLocaleDateString("pt-BR", { timeZone: "UTC" }) : "");
+/** Hoje no fuso das revendas (AAAA-MM-DD). */
+export const todayIso = () => new Date().toLocaleDateString("en-CA", { timeZone: TZ });
+/** Cliente sem vencimento cobrado pelo painel: conta de hoje, 30 dias por mês cobrado. */
+export const DAYS_PER_MONTH = 30;
+export const noDueRenewal = (months, from = todayIso()) =>
+  new Date(Date.parse(`${from}T12:00:00Z`) + months * DAYS_PER_MONTH * 86_400_000).toISOString().slice(0, 10);
 export const plural = (m) => (m === 1 ? "1 mês" : `${m} meses`);
 
 /* ------------------------------------------------------------------ quem é o cliente */
@@ -356,10 +362,11 @@ async function applyPaid(r) {
   let until = null;
   if (r.client_id) {
     const [c] = await q(`UPDATE reseller_clients SET
-        due_date = (GREATEST(COALESCE(due_date, (now() AT TIME ZONE :tz)::date), (now() AT TIME ZONE :tz)::date) + (:months * interval '1 month'))::date,
+        due_date = CASE WHEN due_date IS NULL AND CAST(:planned AS date) IS NOT NULL THEN CAST(:planned AS date) ELSE (GREATEST(COALESCE(due_date, (now() AT TIME ZONE :tz)::date), (now() AT TIME ZONE :tz)::date) + (:months * interval '1 month'))::date END,
         is_trial = false, trial_converted_at = CASE WHEN is_trial THEN now() ELSE trial_converted_at END, updated_at = now()
       WHERE id = :id AND partner_id = :partnerId RETURNING trim(mac) AS mac, to_char(due_date, 'YYYY-MM-DD') AS due`,
-    { id: r.client_id, partnerId: r.partner_id, months: r.months, tz: TZ });
+    // Cobrança feita sem vencimento no cadastro: a data combinada ao cobrar já veio gravada em renewed_until.
+    { id: r.client_id, partnerId: r.partner_id, months: r.months, tz: TZ, planned: r.renewed_until ?? null });
     if (c) { until = c.due; broadcastExpiryForClient(r.partner_id, c.mac); }
   }
   await exec(`UPDATE whatsapp_renewals SET renewed_until = :until, updated_at = now() WHERE id = :id`, { id: r.id, until });
@@ -450,7 +457,7 @@ export async function sendReminders({ perRun = 20, gapMs = 9000, anyHour = false
 export async function renewOverview(partnerId, bot) {
   const [rows, stats] = await Promise.all([
     q(`SELECT id, client_name AS "clientName", phone, mac, months, amount_cents AS "amountCents", status, provider, line_status AS "lineStatus",
-         line_error AS "lineError", to_char(renewed_until, 'YYYY-MM-DD') AS "renewedUntil", paid_at AS "paidAt", created_at AS "createdAt"
+         line_error AS "lineError", CASE WHEN status = 'paid' THEN to_char(renewed_until, 'YYYY-MM-DD') END AS "renewedUntil", paid_at AS "paidAt", created_at AS "createdAt"
        FROM whatsapp_renewals WHERE partner_id = :partnerId ORDER BY created_at DESC LIMIT 30`, { partnerId }),
     q(`SELECT count(*) FILTER (WHERE status = 'paid')::int AS paid, COALESCE(sum(amount_cents) FILTER (WHERE status = 'paid'), 0)::bigint AS cents,
          count(*) FILTER (WHERE status = 'paid' AND line_status <> 'renewed')::int AS "lineTodo"
