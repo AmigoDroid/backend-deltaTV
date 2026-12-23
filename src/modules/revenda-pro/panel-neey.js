@@ -178,7 +178,7 @@ export async function neeyCreate(cfg, { name, phone = "", packageName, connectio
 export const neeyClients = (cfg) => withSession(cfg, async (s) => {
   const [rows, trash] = await Promise.all([listClients(cfg, s), listTrash(cfg, s)]);
   const pick = (c) => ({ id: String(c.id), name: String(c.name ?? ""), username: String(c.username ?? ""), password: String(c.password ?? ""), phone: String(c.whatsapp ?? ""), until: neeyExpiry(c.expiresAt),
-    trial: !!Number(c.is_trial), package: String(c.package ?? ""), screens: Number(c.connections) || 0, online: Number(c.online_conns) || 0, status: String(c.status ?? ""), price: Number(c.custom_price) || Number(c.price) || 0 });
+    trial: !!Number(c.is_trial), package: String(c.package ?? ""), screens: Number(c.connections) || 0, online: Number(c.online_conns) || 0, status: String(c.status ?? ""), price: Number(c.custom_price) || Number(c.price) || 0, notes: String(c.notes ?? "") });
   return { clients: rows.filter((c) => !c?.deleted_at).map(pick), trash: trash && trash.map((c) => ({ ...pick(c), daysLeft: Number(c.days_remaining) || 0 })) };
 });
 
@@ -223,4 +223,33 @@ export const neeyEmptyTrash = (cfg, ids) => withSession(cfg, async (s) => {
   const left = after?.filter((c) => seen.has(String(c?.id))).length;
   if (!after || left) throw new AppError(502, "PANEL_DELETE_UNCONFIRMED", `O painel Neey não confirmou a limpeza${left ? `: ${left} ainda na lixeira` : ""}. Atualize a lista e confira.`);
   return { ok: true, deleted: rows.length, items: rows.map((c) => ({ id: String(c.id), username: String(c.username ?? "") })) };
+});
+
+/**
+ * Edita um cliente. `patch` traz só o que a revenda mudou: { name, phone, packageName, connections, until "AAAA-MM-DD", priceCents, notes }.
+ * O resto vai como está no painel AGORA (inclusive teste e situação), porque a rota grava a ficha inteira.
+ */
+export const neeyUpdate = (cfg, { id, username, patch, waits = [0, 2_000] }) => withSession(cfg, async (s) => {
+  const rows = await listClients(cfg, s);
+  const c = rows.find((x) => !x?.deleted_at && String(x?.id) === id && String(x?.username) === username);
+  if (!c) throw new AppError(404, "PANEL_CLIENT_NOT_FOUND", "Este cliente não está mais na lista do painel. Atualize a lista.");
+  if (!c.password || !c.package) throw new AppError(502, "RENEW_PANEL_ANSWER", "O painel Neey não devolveu a ficha completa do cliente. Edite no painel.");
+  if (s.user.billing_type !== "mensalista" && ["packageName", "connections", "until"].some((k) => patch[k] !== undefined))
+    throw new AppError(409, "PANEL_CREDIT_ACCOUNT", "Sua conta no painel Neey é por crédito. Mude pacote, telas e vencimento no painel, para o crédito ser descontado certo.");
+  if (patch.packageName !== undefined && !packagesOf(rows).includes(patch.packageName)) throw new AppError(422, "PANEL_BAD_PACKAGE", "Escolha um pacote da lista.");
+  const body = { ...sheet(c, s.user, 0), expiresAt: patch.until ? `${patch.until} 23:59:59` : c.expiresAt, status: c.status ?? "active", is_trial: Number(c.is_trial) || 0,
+    ...(patch.name !== undefined ? { name: patch.name } : {}), ...(patch.phone !== undefined ? { whatsapp: patch.phone } : {}), ...(patch.packageName !== undefined ? { package: patch.packageName } : {}),
+    ...(patch.connections !== undefined ? { connections: patch.connections } : {}), ...(patch.priceCents !== undefined ? { custom_price: patch.priceCents / 100 } : {}), ...(patch.notes !== undefined ? { notes: patch.notes } : {}) };
+  let answer = null;
+  try { answer = await api(cfg, "/api/update_client", { method: "POST", token: s.token, body }); } catch { /* a lista diz se gravou */ }
+  if (answer && !answer.ok) throw new AppError(502, "PANEL_UPDATE_REFUSED", `O painel Neey recusou a edição (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
+  // Telefone, valor e observação ficam de fora da conferência: o painel pode guardar em outro formato.
+  const saved = (x) => (patch.name === undefined || String(x.name).trim() === patch.name) && (patch.packageName === undefined || x.package === patch.packageName)
+    && (patch.connections === undefined || Number(x.connections) === patch.connections) && (!patch.until || String(x.expiresAt).slice(0, 10) === patch.until);
+  for (const w of waits) {
+    if (w) await sleep(w);
+    const now = await findClient(cfg, s, username).catch(() => null);
+    if (now && saved(now)) return { until: neeyExpiry(now.expiresAt) };
+  }
+  throw new AppError(502, "PANEL_UPDATE_UNCONFIRMED", "O painel Neey não confirmou a edição. Atualize a lista e confira antes de tentar de novo.");
 });

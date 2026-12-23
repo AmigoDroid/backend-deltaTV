@@ -11,7 +11,7 @@ import { AppError } from "../../shared/errors.js";
 import { actorOf } from "../../shared/audit.js";
 import { env } from "../../config/env.js";
 import { authenticate, requirePartnerRole, portalPermissionGate } from "../../middleware/authenticate.js";
-import { codeCheckLimiter, macWriteLimiter, stockWriteLimiter, pixCreateLimiter, pixReadLimiter, profileSensitiveLimiter, pairingResolveLimiter } from "../../middleware/security.js";
+import { codeCheckLimiter, macWriteLimiter, panelReadLimiter, stockWriteLimiter, pixCreateLimiter, pixReadLimiter, profileSensitiveLimiter, pairingResolveLimiter } from "../../middleware/security.js";
 import * as partners from "../partners/partner.service.js";
 import { listProviders, createProvider, updateProvider } from "../providers/provider.service.js";
 import { codeDeletionPreview, deleteCodeOperational, providerDeletionPreview, deleteProviderOperational } from "../providers/operational-deletion.service.js";
@@ -420,15 +420,15 @@ router.post("/trial-generators/:providerId/renewal/test", macWriteLimiter, noImp
   validate({ params: providerParams, body: z.object({ ...lineBody, confirm: z.literal(true) }).strict() }), async (req, res) =>
     noStore(res).json(await panelRenew.testRenewal(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
 /* Cliente novo criado no painel IPTV (não é teste) e já ativado na TV. */
-router.get("/trial-generators/:providerId/panel-packages", macWriteLimiter, noImpersonation, validate({ params: providerParams }), async (req, res) =>
+router.get("/trial-generators/:providerId/panel-packages", panelReadLimiter, noImpersonation, validate({ params: providerParams }), async (req, res) =>
   noStore(res).json(await panelClient.panelPackages(req.user.partnerId, req.valid.params.providerId)));
 router.post("/mac/panel-client", macWriteLimiter, noImpersonation, validate({ body: z.object({
-  mac: z.string().trim().min(12).max(17), providerId: z.string().uuid(), name: z.string().trim().min(1).max(120), phone: z.string().trim().max(30).nullable().optional(),
+  mac: z.string().trim().min(12).max(17).nullable().default(null), providerId: z.string().uuid(), name: z.string().trim().min(1).max(120), phone: z.string().trim().max(30).nullable().optional(),
   packageName: z.string().trim().min(1).max(120), connections: z.number().int().min(1).max(10).default(1), months: z.number().int().min(1).max(12).default(1),
   priceCents: z.number().int().min(0).max(10_000_000).nullable().default(null),
 }).strict() }), async (req, res) => noStore(res).json(await panelClient.createPanelClient(req.user.partnerId, req.valid.body, actorOf(req))));
-/* Clientes que já existem no painel IPTV: ver (só leitura) e pôr numa TV. */
-router.get("/trial-generators/:providerId/panel-clients", macWriteLimiter, noImpersonation, validate({ params: providerParams }), async (req, res) =>
+/* Clientes que já existem no painel IPTV: ver, editar, renovar, mostrar o acesso, apagar e pôr numa TV. */
+router.get("/trial-generators/:providerId/panel-clients", panelReadLimiter, noImpersonation, validate({ params: providerParams }), async (req, res) =>
   noStore(res).json(await panelClient.panelClients(req.user.partnerId, req.valid.params.providerId)));
 // Apagar no painel: "trash" vai para a lixeira; "purge" é definitivo. A tela pede confirmação nos dois.
 const panelDeleteBody = z.object({ panelClientId: z.string().trim().min(1).max(80), username: z.string().trim().min(1).max(128), confirm: z.literal(true) }).strict();
@@ -438,6 +438,17 @@ for (const [path, purge] of [["trash", false], ["purge", true]])
 router.post("/trial-generators/:providerId/panel-clients/empty-trash", macWriteLimiter, noImpersonation, validate({ params: providerParams,
   body: z.object({ ids: z.array(z.string().min(1).max(80)).min(1).max(5000), confirm: z.literal(true) }).strict() }), async (req, res) =>
   noStore(res).json(await panelClient.emptyPanelTrash(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+const panelRef = { panelClientId: z.string().trim().min(1).max(80), username: z.string().trim().min(1).max(128) };
+router.patch("/trial-generators/:providerId/panel-clients", macWriteLimiter, noImpersonation, validate({ params: providerParams, body: z.object({ ...panelRef, syncCard: z.boolean().default(false),
+  patch: z.object({ name: z.string().trim().min(2).max(120).optional(), phone: z.string().trim().max(30).optional(), packageName: z.string().trim().min(1).max(120).optional(),
+    connections: z.number().int().min(1).max(10).optional(), until: z.string().date().optional(), priceCents: z.number().int().min(0).max(10_000_000).optional(), notes: z.string().trim().max(500).optional(),
+  }).strict().refine((v) => Object.keys(v).length > 0, "Nada para mudar.") }).strict() }), async (req, res) =>
+  noStore(res).json(await panelClient.updatePanelClient(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+router.post("/trial-generators/:providerId/panel-clients/renew", macWriteLimiter, noImpersonation, validate({ params: providerParams,
+  body: z.object({ username: panelRef.username, months: z.number().int().min(1).max(12), syncCard: z.boolean().default(false), confirm: z.literal(true) }).strict() }), async (req, res) =>
+  noStore(res).json(await panelClient.renewPanelClient(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+router.post("/trial-generators/:providerId/panel-clients/access", macWriteLimiter, noImpersonation, validate({ params: providerParams, body: z.object(panelRef).strict() }), async (req, res) =>
+  noStore(res).json(await panelClient.panelClientAccess(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
 router.post("/mac/panel-activate", macWriteLimiter, noImpersonation, validate({ body: z.object({
   mac: z.string().trim().min(12).max(17), providerId: z.string().uuid(), panelClientId: z.string().trim().min(1).max(80) }).strict() }),
 async (req, res) => noStore(res).json(await panelClient.activatePanelClient(req.user.partnerId, req.valid.body, actorOf(req))));

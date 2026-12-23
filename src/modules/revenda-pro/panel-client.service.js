@@ -13,9 +13,10 @@ import { normalizeMac } from "../../shared/mac.js";
 import * as clientSvc from "../clients/client.service.js";
 import * as reseller from "../devices/reseller-devices.service.js";
 import { loadGenerator } from "./trial-generator.service.js";
-import { neeyClients, neeyCreate, neeyDelete, neeyEmptyTrash, neeyPackages } from "./panel-neey.js";
+import { neeyClients, neeyCreate, neeyDelete, neeyEmptyTrash, neeyPackages, neeyUpdate } from "./panel-neey.js";
 import { renewConfigOf } from "./panel-renew.types.js";
 import { sleep } from "./panel-renew.util.js";
+import { renewLine } from "./panel-renew.service.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const isoDay = (sec) => new Date(sec * 1000).toLocaleDateString("en-CA", { timeZone: "America/Fortaleza" });
@@ -62,6 +63,7 @@ async function turnOn({ partner, actor, mac, code }, { username, password }, wai
 }
 
 export async function createPanelClient(partnerId, { mac: macInput, providerId, name, phone, packageName, connections, months, priceCents }, actor) {
+  if (!macInput) return createWithoutTv(partnerId, { providerId, name, phone, packageName, connections, months, priceCents }, actor);
   clientSvc.fieldsFrom({ mac: macInput, name, phone: phone || null, priceCents }, { create: true }); // telefone ou nome inválido: avisa antes de criar no painel
   const { mac, cfg, provider, code, device, partner } = await readyTv(partnerId, providerId, macInput);
   const key = `${partnerId}|${mac}`;
@@ -80,21 +82,49 @@ export async function createPanelClient(partnerId, { mac: macInput, providerId, 
   } finally { running.delete(key); }
 }
 
+/** Só no painel IPTV: a TV pode ser ativada depois, na tela "Clientes Painel". */
+async function createWithoutTv(partnerId, { providerId, name, phone, packageName, connections, months, priceCents }, actor) {
+  clientSvc.fieldsFrom({ name, phone: phone || null, priceCents }, { create: false });
+  const cfg = await configOf(partnerId, providerId);
+  const [provider] = await q(`SELECT name FROM partner_providers WHERE id = :providerId AND partner_id = :partnerId AND deleted_at IS NULL`, { providerId, partnerId });
+  const key = `${partnerId}|${providerId}|${name.toLowerCase()}`;
+  if (running.has(key)) throw new AppError(409, "PANEL_CREATE_RUNNING", "O cadastro deste cliente já está em andamento.");
+  running.add(key);
+  try {
+    const made = await neeyCreate(cfg, { name, phone: phone || "", packageName, connections, months, priceCents, ...(TEST() ? { waits: [0] } : {}) });
+    await audit({ actor, action: "panel_client.create", entityType: "partner_provider", entityId: providerId, metadata: { username: made.username, months, connections, package: packageName } });
+    return { ok: true, mac: null, provider: provider?.name || "", username: made.username, password: made.password, dueDate: isoDay(made.until), tvError: null, clientError: null };
+  } finally { running.delete(key); }
+}
+
 /* ------------------------------------------------------------------ clientes que já existem no painel */
+
+/** TVs ativas desta revenda neste DNS, agrupadas pelo usuário da lista, com a ficha de cada uma. */
+async function linkedTvs(partnerId, providerId) {
+  const rows = await q(`SELECT a.credentials_enc AS enc, trim(a.mac) AS mac, c.id AS "clientId", c.name, c.due_date::text AS "dueDate" FROM activations a
+    LEFT JOIN reseller_clients c ON c.partner_id = a.partner_id AND c.mac = a.mac
+    WHERE a.partner_id = :partnerId AND a.provider_id = :providerId AND a.status = 'active' AND a.credentials_enc IS NOT NULL`, { partnerId, providerId });
+  const tvs = new Map();
+  for (const r of rows) {
+    try { const u = String(JSON.parse(decryptSecret(r.enc)).username); tvs.set(u, [...(tvs.get(u) || []), { mac: r.mac, clientId: r.clientId, client: r.name, dueDate: r.dueDate }]); } catch { /* acesso ilegível: conta como sem TV */ }
+  }
+  return tvs;
+}
+/** Leva o vencimento do painel para as fichas do cliente no DeltaTV. Devolve quantas mudaram. */
+async function syncCards(partnerId, providerId, username, dueDate, actor) {
+  const cards = new Set(((await linkedTvs(partnerId, providerId)).get(username) || []).filter((t) => t.clientId && t.dueDate !== dueDate).map((t) => t.clientId));
+  let n = 0;
+  for (const id of cards) { try { await clientSvc.updateClient({ partnerId, id, actor, input: { dueDate } }); n += 1; } catch { /* a tela mostra a diferença */ } }
+  return n;
+}
 
 /** Lista do painel cruzada com as TVs e fichas desta revenda, pelo usuário da lista. Senha e tokens nunca vão ao navegador. */
 export async function panelClients(partnerId, providerId) {
   const cfg = await configOf(partnerId, providerId);
   const { clients, trash } = await neeyClients(cfg);
-  const rows = await q(`SELECT a.credentials_enc AS enc, trim(a.mac) AS mac, c.name, c.due_date::text AS "dueDate" FROM activations a
-    LEFT JOIN reseller_clients c ON c.partner_id = a.partner_id AND c.mac = a.mac
-    WHERE a.partner_id = :partnerId AND a.provider_id = :providerId AND a.status = 'active' AND a.credentials_enc IS NOT NULL`, { partnerId, providerId });
-  const tvs = new Map();
-  for (const r of rows) {
-    try { const u = String(JSON.parse(decryptSecret(r.enc)).username); tvs.set(u, [...(tvs.get(u) || []), { mac: r.mac, client: r.name, dueDate: r.dueDate }]); } catch { /* acesso ilegível: conta como sem TV */ }
-  }
+  const tvs = await linkedTvs(partnerId, providerId);
   const now = Math.floor(Date.now() / 1000);
-  const view = ({ password: _p, until, price: _v, ...c }) => ({ ...c, until: until ? isoDay(until) : null, expired: !!until && until <= now, daysToExpire: until ? Math.ceil((until - now) / 86_400) : null });
+  const view = ({ password: _p, until, price, ...c }) => ({ ...c, priceCents: price > 0 ? Math.round(price * 100) : null, until: until ? isoDay(until) : null, expired: !!until && until <= now, daysToExpire: until ? Math.ceil((until - now) / 86_400) : null });
   return { clients: clients.map((c) => ({ ...view(c), tvs: tvs.get(c.username) || [] })).sort((a, b) => (a.until || "9").localeCompare(b.until || "9")), trash: trash && trash.map(view) };
 }
 
@@ -132,4 +162,30 @@ export async function emptyPanelTrash(partnerId, providerId, { ids }, actor) {
   const { deleted, items } = await neeyEmptyTrash(cfg, ids);
   await audit({ actor, action: "panel_client.empty_trash", entityType: "partner_provider", entityId: providerId, metadata: { deleted, usernames: items.map((x) => x.username).slice(0, 200) } });
   return { ok: true, deleted };
+}
+
+/** Edita no painel. Com `syncCard`, a ficha do DeltaTV recebe o mesmo vencimento. */
+export async function updatePanelClient(partnerId, providerId, { panelClientId, username, patch, syncCard }, actor) {
+  const cfg = await configOf(partnerId, providerId);
+  if (patch.until && patch.until < isoDay(Date.now() / 1000)) throw new AppError(422, "PANEL_BAD_DATE", "O vencimento não pode ser antes de hoje.");
+  const out = await neeyUpdate(cfg, { id: panelClientId, username, patch, ...(TEST() ? { waits: [0] } : {}) });
+  await audit({ actor, action: "panel_client.update", entityType: "partner_provider", entityId: providerId, metadata: { username, fields: Object.keys(patch), ...(patch.until ? { until: patch.until } : {}) } });
+  return { ok: true, until: out.until ? isoDay(out.until) : null, cards: syncCard && patch.until && out.until ? await syncCards(partnerId, providerId, username, isoDay(out.until), actor) : 0 };
+}
+
+/** Renova pelo mesmo caminho do Pix: soma ao que já tem, confere no painel e não repete a chamada. */
+export async function renewPanelClient(partnerId, providerId, { username, months, syncCard }, actor) {
+  await configOf(partnerId, providerId);
+  const r = await renewLine(partnerId, providerId, { username, months, until: null });
+  await audit({ actor, action: "panel_client.renew", entityType: "partner_provider", entityId: providerId, metadata: { username, months, status: r.status } });
+  if (r.status !== "renewed") throw new AppError(502, "PANEL_RENEW_FAILED", r.reason);
+  return { ok: true, until: r.panelUntil, cards: syncCard ? await syncCards(partnerId, providerId, username, r.panelUntil, actor) : 0 };
+}
+
+/** Usuário e senha de UM cliente, a pedido da revenda (para mandar a ele). Fica registrado quem viu. */
+export async function panelClientAccess(partnerId, providerId, { panelClientId, username }, actor) {
+  const c = (await neeyClients(await configOf(partnerId, providerId))).clients.find((x) => x.id === panelClientId && x.username === username);
+  if (!c) throw new AppError(404, "PANEL_CLIENT_NOT_FOUND", "Este cliente não está mais na lista do painel. Atualize a lista.");
+  await audit({ actor, action: "panel_client.access", entityType: "partner_provider", entityId: providerId, metadata: { username } });
+  return { username: c.username, password: c.password };
 }

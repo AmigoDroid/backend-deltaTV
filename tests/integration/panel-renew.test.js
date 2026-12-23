@@ -234,6 +234,24 @@ test("neey: esvaziar a lixeira é uma chamada só, da própria conta, e só com 
   neey.mode = "mente"; assert.equal((await empty(["A", "B"])).status, 502); neey.mode = ""; calls.length = 0;
   const r = await empty(["A", "B"]); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.deleted, 2); assert.equal(dels().length, 1); assert.deepEqual(dels()[0].b, { empty_trash: true, reseller_id: 20 }); assert.equal(neey.rows.length, 2); assert.equal(neey.trash.length, 0); assert.equal(neey.open, 0);
 });
+test("neey: editar manda a ficha inteira, muda só o pedido e leva o vencimento para a ficha do DeltaTV", async () => {
+  const row = { ...neeyRow(10, { is_trial: 1, status: "active" }) }; await setup(NEEY); const patch = (p, more = {}) => call(`${url()}/panel-clients`, "PATCH", { panelClientId: "CLI-1", username: "ana1", patch: p, ...more });
+  let r = await patch({ name: "Ana Maria", notes: "vip" }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual({ ...neey.rows[1], plan_ids: 0 }, { ...row, name: "Ana Maria", notes: "vip", plan_ids: 0 }, "teste, data e o resto intactos");
+  const day = new Date(Date.now() + 40 * DAY * 1000).toISOString().slice(0, 10); r = await patch({ until: day, connections: 4, packageName: "P", priceCents: 4000 }, { syncCard: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.until, day); assert.equal(r.body.cards, 1);
+  assert.equal(neey.rows[1].connections, 4); assert.equal(neey.rows[1].custom_price, 40); const [c] = await sql(`SELECT due_date::text AS due FROM reseller_clients WHERE id = :id`, { id: clientId }); assert.equal(c.due, day);
+  calls.length = 0; assert.equal((await patch({})).status, 400); assert.equal((await patch({ packageName: "INVENTADO" })).status, 422); assert.equal((await patch({ until: "2026-01-01" })).status, 422);
+  assert.equal((await call(`${url()}/panel-clients`, "PATCH", { panelClientId: "CLI-9", username: "ana1", patch: { name: "XX" } })).status, 404); assert.equal(posts().length, 0);
+  neey.mode = "mente"; assert.equal((await patch({ name: "Outra" })).status, 502); neey.mode = "recusa"; assert.equal((await patch({ name: "Outra" })).status, 502); neey.mode = ""; neey.user.billing_type = "creditos"; calls.length = 0;
+  assert.equal((await patch({ connections: 9 })).status, 409); assert.equal(posts().length, 0); assert.equal((await patch({ name: "Só nome" })).status, 200); assert.equal(neey.open, 0);
+});
+test("neey: renovar pela tela, ver o acesso e criar sem TV", async () => {
+  neeyRow(10); await setup(NEEY); let r = await call(`${url()}/panel-clients/renew`, "POST", { username: "ana1", months: 1, syncCard: true, confirm: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(left() > 37); assert.equal(posts().length, 1);
+  assert.equal((await sql(`SELECT due_date::text AS due FROM reseller_clients WHERE id = :id`, { id: clientId }))[0].due, r.body.until);
+  assert.equal((await call(`${url()}/panel-clients/renew`, "POST", { username: "ana1", months: 1 })).status, 400); neey.mode = "mente"; assert.equal((await call(`${url()}/panel-clients/renew`, "POST", { username: "ana1", months: 1, confirm: true })).status, 502); neey.mode = "";
+  r = await call(`${url()}/panel-clients/access`, "POST", { panelClientId: "CLI-1", username: "ana1" }); assert.deepEqual(r.body, { username: "ana1", password: "s-ana1" }); assert.equal((await call(`${url()}/panel-clients/access`, "POST", { panelClientId: "CLI-1", username: "ana10" })).status, 404);
+  assert.doesNotMatch(JSON.stringify(await sql(`SELECT metadata FROM audit_logs WHERE action LIKE 'panel_client.%'`)), /s-ana1/);
+  calls.length = 0; const rs = await Promise.all([create(null), create(null)]); assert.deepEqual(rs.map((x) => x.status).sort(), [200, 409]); assert.equal(posts().length, 1); const ok1 = rs.find((x) => x.status === 200).body; assert.ok(ok1.ok && ok1.username && ok1.password && ok1.mac === null); assert.equal(neey.rows.length, 3);
+});
 test("neey: criar com clique duplo, resposta perdida, recusa, TV que não ativa e conta por crédito", async () => {
   neeyRow(10); await setup(NEEY); let rs = await newTv().then((m) => Promise.all([create(m), create(m)])); assert.deepEqual(rs.map((x) => x.status).sort(), [200, 409]); assert.equal(posts().length, 1);
   assert.notEqual((await create(await newTv(), { phone: "1" })).status, 200); assert.equal(posts().length, 1, "telefone inválido não chega ao painel");
