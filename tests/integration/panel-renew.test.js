@@ -340,6 +340,25 @@ test("neey: pacote aplicado como na tela do painel, limite de telas, filmes, men
   r = await call(`${pn()}/check`, "POST", {}); assert.equal(r.body.credits, 500); assert.equal(r.body.dueDate, "2027-01-10"); assert.equal(r.body.licenseUntil, "2030-01-01T00:00:00.000Z"); assert.ok(r.body.clients > 0); assert.doesNotMatch(JSON.stringify(r.body), /SEGREDO|CHAVEPIX/); r = await cl("", undefined, "GET"); assert.equal(r.body.options.maxScreens, 5);
   neey.mode = "simples"; r = await cl("", undefined, "GET"); assert.equal(r.status, 200, "complementos fora do ar não derrubam a lista"); assert.equal(r.body.account, null); assert.equal((await mk({ packageName: "P", connections: 6, name: "Sem limite" })).status, 200); neey.mode = ""; assert.equal(neey.open, 0);
 });
+test("excluir DNS: sem TV leva o código junto; com TV exige destino, move as TVs e não troca o código do destino", async () => {
+  const mk = async (name) => { const { id } = await db.PartnerProvider.create({ partnerId, name, baseUrl: `http://${name}.exemplo.com:8080`, playlistTemplate: "{base}/x", status: "active" }); const c = await call("/revenda-pro/codes", "POST", { providerId: id }); assert.equal(c.status, 201, JSON.stringify(c.body)); return { id, code: c.body }; };
+  const codesOf = async (id) => (await call("/revenda-pro/codes")).body.data.filter((c) => c.providerId === id).map((c) => c.id).sort();
+  const pre = async (d) => (await call(`/revenda-pro/providers/${d.id}/deletion-preview`)).body; const del = (d, name, body) => call(`/revenda-pro/providers/${d.id}`, "DELETE", { confirmation: name, ...body });
+  const vazio = await mk("vazio"); const velho = await mk("velho"); const novo = await mk("novo");
+  let v = await pre(vazio); assert.equal(v.liveActivations, 0); assert.equal(v.codeActivations, 0);
+  let r = await del(vazio, "vazio", { replacementProviderId: null }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.retiredCodes, 1);
+  assert.ok(!(await call("/revenda-pro/codes")).body.data.some((c) => c.id === vazio.code.id), "o código não fica solto nem vai para outro DNS"); assert.deepEqual(await codesOf(novo.id), [novo.code.id]);
+  const [act] = await sql(`UPDATE activations SET provider_id = :v, partner_code_id = :c WHERE id = (SELECT id FROM activations WHERE partner_id = :p AND provider_id = :o AND status <> 'revoked' ORDER BY created_at LIMIT 1) RETURNING id, partner_code_id AS code`, { v: velho.id, c: velho.code.id, p: partnerId, o: providerId });
+  v = await pre(velho); assert.equal(v.liveActivations, 1); assert.ok(v.alternatives.some((x) => x.id === novo.id));
+  assert.equal((await del(velho, "velho", { replacementProviderId: null })).status, 409, "com TV e sem destino não apaga");
+  r = await del(velho, "velho", { replacementProviderId: novo.id }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.retiredCodes, 0, "código com TV continua valendo");
+  assert.equal((await sql(`SELECT provider_id AS v FROM activations WHERE id = :id`, { id: act.id }))[0].v, novo.id); assert.deepEqual(await codesOf(novo.id), [novo.code.id, velho.code.id].sort());
+  // A TV foi para outro DNS, mas o código dela ainda é deste: também precisa de destino.
+  await sql(`UPDATE activations SET provider_id = :o WHERE id = :id`, { o: providerId, id: act.id }); v = await pre(novo); assert.equal(v.liveActivations, 0); assert.equal(v.codeActivations, 1);
+  assert.equal((await del(novo, "novo", { replacementProviderId: null })).status, 409);
+  r = await del(novo, "novo", { replacementProviderId: providerId }); assert.equal(r.status, 200, JSON.stringify(r.body));
+  await sql(`UPDATE activations SET partner_code_id = NULL WHERE id = :id`, { id: act.id }); // como estava await sql(`UPDATE partner_codes SET deleted_at = now(), status = 'revoked' WHERE id IN (:ids)`, { ids: [novo.code.id, velho.code.id] });
+});
 test("neey: DNS do painel são juntados aos já cadastrados; os de outro painel e os que faltam só são mostrados", async () => {
   neeyRow(10); await setup(NEEY); const mk = async (name, baseUrl, panel = null) => { const { id } = await db.PartnerProvider.create({ partnerId, name, baseUrl, playlistTemplate: "{base}/x", status: "active" }); if (panel) await sql(`UPDATE partner_providers SET panel_id = :panel WHERE id = :id`, { panel, id }); return id; };
   const other = (await call("/revenda-pro/panels", "POST", { name: "Outro", config: { type: "client_api", url: P, apiKey: "TK", secret: "SEG" } })).body.id;

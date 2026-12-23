@@ -318,7 +318,7 @@ router.patch("/providers/:providerId", macWriteLimiter, validate({ params: provi
 router.get("/providers/:providerId/deletion-preview", validate({ params: providerParams }), async (req, res) =>
   noStore(res).json(await providerDeletionPreview(req.user.partnerId, req.valid.params.providerId)));
 router.delete("/providers/:providerId", macWriteLimiter, validate({ params: providerParams, body: deleteRequest }), async (req, res) =>
-  res.json(await deleteProviderOperational(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+  res.json(await deleteProviderOperational(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req), { retireUnusedCodes: true })));
 
 const codeFields = {
   label: z.string().max(120).optional(),
