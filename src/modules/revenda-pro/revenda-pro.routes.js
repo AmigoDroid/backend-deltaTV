@@ -46,6 +46,7 @@ import { providerQuality, recentQualityAlerts } from "../provider-monitor/qualit
 import { dnsHealthDetail, dnsHealthExtras } from "./dns-health.service.js";
 import { migrateTvs, migrationTvs, previewMigration } from "./dns-migrate.service.js";
 import * as panelRenew from "./panel-renew.service.js";
+import * as panelClient from "./panel-client.service.js";
 import * as trialGen from "./trial-generator.service.js";
 import { whatsappPanel } from "../whatsapp/whatsapp.routes.js";
 import { PartnerProvider, ProviderHealthEvent, Device } from "../../db/models/index.js";
@@ -401,7 +402,7 @@ router.post("/trial-generators/:providerId/check", macWriteLimiter, validate({ p
 /* ---------- Renovação da linha no painel IPTV (quando o Pix é pago): um tipo de painel por DNS ---------- */
 const packageId = z.string().trim().max(60).optional();
 const renewalBody = z.object({
-  type: z.enum(["xui", "xtream", "sigma", "chatbot", "client_api", "activation", "custom"]),
+  type: z.enum(["neey", "xui", "xtream", "sigma", "chatbot", "client_api", "activation", "custom"]),
   url: z.string().trim().max(1000).optional(), apiKey: z.string().trim().max(1000).optional(), secret: z.string().trim().max(500).optional(),
   userId: z.string().trim().max(80).optional(), method: z.enum(["", "GET", "POST", "PUT", "PATCH"]).optional(), message: z.string().trim().max(200).optional(),
   headers: z.string().max(2000).optional(), body: z.string().max(4000).optional(),
@@ -418,6 +419,28 @@ router.post("/trial-generators/:providerId/renewal/preview", macWriteLimiter, va
 router.post("/trial-generators/:providerId/renewal/test", macWriteLimiter, noImpersonation,
   validate({ params: providerParams, body: z.object({ ...lineBody, confirm: z.literal(true) }).strict() }), async (req, res) =>
     noStore(res).json(await panelRenew.testRenewal(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+/* Cliente novo criado no painel IPTV (não é teste) e já ativado na TV. */
+router.get("/trial-generators/:providerId/panel-packages", macWriteLimiter, noImpersonation, validate({ params: providerParams }), async (req, res) =>
+  noStore(res).json(await panelClient.panelPackages(req.user.partnerId, req.valid.params.providerId)));
+router.post("/mac/panel-client", macWriteLimiter, noImpersonation, validate({ body: z.object({
+  mac: z.string().trim().min(12).max(17), providerId: z.string().uuid(), name: z.string().trim().min(1).max(120), phone: z.string().trim().max(30).nullable().optional(),
+  packageName: z.string().trim().min(1).max(120), connections: z.number().int().min(1).max(10).default(1), months: z.number().int().min(1).max(12).default(1),
+  priceCents: z.number().int().min(0).max(10_000_000).nullable().default(null),
+}).strict() }), async (req, res) => noStore(res).json(await panelClient.createPanelClient(req.user.partnerId, req.valid.body, actorOf(req))));
+/* Clientes que já existem no painel IPTV: ver (só leitura) e pôr numa TV. */
+router.get("/trial-generators/:providerId/panel-clients", macWriteLimiter, noImpersonation, validate({ params: providerParams }), async (req, res) =>
+  noStore(res).json(await panelClient.panelClients(req.user.partnerId, req.valid.params.providerId)));
+// Apagar no painel: "trash" vai para a lixeira; "purge" é definitivo. A tela pede confirmação nos dois.
+const panelDeleteBody = z.object({ panelClientId: z.string().trim().min(1).max(80), username: z.string().trim().min(1).max(128), confirm: z.literal(true) }).strict();
+for (const [path, purge] of [["trash", false], ["purge", true]])
+  router.post(`/trial-generators/:providerId/panel-clients/${path}`, macWriteLimiter, noImpersonation, validate({ params: providerParams, body: panelDeleteBody }), async (req, res) =>
+    noStore(res).json(await panelClient.deletePanelClient(req.user.partnerId, req.valid.params.providerId, { ...req.valid.body, purge }, actorOf(req))));
+router.post("/trial-generators/:providerId/panel-clients/empty-trash", macWriteLimiter, noImpersonation, validate({ params: providerParams,
+  body: z.object({ ids: z.array(z.string().min(1).max(80)).min(1).max(5000), confirm: z.literal(true) }).strict() }), async (req, res) =>
+  noStore(res).json(await panelClient.emptyPanelTrash(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+router.post("/mac/panel-activate", macWriteLimiter, noImpersonation, validate({ body: z.object({
+  mac: z.string().trim().min(12).max(17), providerId: z.string().uuid(), panelClientId: z.string().trim().min(1).max(80) }).strict() }),
+async (req, res) => noStore(res).json(await panelClient.activatePanelClient(req.user.partnerId, req.valid.body, actorOf(req))));
 /* Histórico de testes: listar e apagar (apagado, a TV/o WhatsApp volta a poder ganhar teste). Só da própria revenda. */
 router.get("/trials", validate({ query: z.object({ ...pageQuery, q: z.string().max(60).optional(),
   checks: z.enum(["true", "false"]).transform((v) => v === "true").optional() }) }),

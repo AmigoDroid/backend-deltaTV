@@ -8,6 +8,9 @@ import { panelSays, parseCredentials } from "./trial-generator.service.js";
 
 export const PERIODS = [1, 3, 6, 12];
 export const RENEW_TYPES = {
+  neey: { label: "Neey Imports", fields: ["userId", "apiKey", "url"], defaultUrl: "https://painel.neeyimports.sbs",
+    help: "Use o mesmo usuário e senha com que você entra no painel Neey. O DeltaTV entra, renova o cliente, confere o vencimento e sai.",
+    labels: { userId: "Usuário do painel", apiKey: "Senha do painel", url: "Endereço do painel (só se mudar)" } },
   xui: { label: "XUI.one", fields: ["url", "apiKey", "packages"],
     help: "Endereço da API com o código de acesso (ex.: http://painel.com:8080/AbCdEf/) e a API Key do seu usuário. Conta de revenda: informe o ID do pacote de cada período. Conta de administrador: pode deixar os pacotes vazios.",
     labels: { url: "Endereço da API do XUI", apiKey: "API Key" } },
@@ -71,10 +74,17 @@ export function mergeRenewConfig(input, old, trialCfg = {}, trialType = "") {
   }
   // Mesmo painel do gerador de teste: aproveita endereço e chave.
   if (trialType === input.type && ["xui", "xtream"].includes(input.type)) { cfg.url ||= trialCfg.url || ""; if (input.type === "xui") cfg.apiKey ||= trialCfg.apiKey || ""; }
+  if (def.defaultUrl) cfg.url ||= def.defaultUrl;
   if (!cfg.url) return { error: "Informe o endereço (URL) para renovar." };
   if (!/^https?:\/\//i.test(cfg.url)) return { error: "O endereço precisa começar com http:// ou https://." };
   for (const f of ["apiKey", "secret"]) if (def.fields.includes(f) && !cfg[f]) return { error: `Preencha “${def.labels[f]}”.` };
-  if (input.type === "sigma" && !cfg.userId) return { error: `Preencha “${def.labels.userId}”.` };
+  if (["sigma", "neey"].includes(input.type) && !cfg.userId) return { error: `Preencha “${def.labels.userId}”.` };
+  if (input.type === "neey") {
+    try { cfg.url = new URL(cfg.url).origin; } catch { return { error: "Endereço do painel inválido." }; }
+    // A senha salva nunca é enviada a outro endereço nem usada com outro usuário sem ser digitada de novo.
+    if (prev.apiKey && !input.apiKey && (hostOf(prev.url) !== hostOf(cfg.url) || prev.userId !== cfg.userId)) return { error: "Você mudou o usuário ou o endereço: digite a senha do painel de novo." };
+    if (cfg.url.startsWith("http:") && process.env.ALLOW_PRIVATE_SOURCES !== "true") return { error: "Use o endereço com https://, para a sua senha ir protegida." };
+  }
   if (def.packagesRequired && !Object.keys(cfg.packages).length) return { error: "Informe o ID do pacote de pelo menos um período." };
   if (input.type === "chatbot" && trialCfg.url && sameLink(cfg.url, trialCfg.url)) return { error: "Este é o link de TESTE: ele criaria um teste novo em vez de renovar. Use o link de renovação do seu painel." };
   if (/\/api\/chatbot\/[^/]+\/[^/]+\/?$/i.test(cfg.url.split("?")[0]) && input.type === "sigma") return { error: "Este é o link de teste do chatbot. Informe só o endereço do painel Sigma e o token de integração." };

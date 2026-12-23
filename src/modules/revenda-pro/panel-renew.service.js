@@ -16,10 +16,11 @@ import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
 import { assertPublicUrl } from "../../shared/ssrf.js";
 import { xtreamApiUrl } from "../provider-monitor/url-utils.js";
 import { chatbotIdentity, fill, form, loadGenerator, mask, request, withIdentity } from "./trial-generator.service.js";
+import { neeyLookup, neeyRenew } from "./panel-neey.js";
+import { addMonthsSec, sleep } from "./panel-renew.util.js";
 import { mergeRenewConfig, readRenewAnswer, renewConfigOf, renewView } from "./panel-renew.types.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const HALF_DAY = 43_200;
 const VERIFY_WAITS = () => (process.env.NODE_ENV === "test" ? [0, 20] : [0, 2_500, 6_000]);
 const brDay = (sec) => new Date(sec * 1000).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" });
@@ -37,12 +38,6 @@ export async function lineExpiry(baseUrl, username, password) {
   } catch { return null; }
 }
 
-function addMonthsSec(sec, months) {
-  const d = new Date(sec * 1000); const day = d.getUTCDate();
-  d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + months);
-  d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate()));
-  return Math.floor(d.getTime() / 1000);
-}
 const joinPath = (url, path) => { const u = new URL(url); u.search = ""; u.hash = ""; return `${u.href.replace(/\/+$/, "")}${path}`; };
 const json = (obj) => ({ headers: { "content-type": "application/json" }, body: JSON.stringify(obj) });
 
@@ -139,6 +134,11 @@ export async function renewLine(partnerId, providerId, { username, password = ""
   if (running.has(key)) return manual("Já havia uma renovação desta linha em andamento. Confira no painel IPTV.");
   running.add(key);
   try {
+    if (cfg.type === "neey") { // tem login e lista próprios: a conferência é feita no próprio painel
+      const r = await neeyRenew(cfg, { username, months, retry, paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
+      if (r.status === "renewed") return { status: "renewed", panelUntil: isoDay(r.until), verified: true, ...(r.already ? { already: true } : {}) };
+      return { status: r.status, reason: mask(r.reason, [password, cfg.apiKey]) };
+    }
     const base = await providerUrl(partnerId, providerId);
     const before = await lineExpiry(base, username, password);
     const paidUntil = until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0;
@@ -225,6 +225,10 @@ export async function previewRenewal(partnerId, providerId, { username, months }
   const cfg = renewConfigOf(all);
   if (!cfg) throw new AppError(404, "RENEW_NOT_CONFIGURED", "Salve a configuração da renovação primeiro.");
   const acc = await accountOf(partnerId, providerId, username);
+  if (cfg.type === "neey") {
+    const c = await neeyLookup(cfg, username);
+    return { method: "POST", host: new URL(cfg.url).host, body: "", known: !!acc, currentUntil: c.until ? isoDay(c.until) : null, login: true, trial: c.trial, monthly: c.monthly, credits: c.credits };
+  }
   const current = acc ? await lineExpiry(await providerUrl(partnerId, providerId), acc.username, acc.password) : null;
   const now = Math.floor(Date.now() / 1000);
   const call = await buildCall(cfg, { username, password: acc?.password || "", months, exp: addMonthsSec(Math.max(current || 0, now), months), mac: acc?.mac || "", phone: "", name: "" }, { lookup: false });
