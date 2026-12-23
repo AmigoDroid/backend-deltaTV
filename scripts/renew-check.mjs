@@ -6,6 +6,7 @@
  */
 const { sequelize } = await import("../src/db/sequelize.js");
 const { decryptSecret } = await import("../src/shared/crypto.js");
+const { renewConfigOf } = await import("../src/modules/revenda-pro/panel-renew.types.js");
 const renew = await import("../src/modules/whatsapp/renew.service.js");
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: "SELECT" });
 
@@ -42,9 +43,10 @@ for (const r of rows) {
     else {
       let cfg = {};
       try { cfg = a.cfg ? JSON.parse(decryptSecret(a.cfg)) : {}; } catch { /* */ }
+      const rc = renewConfigOf(cfg);
       let host = "";
-      try { host = cfg.renewUrl ? new URL(String(cfg.renewUrl).replace(/\{[a-z]+\}/g, "x")).host : ""; } catch { /* */ }
-      console.log(`  TV: DNS ${a.dns || "?"} · usuário da lista salvo: ${a.hasCreds ? "sim" : "NÃO"} · gerador: ${a.cfg ? (a.enabled ? "ligado" : "desligado") : "NÃO configurado"} · link de renovação: ${cfg.renewUrl ? `sim (${host})` : "NÃO configurado"}`);
+      try { host = rc ? new URL(String(rc.url).replace(/\{[a-z]+\}/g, "x")).host : ""; } catch { /* */ }
+      console.log(`  TV: DNS ${a.dns || "?"} · usuário da lista salvo: ${a.hasCreds ? "sim" : "NÃO"} · gerador: ${a.cfg ? (a.enabled ? "ligado" : "desligado") : "NÃO configurado"} · renovação no painel: ${rc ? `sim (${rc.type}, ${host})` : "NÃO configurado"}`);
     }
   }
   if (r.lineStatus !== "renewed") console.log(`  → depois de corrigir: node scripts/renew-check.mjs --retry ${r.id}`);

@@ -45,6 +45,7 @@ import { overview as dnsOverview } from "../provider-monitor/monitor.service.js"
 import { providerQuality, recentQualityAlerts } from "../provider-monitor/quality.service.js";
 import { dnsHealthDetail, dnsHealthExtras } from "./dns-health.service.js";
 import { migrateTvs, migrationTvs, previewMigration } from "./dns-migrate.service.js";
+import * as panelRenew from "./panel-renew.service.js";
 import * as trialGen from "./trial-generator.service.js";
 import { whatsappPanel } from "../whatsapp/whatsapp.routes.js";
 import { PartnerProvider, ProviderHealthEvent, Device } from "../../db/models/index.js";
@@ -397,6 +398,26 @@ router.delete("/trial-generators/:providerId", validate({ params: providerParams
   noStore(res).json(await trialGen.removeGenerator(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
 router.post("/trial-generators/:providerId/check", macWriteLimiter, validate({ params: providerParams }), async (req, res) =>
   noStore(res).json(await trialGen.checkGenerator(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
+/* ---------- Renovação da linha no painel IPTV (quando o Pix é pago): um tipo de painel por DNS ---------- */
+const packageId = z.string().trim().max(60).optional();
+const renewalBody = z.object({
+  type: z.enum(["xui", "xtream", "sigma", "chatbot", "client_api", "activation", "custom"]),
+  url: z.string().trim().max(1000).optional(), apiKey: z.string().trim().max(1000).optional(), secret: z.string().trim().max(500).optional(),
+  userId: z.string().trim().max(80).optional(), method: z.enum(["", "GET", "POST", "PUT", "PATCH"]).optional(), message: z.string().trim().max(200).optional(),
+  headers: z.string().max(2000).optional(), body: z.string().max(4000).optional(),
+  packages: z.object({ 1: packageId, 3: packageId, 6: packageId, 12: packageId }).strict().optional(),
+}).strict();
+const lineBody = { username: z.string().trim().min(1).max(128), months: z.number().int().min(1).max(12).default(1) };
+router.put("/trial-generators/:providerId/renewal", noImpersonation, validate({ params: providerParams, body: renewalBody }), async (req, res) =>
+  noStore(res).json(await panelRenew.saveRenewal(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+router.delete("/trial-generators/:providerId/renewal", noImpersonation, validate({ params: providerParams }), async (req, res) =>
+  noStore(res).json(await panelRenew.removeRenewal(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
+router.post("/trial-generators/:providerId/renewal/preview", macWriteLimiter, validate({ params: providerParams, body: z.object(lineBody).strict() }), async (req, res) =>
+  noStore(res).json(await panelRenew.previewRenewal(req.user.partnerId, req.valid.params.providerId, req.valid.body)));
+// Renova de verdade (gasta crédito no painel IPTV): exige a confirmação explícita da tela.
+router.post("/trial-generators/:providerId/renewal/test", macWriteLimiter, noImpersonation,
+  validate({ params: providerParams, body: z.object({ ...lineBody, confirm: z.literal(true) }).strict() }), async (req, res) =>
+    noStore(res).json(await panelRenew.testRenewal(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
 /* Histórico de testes: listar e apagar (apagado, a TV/o WhatsApp volta a poder ganhar teste). Só da própria revenda. */
 router.get("/trials", validate({ query: z.object({ ...pageQuery, q: z.string().max(60).optional(),
   checks: z.enum(["true", "false"]).transform((v) => v === "true").optional() }) }),

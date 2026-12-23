@@ -28,6 +28,7 @@ import { normalizeMac } from "../../shared/mac.js";
 import { assertPublicUrl, parseHttpUrl, safeLookup } from "../../shared/ssrf.js";
 import * as reseller from "../devices/reseller-devices.service.js";
 import * as clientSvc from "../clients/client.service.js";
+import { renewConfigOf, renewTypesView, renewView } from "./panel-renew.types.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const MAX_BODY = 256 * 1024;
@@ -101,13 +102,13 @@ export function parseCredentials(raw) {
 
 /* ------------------------------------------------------------------ chamada HTTP segura */
 
-function request({ method, url, headers = {}, body = null }, redirects = 2) {
+export function request({ method, url, headers = {}, body = null, maxBody = MAX_BODY, timeoutMs = TIMEOUT_MS }, redirects = 2) {
   return new Promise((resolve, reject) => {
     let u;
     try { u = parseHttpUrl(url); } catch (e) { return reject(e); }
     const client = u.protocol === "https:" ? https : http;
     const req = client.request(u, { method, headers: { "user-agent": "DeltaTV-Revenda/1.0", accept: "application/json, text/plain, */*", ...headers },
-      lookup: safeLookup, timeout: TIMEOUT_MS }, (res) => {
+      lookup: safeLookup, timeout: timeoutMs }, (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
         res.resume();
         let next;
@@ -115,11 +116,11 @@ function request({ method, url, headers = {}, body = null }, redirects = 2) {
         const keep = res.statusCode === 307 || res.statusCode === 308;
         const h = { ...headers };
         if (next.origin !== u.origin) delete h.authorization;
-        return request({ method: keep ? method : "GET", url: next.href, headers: h, body: keep ? body : null }, redirects - 1).then(resolve, reject);
+        return request({ method: keep ? method : "GET", url: next.href, headers: h, body: keep ? body : null, maxBody, timeoutMs }, redirects - 1).then(resolve, reject);
       }
       let size = 0;
       const chunks = [];
-      res.on("data", (c) => { size += c.length; if (size > MAX_BODY) { res.destroy(); return; } chunks.push(c); });
+      res.on("data", (c) => { size += c.length; if (size > maxBody) { reject(new AppError(502, "TRIAL_ANSWER_TOO_BIG", "O painel IPTV mandou uma resposta grande demais.")); res.destroy(); return; } chunks.push(c); });
       res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8"), headers: res.headers }));
       res.on("error", reject);
     });
@@ -130,7 +131,7 @@ function request({ method, url, headers = {}, body = null }, redirects = 2) {
   });
 }
 
-const form = (obj) => new URLSearchParams(Object.entries(obj).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => [k, String(x)]) : [[k, String(v)]]))).toString();
+export const form = (obj) => new URLSearchParams(Object.entries(obj).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => [k, String(x)]) : [[k, String(v)]]))).toString();
 const randUser = () => `dtv${crypto.randomInt(10_000_000, 99_999_999)}`;
 const randPass = () => crypto.randomBytes(12).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 10).padEnd(10, "7");
 
@@ -159,8 +160,8 @@ export function withIdentity(url, who) {
   } catch { return url; }
 }
 
-function fill(template, vars, encode) {
-  return String(template ?? "").replace(/\{(mac|phone|name|hours|username|password|exp|months|days)\}/g, (_, k) => (encode ? encodeURIComponent(vars[k] ?? "") : String(vars[k] ?? "")));
+export function fill(template, vars, encode) {
+  return String(template ?? "").replace(/\{(mac|phone|name|hours|username|password|exp|months|days|package)\}/g, (_, k) => (encode ? encodeURIComponent(vars[k] ?? "") : String(vars[k] ?? "")));
 }
 
 /*
@@ -199,6 +200,7 @@ export function callPanel(type, cfg, opts) {
 }
 
 async function callPanelOnce(type, cfg, { hours, maxConnections, mac = "", phone = "", name = "", maxWaitMs = 15_000 }, retried = false) {
+  if (!cfg.url) throw new AppError(404, "TRIAL_NOT_CONFIGURED", "Este DNS só tem a renovação configurada. Configure o gerador de teste primeiro.");
   const started = Date.now();
   const host = hostOf(cfg.url);
   // Painel pediu para esperar há pouco: espera aqui (dentro do limite) em vez de levar outro "limite atingido".
@@ -308,44 +310,13 @@ export function panelSays(text) {
 }
 
 /** Trecho da resposta para mostrar ao revendedor, sem senhas e tokens. */
-function mask(text, secrets = []) {
+export function mask(text, secrets = []) {
   let t = String(text ?? "").slice(0, 900);
   for (const s of secrets.filter((x) => x && String(x).length >= 3)) t = t.split(String(s)).join("••••");
   return t.replace(/((?:senha|password|pass|pwd|api_key|token)["']?\s*[:=]\s*["']?)[^\s"',&<]+/gi, "$1••••");
 }
 
 /* ------------------------------------------------------------------ configuração por DNS */
-
-/**
- * Renova a linha do cliente no painel IPTV pelo "link de renovação" do gerador (opcional, configurado pela revenda).
- * Variáveis: {username} {password} {months} {days} {exp} (fim novo em segundos) {mac} {phone}.
- * Devolve { status: "renewed" } quando o painel aceitou, { status: "manual" } quando não há link (a revenda renova à mão).
- */
-export async function renewLine(partnerId, providerId, { username, password = "", months, until, mac = "", phone = "" }) {
-  if (!providerId || !username) return { status: "manual", reason: "Sem usuário da lista ligado a este cliente." };
-  let gen;
-  try { gen = await loadGenerator(partnerId, providerId); } catch { return { status: "manual", reason: "Este DNS não tem gerador configurado." }; }
-  const { cfg } = gen;
-  if (!cfg.renewUrl) return { status: "manual", reason: "O painel IPTV não tem link de renovação configurado." };
-  const exp = Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000);
-  const vars = { username, password, months: String(months), days: String(months * 30), exp: String(exp), mac, phone, name: "", hours: "" };
-  let headers = {};
-  if (cfg.renewHeaders) { try { headers = JSON.parse(fill(cfg.renewHeaders, vars, false)); } catch { return { status: "failed", reason: "Cabeçalhos da renovação inválidos." }; } }
-  const method = (cfg.renewMethod || (cfg.renewBody ? "POST" : "GET")).toUpperCase();
-  let body = null;
-  if (method !== "GET" && cfg.renewBody) {
-    body = fill(cfg.renewBody, vars, false);
-    if (!Object.keys(headers).some((h) => h.toLowerCase() === "content-type"))
-      headers["content-type"] = /^\s*[{[]/.test(body) ? "application/json" : "application/x-www-form-urlencoded";
-  }
-  let res;
-  try { res = await request({ method, url: fill(cfg.renewUrl, vars, true), headers, body }); }
-  catch (e) { return { status: "failed", reason: `O painel não respondeu (${e.message}).` }; }
-  let j = null; try { j = JSON.parse(res.text); } catch { /* resposta em texto */ }
-  const refused = j && (j.success === false || j.result === false || /^(error|erro|fail|failed)$/i.test(String(j.status ?? "")) || j.status === "STATUS_FAILURE");
-  if (res.status >= 400 || refused) return { status: "failed", reason: `O painel recusou a renovação (HTTP ${res.status})${panelSays(res.text) ? `: ${panelSays(res.text)}` : ""}.` };
-  return { status: "renewed" };
-}
 
 const VIEW = `g.id, g.provider_id AS "providerId", g.panel_type AS "panelType", g.hours, g.max_connections AS "maxConnections",
   g.daily_limit AS "dailyLimit", g.cooldown_days AS "cooldownDays", g.enabled, g.last_ok_at AS "lastOkAt", g.last_error AS "lastError",
@@ -359,8 +330,7 @@ function publicView(row) {
   try { host = new URL(cfg.url.replace(/\{[a-z]+\}/g, "x")).host; } catch { /* */ }
   return { ...rest, lastError: noIp(rest.lastError), host, hasKey: !!cfg.apiKey, packageId: cfg.packageId || "", bouquets: cfg.bouquets || "", method: cfg.method || "",
     message: cfg.message || "", hasHeaders: !!cfg.headers, body: cfg.body || "",
-    renew: { configured: !!cfg.renewUrl, host: (() => { try { return new URL(String(cfg.renewUrl).replace(/\{[a-z]+\}/g, "x")).host; } catch { return ""; } })(),
-      method: cfg.renewMethod || "", body: cfg.renewBody || "", hasHeaders: !!cfg.renewHeaders } };
+    trialConfigured: !!cfg.url, renew: renewView(cfg) };
 }
 
 async function providerOf(partnerId, providerId) {
@@ -379,7 +349,7 @@ export async function listGenerators(partnerId) {
        WHERE t.partner_id = :partnerId ORDER BY t.created_at DESC LIMIT 30`, { partnerId }),
   ]);
   const used = new Map(today.map((r) => [r.generatorId, r.n]));
-  return { panels: Object.fromEntries(Object.entries(PANELS).map(([k, v]) => [k, { label: v.label, fields: v.fields, help: v.help }])),
+  return { panels: Object.fromEntries(Object.entries(PANELS).map(([k, v]) => [k, { label: v.label, fields: v.fields, help: v.help }])), renewTypes: renewTypesView(),
     generators: rows.map((r) => ({ ...publicView(r), usedToday: used.get(r.id) || 0 })), recent: recent.map((r) => ({ ...r, error: noIp(r.error) })) };
 }
 
@@ -406,6 +376,8 @@ export async function saveGenerator(partnerId, providerId, input, actor) {
     renewBody: input.renewBody !== undefined ? (input.renewBody || "") : old.renewBody || "",
     renewHeaders: input.renewHeaders !== undefined ? (input.renewHeaders || "").trim() : old.renewHeaders || "",
   };
+  // A renovação no painel IPTV é salva à parte (panel-renew.service.js): editar o gerador não pode apagá-la.
+  if (old.renew && !input.renewUrl) { cfg.renew = old.renew; for (const k of ["renewUrl", "renewMethod", "renewBody", "renewHeaders"]) delete cfg[k]; }
   if (cfg.renewUrl) await assertPublicUrl(cfg.renewUrl.replace(/\{[a-z]+\}/g, "x"));
   if (cfg.renewHeaders) { try { JSON.parse(cfg.renewHeaders.replace(/\{[a-z]+\}/g, "x")); } catch { throw new AppError(422, "TRIAL_BAD_HEADERS", "Os cabeçalhos da renovação precisam ser um JSON válido."); } }
   if (!cfg.url) throw new AppError(422, "TRIAL_URL_REQUIRED", "Informe o endereço (URL) da API do painel.");
@@ -425,6 +397,16 @@ export async function saveGenerator(partnerId, providerId, input, actor) {
 }
 
 export async function removeGenerator(partnerId, providerId, actor) {
+  // Tem renovação configurada neste DNS? Apaga só o gerador de teste.
+  const [cur] = await q(`SELECT ${VIEW} FROM trial_generators g WHERE g.provider_id = :providerId AND g.partner_id = :partnerId`, { providerId, partnerId });
+  let renew = null;
+  if (cur) { try { renew = renewConfigOf(JSON.parse(decryptSecret(cur.configEnc))); } catch { /* */ } }
+  if (renew) {
+    await sequelize.query(`UPDATE trial_generators SET panel_type = 'custom', enabled = false, last_error = NULL, config_enc = :enc, updated_at = now() WHERE id = :id`,
+      { replacements: { id: cur.id, enc: encryptSecret(JSON.stringify({ url: "", renew })) } });
+    await audit({ actor, action: "trial_generator.remove", entityType: "partner_provider", entityId: providerId, metadata: { keptRenewal: true } });
+    return { ok: true };
+  }
   const rows = await q(`DELETE FROM trial_generators WHERE provider_id = :providerId AND partner_id = :partnerId RETURNING id`, { providerId, partnerId });
   if (!rows.length) throw new AppError(404, "NOT_FOUND", "Gerador não encontrado.");
   await audit({ actor, action: "trial_generator.remove", entityType: "partner_provider", entityId: providerId });

@@ -1,0 +1,114 @@
+/*
+ * Tipos de renovação no painel IPTV (só regras puras: sem banco e sem rede).
+ *
+ * Cada painel renova de um jeito. A revenda escolhe o tipo por DNS e preenche só os campos dele. Nenhum tipo é tratado como
+ * "deu certo" só porque o painel respondeu: a renovação é conferida no vencimento da própria linha (ver panel-renew.service.js).
+ */
+import { panelSays, parseCredentials } from "./trial-generator.service.js";
+
+export const PERIODS = [1, 3, 6, 12];
+export const RENEW_TYPES = {
+  xui: { label: "XUI.one", fields: ["url", "apiKey", "packages"],
+    help: "Endereço da API com o código de acesso (ex.: http://painel.com:8080/AbCdEf/) e a API Key do seu usuário. Conta de revenda: informe o ID do pacote de cada período. Conta de administrador: pode deixar os pacotes vazios.",
+    labels: { url: "Endereço da API do XUI", apiKey: "API Key" } },
+  xtream: { label: "Xtream UI / Xtream Codes (antigo)", fields: ["url"],
+    help: "Endereço do painel (ex.: http://painel.com:25500). O IP da VPS DeltaTV precisa estar liberado na API do painel.",
+    labels: { url: "Endereço do painel" } },
+  sigma: { label: "Sigma / QPanel (API com token)", fields: ["url", "apiKey", "userId", "packages"], packagesRequired: true,
+    help: "Precisa do token de integração, que o administrador do painel libera. O link de teste do chatbot do Sigma NÃO renova: ele cria um teste novo a cada chamada.",
+    labels: { url: "Endereço do painel Sigma", apiKey: "Token de integração", userId: "ID do seu usuário no painel" } },
+  chatbot: { label: "Link de renovação do Chatbot", fields: ["url", "method", "message"],
+    help: "Para painéis que têm um link de chatbot SÓ para renovar (kOffice, PlayFast, Warez, GOAT, Club e outros, quando o painel oferece). Não use o link de teste.",
+    labels: { url: "Link de renovação (com o token)" } },
+  client_api: { label: "API de clientes (renew_client)", fields: ["url", "apiKey", "secret"],
+    help: "Painéis cuja documentação mostra {URL}/renew_client/{TOKEN} com “secret”, “username” e “month”.",
+    labels: { url: "URL base da API", apiKey: "Token", secret: "Chave secreta (secret)" } },
+  activation: { label: "Activation Panel", fields: ["url", "apiKey"],
+    help: "Use o endereço da API do painel (termina em api.php) e a API Key de revenda.",
+    labels: { url: "Endereço da API", apiKey: "API Key de revenda" } },
+  custom: { label: "Outro painel (personalizado)", fields: ["url", "method", "headers", "body", "packages"],
+    help: "Copie da documentação do seu painel. Variáveis: {username} {password} {months} {days} {exp} {package} {mac} {phone}.",
+    labels: { url: "Link de renovação" } },
+};
+const SECRET_FIELDS = ["url", "apiKey", "secret", "headers"]; // em branco = mantém; nunca voltam ao navegador
+
+/** Configuração salva (inclui o formato antigo renewUrl/renewMethod/…, que vira "personalizado"). */
+export function renewConfigOf(cfg = {}) {
+  if (cfg.renew?.type) return cfg.renew;
+  if (cfg.renewUrl) return { type: "custom", url: cfg.renewUrl, method: cfg.renewMethod || "", body: cfg.renewBody || "", headers: cfg.renewHeaders || "" };
+  return null;
+}
+const hostOf = (u) => { try { return new URL(String(u).replace(/\{[a-z]+\}/g, "x")).host; } catch { return ""; } };
+export function renewView(cfg) {
+  const r = renewConfigOf(cfg);
+  if (!r) return { configured: false };
+  return { configured: true, type: r.type, label: RENEW_TYPES[r.type]?.label || r.type, host: hostOf(r.url), userId: r.userId || "", packages: r.packages || {},
+    method: r.method || "", message: r.message || "", body: r.body || "", saved: Object.fromEntries(SECRET_FIELDS.map((k) => [k, !!r[k]])) };
+}
+export const renewTypesView = () => Object.fromEntries(Object.entries(RENEW_TYPES).map(([k, v]) => [k, v]));
+
+/** Mesmo link (host e caminho)? O link de TESTE do chatbot nunca pode ser usado para renovar: criaria uma linha nova. */
+export function sameLink(a, b) {
+  try {
+    const x = new URL(a); const y = new URL(b);
+    return x.host === y.host && x.pathname.replace(/\/+$/, "") === y.pathname.replace(/\/+$/, "") && x.search === y.search;
+  } catch { return false; }
+}
+
+/** Junta o que veio da tela com o que já estava salvo e valida. Devolve { cfg } ou { error }. */
+export function mergeRenewConfig(input, old, trialCfg = {}, trialType = "") {
+  const def = RENEW_TYPES[input.type];
+  if (!def) return { error: "Escolha o tipo do painel para renovar." };
+  const prev = old?.type === input.type ? old : {};
+  const cfg = { type: input.type };
+  for (const f of def.fields) {
+    if (f === "packages") {
+      cfg.packages = {};
+      const src = input.packages ?? prev.packages ?? {};
+      for (const m of PERIODS) { const v = String(src[m] ?? "").trim(); if (v) cfg.packages[m] = v.slice(0, 60); }
+    } else if (SECRET_FIELDS.includes(f)) cfg[f] = String(input[f] || "").trim() || prev[f] || "";
+    else cfg[f] = String(input[f] ?? prev[f] ?? "").trim();
+  }
+  // Mesmo painel do gerador de teste: aproveita endereço e chave.
+  if (trialType === input.type && ["xui", "xtream"].includes(input.type)) { cfg.url ||= trialCfg.url || ""; if (input.type === "xui") cfg.apiKey ||= trialCfg.apiKey || ""; }
+  if (!cfg.url) return { error: "Informe o endereço (URL) para renovar." };
+  if (!/^https?:\/\//i.test(cfg.url)) return { error: "O endereço precisa começar com http:// ou https://." };
+  for (const f of ["apiKey", "secret"]) if (def.fields.includes(f) && !cfg[f]) return { error: `Preencha “${def.labels[f]}”.` };
+  if (input.type === "sigma" && !cfg.userId) return { error: `Preencha “${def.labels.userId}”.` };
+  if (def.packagesRequired && !Object.keys(cfg.packages).length) return { error: "Informe o ID do pacote de pelo menos um período." };
+  if (input.type === "chatbot" && trialCfg.url && sameLink(cfg.url, trialCfg.url)) return { error: "Este é o link de TESTE: ele criaria um teste novo em vez de renovar. Use o link de renovação do seu painel." };
+  if (/\/api\/chatbot\/[^/]+\/[^/]+\/?$/i.test(cfg.url.split("?")[0]) && input.type === "sigma") return { error: "Este é o link de teste do chatbot. Informe só o endereço do painel Sigma e o token de integração." };
+  if (cfg.headers) { try { JSON.parse(cfg.headers.replace(/\{[a-z]+\}/g, "1")); } catch { return { error: "Os cabeçalhos precisam ser um JSON válido." }; } }
+  if (input.type === "custom" && !/\{username\}/.test(`${cfg.url}${cfg.body}${cfg.headers}`)) return { error: "Coloque {username} no link ou no corpo: sem ele o painel não sabe quem renovar." };
+  return { cfg };
+}
+
+const NO = /\b(n[aã]o (foi|p[oô]de|encontrad|existe|autorizad|renovad)|inv[aá]lid|inexistente|insuficiente|sem cr[eé]dito|falh(a|ou)|erro|error|fail(ed|ure)?|denied|not found|unauthori[sz]ed|forbidden|invalid|insufficient|recusad|negad|bloquead)/i;
+const YES = /\b(renovad[oa]|renova[cç][aã]o (feita|realizada|conclu[ií]da|efetuada)|renewed|renew(al)? success|success(ful(ly)?)?|sucesso|extended|estendid[oa])\b/i;
+const truthy = (v) => v === true || v === 1 || /^(true|ok|success|sucesso|status_success|renewed|1)$/i.test(String(v ?? ""));
+const falsy = (v) => v === false || v === 0 || /^(false|error|erro|fail|failed|status_failure|status_no_permissions|status_invalid.*|0)$/i.test(String(v ?? ""));
+
+/**
+ * Lê a resposta do painel: "yes" (disse que renovou), "no" (recusou) ou "unclear" (respondeu sem dizer).
+ * `username` é o da linha: se vier usuário e senha de OUTRA linha, o painel criou um teste em vez de renovar.
+ */
+export function readRenewAnswer({ status, text }, username) {
+  const raw = String(text ?? "").trim();
+  const said = panelSays(raw);
+  if (status >= 400) return { answer: "no", said };
+  if (/^\s*(<!doctype|<html)/i.test(raw)) return { answer: "no", said: "o endereço abriu uma página, não uma API" };
+  const made = parseCredentials(raw);
+  if (made?.username && made.password && String(made.username).toLowerCase() !== String(username).toLowerCase())
+    return { answer: "no", said: `o link criou outro usuário (${made.username}) em vez de renovar`, wrongLink: true };
+  let j = null; try { j = JSON.parse(raw); } catch { /* texto */ }
+  if (Array.isArray(j)) j = j[0] ?? null;
+  if (j && typeof j === "object") {
+    const flags = [j.success, j.result, j.status, j.ok, j.renewed].filter((v) => v !== undefined && v !== null && typeof v !== "object");
+    if (flags.some(falsy) || (j.error && !truthy(j.success))) return { answer: "no", said };
+    if (flags.some(truthy)) return { answer: "yes", said };
+  } else if (j === true || /^(ok|true|1|success|sucesso)$/i.test(raw)) return { answer: "yes", said };
+  const msg = said || raw.slice(0, 300);
+  if (NO.test(msg)) return { answer: "no", said };
+  if (YES.test(msg)) return { answer: "yes", said };
+  return { answer: "unclear", said };
+}

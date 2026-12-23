@@ -6,7 +6,7 @@
  * link do Checkout InfinitePay (Pix ou cartão; o aviso da InfinitePay é conferido na API dela) →
  * quando o Pix cai (aviso do Mercado Pago ou conferência a cada minuto), renova sozinho:
  *   - o vencimento do cliente no DeltaTV (ficha do Revenda Pro; a TV recebe o aviso de vencimento novo);
- *   - a linha no painel IPTV, quando o gerador do DNS tem "link de renovação"; senão a revenda recebe o aviso para renovar à mão.
+ *   - a linha no painel IPTV, quando o DNS tem a renovação configurada (panel-renew.service.js); senão a revenda recebe o aviso para renovar à mão.
  * Lembrete (opcional, ligado pela revenda): 1 mensagem por vencimento, X dias antes, só das 9h às 20h.
  *
  * Segurança: o Access Token do Mercado Pago fica criptografado e nunca volta para o navegador; o pagamento só conta se o
@@ -22,7 +22,7 @@ import { normalizeMac } from "../../shared/mac.js";
 import { alertPartner } from "../notifications/alerts.service.js";
 import { createMercadoPago } from "../pix/providers/mercadopago.js";
 import { broadcastExpiryForClient } from "../clients/expiry-notice.service.js";
-import { renewLine } from "../revenda-pro/trial-generator.service.js";
+import { renewLine } from "../revenda-pro/panel-renew.service.js";
 import * as ip from "./infinitepay.client.js";
 import * as evo from "./evolution.client.js";
 import { say, jidOf, formatPhone } from "./send.js";
@@ -298,11 +298,11 @@ export async function checkRenewal(id) {
 }
 
 /**
- * Renova a linha no painel IPTV (link de renovação do gerador do DNS) e grava o resultado na renovação.
+ * Renova a linha no painel IPTV (renovação configurada no DNS) e grava o resultado na renovação.
  * Cliente com vários aparelhos: renova a linha de cada aparelho, uma vez por usuário IPTV (aparelhos com o mesmo
  * usuário renovam juntos).
  */
-async function renewPanelLine(r, until, only = null) {
+async function renewPanelLine(r, until, only = null, retry = false) {
   let line = { status: "manual", reason: "Cliente sem TV ligada." };
   let username = "";
   if (until && r.mac) {
@@ -325,7 +325,7 @@ async function renewPanelLine(r, until, only = null) {
     else {
       const results = [];
       for (const l of lines.values()) {
-        const res = await renewLine(r.partner_id, l.providerId, { username: l.username, password: l.password, months: r.months, until, mac: l.mac, phone: r.phone || "" })
+        const res = await renewLine(r.partner_id, l.providerId, { username: l.username, password: l.password, months: r.months, until, mac: l.mac, phone: r.phone || "", name: r.client_name || "", retry })
           .catch((e) => ({ status: "failed", reason: e.message }));
         results.push({ ...res, username: l.username });
       }
@@ -351,7 +351,7 @@ export async function retryPanelLine(id) {
   // Várias linhas: tenta só as que falharam (o link pode somar meses; repetir uma já renovada daria meses a mais).
   const failed = String(r.line_error || "").replace(/^\d+ de \d+ linhas renovadas\. /, "").split("; ").map((x) => x.split(": ")[0]).filter(Boolean);
   const multi = /^\d+ de \d+ linhas renovadas\. /.test(String(r.line_error || ""));
-  const { line } = await renewPanelLine(r, until, multi && failed.length ? new Set(failed) : null);
+  const { line } = await renewPanelLine(r, until, multi && failed.length ? new Set(failed) : null, true);
   return line;
 }
 
@@ -511,6 +511,15 @@ export async function saveRenewSettings(partnerId, botId, input, actor) {
     metadata: { enabled: next.enabled, reminder: next.reminder, periods: Object.keys(next.prices), mpToken: input.mpToken === undefined ? "kept" : input.mpToken ? "set" : "removed",
       provider: next.provider, ipKey: input.ipKey === undefined ? "kept" : input.ipKey ? "set" : "removed" } });
   return { account };
+}
+
+/** Botão "Tentar de novo" (só renovações pagas da própria revenda). Antes de chamar o painel, confere se já renovou. */
+export async function retryLineFor(partnerId, id, actor) {
+  const [own] = await q(`SELECT id FROM whatsapp_renewals WHERE id = :id AND partner_id = :partnerId AND status = 'paid'`, { id, partnerId });
+  if (!own) throw new AppError(404, "NOT_FOUND", "Renovação não encontrada.");
+  const line = await retryPanelLine(id);
+  await audit({ actor, action: "whatsapp.renewal.line_retry", entityType: "whatsapp_renewal", entityId: id, metadata: { status: line.status } });
+  return { status: line.status, message: line.status === "renewed" ? "Linha renovada no painel IPTV." : line.reason || "Não foi possível renovar." };
 }
 
 /** Revenda renovou a linha à mão no painel IPTV. */

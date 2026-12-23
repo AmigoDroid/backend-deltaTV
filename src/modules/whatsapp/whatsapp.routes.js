@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { validate } from "../../shared/validate.js";
+import { macWriteLimiter } from "../../middleware/security.js";
 import { actorOf } from "../../shared/audit.js";
 import * as bot from "./bot.service.js";
 import * as renew from "./renew.service.js";
@@ -50,5 +51,7 @@ whatsappPanel.put("/renew", validate({ body: z.object({
   provider: z.enum(["mercadopago", "infinitepay"]).optional(), ipHandle: z.string().trim().max(61).optional(),
   ipKey: z.string().trim().max(200).optional(),
 }).strict() }), async (req, res) => noStore(res).json(await bot.saveRenew(req.user.partnerId, req.valid.body, actorOf(req))));
+whatsappPanel.post("/renewals/:id/line-retry", macWriteLimiter, validate({ params: z.object({ id: z.string().uuid() }) }), async (req, res) =>
+  noStore(res).json(await renew.retryLineFor(req.user.partnerId, req.valid.params.id, actorOf(req))));
 whatsappPanel.post("/renewals/:id/line-done", validate({ params: z.object({ id: z.string().uuid() }) }), async (req, res) =>
   noStore(res).json(await renew.markLineDone(req.user.partnerId, req.valid.params.id, actorOf(req))));
