@@ -321,3 +321,12 @@ export const neeyAccess = (cfg, { id, username }) => withSession(cfg, async (s) 
   const dns = await optionalGet(cfg, s, `/api/client_dns?${new URLSearchParams({ username })}`);
   return { username, password: String(c.password ?? ""), dns: String(dns?.domain || c.dns_domain || "") || null };
 });
+
+/** DNS do painel: [{ host, name, isDefault }]. Só nomes de servidor válidos; o resto da resposta não sai daqui. */
+export const neeyDomains = (cfg) => withSession(cfg, async (s) => {
+  const r = await api(cfg, "/api/system/domains", { token: s.token });
+  if (!r.ok || !Array.isArray(r.json.dns_domains)) throw new AppError(502, "RENEW_PANEL_ANSWER", "O painel não informou os DNS dele.");
+  const seen = new Set();
+  return r.json.dns_domains.map((d) => ({ host: String(d?.domain || "").trim().toLowerCase(), name: String(d?.name || "").trim().slice(0, 60), isDefault: !!d?.is_default }))
+    .filter((d) => /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/.test(d.host) && !seen.has(d.host) && seen.add(d.host)).slice(0, 50);
+});

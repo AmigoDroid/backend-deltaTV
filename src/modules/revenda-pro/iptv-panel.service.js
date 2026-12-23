@@ -8,7 +8,7 @@ import { AppError } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
 import { assertPublicUrl } from "../../shared/ssrf.js";
-import { capsOf, checkOn } from "./panel-adapters.js";
+import { capsOf, checkOn, domainsOf } from "./panel-adapters.js";
 import { mergeRenewConfig, RENEW_TYPES, renewConfigOf, renewTypesView, renewView, sameLink } from "./panel-renew.types.js";
 
 const MAX_PANELS = 50;
@@ -163,4 +163,29 @@ export async function removePanel(partnerId, id, actor) {
 /** Confere o acesso sem mudar nada. */
 export async function checkPanel(partnerId, id) {
   return checkOn((await panelById(partnerId, id)).cfg);
+}
+
+/**
+ * DNS que o painel informa, cruzados com os cadastrados na revenda pelo nome do servidor. Com `join`, os que já existem e estão
+ * SEM painel entram neste. DNS de outro painel nunca é tirado de lá, e nada é cadastrado aqui: os que faltam voltam com um endereço sugerido.
+ */
+export async function panelDomains(partnerId, id, { join = false } = {}, actor) {
+  const p = await panelById(partnerId, id);
+  const domains = await domainsOf(p.cfg);
+  const read = () => q(`SELECT p.id, p.name, p.base_url AS "baseUrl", p.panel_id AS "panelId", i.name AS "panelName" FROM partner_providers p LEFT JOIN iptv_panels i ON i.id = p.panel_id
+    WHERE p.partner_id = :partnerId AND p.deleted_at IS NULL ORDER BY p.created_at`, { partnerId });
+  const hostOf = (url) => { try { return new URL(url).hostname.toLowerCase(); } catch { return ""; } };
+  const matches = (rows, host) => rows.filter((r) => hostOf(r.baseUrl) === host);
+  let rows = await read(); let joined = [];
+  if (join) {
+    joined = domains.flatMap((d) => matches(rows, d.host)).filter((r) => !r.panelId).map((r) => r.id);
+    if (joined.length) { await savePanel(partnerId, id, { providerIds: [...p.dns.map((d) => d.id), ...joined] }, actor); rows = await read(); }
+  }
+  // Os DNS de um painel costumam ter a mesma porta: copia o endereço de um já cadastrado e troca só o servidor.
+  const model = domains.flatMap((d) => matches(rows, d.host))[0]?.baseUrl;
+  const suggest = (host) => { if (!model) return `http://${host}`; const u = new URL(model); u.hostname = host; return u.href.replace(/\/+$/, ""); };
+  return { joined: joined.length, domains: domains.map((d) => {
+    const own = matches(rows, d.host);
+    return { ...d, dns: own.map((r) => ({ id: r.id, name: r.name, here: r.panelId === id, panel: r.panelId && r.panelId !== id ? r.panelName : null })), suggested: own.length ? null : suggest(d.host) };
+  }) };
 }

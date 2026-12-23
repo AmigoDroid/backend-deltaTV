@@ -422,6 +422,8 @@ router.delete("/panels/:panelId", macWriteLimiter, noImpersonation, validate({ p
   noStore(res).json(await iptvPanels.removePanel(req.user.partnerId, req.valid.params.panelId, actorOf(req))));
 router.post("/panels/:panelId/check", panelReadLimiter, noImpersonation, validate({ params: panelParams }), async (req, res) =>
   noStore(res).json(await iptvPanels.checkPanel(req.user.partnerId, req.valid.params.panelId)));
+router.post("/panels/:panelId/domains", panelReadLimiter, noImpersonation, validate({ params: panelParams, body: z.object({ join: z.boolean().default(false) }).strict() }), async (req, res) =>
+  noStore(res).json(await iptvPanels.panelDomains(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 router.put("/providers/:providerId/panel", macWriteLimiter, noImpersonation, validate({ params: providerParams, body: z.object({ panelId: z.string().uuid().nullable() }).strict() }), async (req, res) =>
   noStore(res).json(await iptvPanels.moveDns(req.user.partnerId, req.valid.params.providerId, req.valid.body.panelId, actorOf(req))));
 router.post("/panels/:panelId/renewal/preview", macWriteLimiter, validate({ params: panelParams, body: z.object(lineBody).strict() }), async (req, res) =>

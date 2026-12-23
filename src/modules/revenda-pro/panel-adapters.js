@@ -5,14 +5,14 @@
  */
 import crypto from "node:crypto";
 import { AppError } from "../../shared/errors.js";
-import { neeyAccess, neeyCheck, neeyClients, neeyCreate, neeyDelete, neeyPackages, neeyUpdate } from "./panel-neey.js";
+import { neeyAccess, neeyDomains, neeyCheck, neeyClients, neeyCreate, neeyDelete, neeyPackages, neeyUpdate } from "./panel-neey.js";
 import { addMonthsSec, byLogin, sleep } from "./panel-renew.util.js";
 import { xuiAccess, xuiBlock, xuiCheck, xuiClients, xuiCreate, xuiDelete, xuiPackages, xuiUpdate } from "./panel-xui.js";
 import { form, mask, panelSays, parseCredentials, request } from "./trial-generator.service.js";
 
-const NONE = { source: "local", create: false, packages: false, screens: false, period: "months", months: [1, 2, 3, 6, 12], edit: [], trash: false, purge: false, block: false, check: false };
+const NONE = { source: "local", create: false, packages: false, screens: false, period: "months", months: [1, 2, 3, 6, 12], edit: [], trash: false, purge: false, block: false, check: false, domains: false };
 export const CAPS = {
-  neey: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["name", "phone", "packageName", "connections", "until", "priceCents", "notes", "vodPackage"], trash: true, check: true },
+  neey: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["name", "phone", "packageName", "connections", "until", "priceCents", "notes", "vodPackage"], trash: true, check: true, domains: true },
   get login() { return this.neey; }, // mesmo sistema do Neey, em outro endereço
   xui: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["notes", "connections", "until"], purge: true, block: true, check: true },
   xtream: { ...NONE, create: true, screens: true, edit: ["connections", "until"] },
@@ -129,6 +129,8 @@ export async function accessOn(cfg, { id, username }) {
   if (cfg.type === "xui") return xuiAccess(cfg, { id, username });
   return neeyAccess(cfg, { id, username });
 }
+/** DNS que o painel informa. */
+export async function domainsOf(cfg) { need(capsOf(cfg).domains, "buscar os DNS"); return neeyDomains(cfg); }
 /** Confere o acesso sem mudar nada. */
 export async function checkOn(cfg) {
   if (byLogin(cfg)) return neeyCheck(cfg);

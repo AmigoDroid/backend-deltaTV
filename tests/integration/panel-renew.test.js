@@ -8,12 +8,12 @@ process.env.DATABASE_URL = process.env.DATABASE_URL_TEST;
 process.env.RATE_LIMIT_DISABLED = "true"; process.env.ALLOW_PRIVATE_SOURCES = "true";
 
 const DAY = 86400; const now = () => Math.floor(Date.now() / 1000);
-const lines = new Map(); const calls = []; let paidRef = null; let blind = false;
+const lines = new Map(); const calls = []; let paidRef = null; let blind = false; let slow = 0; // ms que o painel demora a responder
 const br = (sec) => new Date((sec - 3 * 3600) * 1000).toISOString().slice(0, 19).replace("T", " ");
 const xui = { rows: [], mode: "" };
 const xuiRow = (days, more = {}) => { Object.assign(xui, { mode: "", plain: false, brackets: false, wipe: false }); xui.rows = [{ id: "6", username: "ana10", password: "z", exp_date: now() + 9 * DAY, enabled: "1", admin_enabled: "1", is_trial: "0", bouquet: "[1]", allowed_outputs: "[1]", package_id: "P1" },
   { id: "7", username: "ana1", password: "s-ana1", exp_date: now() + days * DAY, enabled: "1", admin_enabled: "1", is_trial: "0", max_connections: "3", active_connections: 1, reseller_notes: "Ana - (98) 9", admin_notes: "", bouquet: "[1,2,5]", allowed_outputs: "[1,2]", package_id: "P1", ...more }]; return xui.rows[1]; };
-const neey = { user: { id: 20, username: "Rev", billing_type: "mensalista", credits: 500, is_special_admin: false }, rows: [], trash: [], applied: [], open: 0, mode: "" };
+const neey = { user: { id: 20, username: "Rev", billing_type: "mensalista", credits: 500, is_special_admin: false }, rows: [], trash: [], applied: [], domains: [], open: 0, mode: "" };
 const extend = (u, months) => { const l = lines.get(u); l.exp = Math.max(l.exp, now()) + months * 30 * DAY; };
 const panel = http.createServer((req, res) => {
   let raw = ""; req.on("data", (d) => { raw += d; }); req.on("end", () => {
@@ -26,10 +26,11 @@ const panel = http.createServer((req, res) => {
     if (p === "/" && neey.home) { res.writeHead(200, { "content-type": "text/html" }); return res.end(neey.home); }
     if (p === "/api/login" && neey.home) { if (neey.block) { res.writeHead(403); return res.end("<html>"); } return neey.json ? send({ message: "Not Found" }, 404) : (res.writeHead(200), res.end("<!doctype html><html></html>")); }
     if (p === "/api/login") { if (b.username !== "Rev" || b.password !== "SENHA-NEEY") return send({ success: false, message: "Credenciais inválidas" }, 401); neey.open += 1; return send({ success: true, session_token: "SESSAO", user: neey.user }); }
-    if (["/api/logout", "/api/clients", "/api/clients/max_screens", "/api/resellers", "/api/vod/bouquets", "/api/update_package", "/api/client_dns", "/api/clients/trash", "/api/clients/trash/permanent_delete", "/api/delete_client", "/api/activate_trial", "/api/update_client"].includes(p)) {
+    if (["/api/logout", "/api/clients", "/api/clients/max_screens", "/api/resellers", "/api/vod/bouquets", "/api/update_package", "/api/client_dns", "/api/system/domains", "/api/clients/trash", "/api/clients/trash/permanent_delete", "/api/delete_client", "/api/activate_trial", "/api/update_client"].includes(p)) {
       if (req.headers.authorization !== "Bearer SESSAO") return send({ success: false, message: "Não autorizado" }, 401);
       if (req.headers.cookie !== "gp_session=SESSAO") return send({ success: false }, 401);
       if (neey.mode === "simples" && /max_screens|resellers|vod|client_dns/.test(p)) return send("x", 500);
+      if (p === "/api/system/domains") return send({ panel_domain: "x", dns_domains: neey.domains, dns_rotation: true, is_master: false });
       if (p === "/api/clients/max_screens") return send({ success: true, value: 5 }); if (p === "/api/client_dns") return send({ success: true, domain: "dns.neey.top", rotation: true });
       if (p === "/api/vod/bouquets") return send({ bouquets: [{ key: "all", name: "🌐 Todos os Bouquets" }, { key: "principal", name: "📦 PRINCIPAL" }, { key: "alternativo", name: "📦 ALTERNATIVO" }] });
       if (p === "/api/resellers") return send([{ id: 77, due_date: "2030-01-01" }, { id: 20, email: "SEGREDO@x", pix_key: "CHAVEPIX", credits: 500, billing_type: "mensalista", price_per_active_client: 2, due_date: "2027-01-10", clients_count: 5, is_overdue: false, is_blocked: false, has_access: true }]);
@@ -85,7 +86,7 @@ const panel = http.createServer((req, res) => {
     if (p === "/api.php" && qs.get("sub") === "create") { const u = b["user_data[username]"]; if (!JSON.parse(b["user_data[bouquet]"]).length) return send({ result: false, error: "PARAMETER ERROR" }); lines.set(u, { exp: Number(b["user_data[exp_date]"]) }); return send({ result: true, created_id: 9, username: u, password: b["user_data[password]"] }); }
     if (p === "/api.php") { if (b.password !== "s-ana1") return send({ result: false, error: "NOT EXISTS" }); lines.get(b.username).exp = Number(b["user_data[exp_date]"]); return send({ result: true }); }
     if (p === "/api/webhook/customer/renew") { if (req.headers.authorization !== "Bearer TOK") return send({ message: "Unauthenticated." }, 401); if (b.packageId !== "PK1") return send({ message: "Pacote inválido" }, 422); extend(b.username, 1); return send({ data: { id: "c1", username: b.username, status: "ACTIVE" } }); }
-    if (p === "/renew_client/TK") { if (b.secret !== "SEG") return send({ statusCode: 401, result: false, message: "secret inválido" }); extend(b.username, b.month); return send({ statusCode: 200, result: true, data: { username: b.username, month: b.month } }); }
+    if (p === "/renew_client/TK") { if (b.secret !== "SEG") return send({ statusCode: 401, result: false, message: "secret inválido" }); extend(b.username, b.month); return void setTimeout(() => send({ statusCode: 200, result: true, data: { username: b.username, month: b.month } }), slow); }
     if (p === "/api/api.php" && qs.get("action") !== "renew") { if (qs.get("api_key") !== "K") return send([{ status: "false", message: "wrong api key" }]); const a = qs.get("action"); if (a === "bouquet") return send([{ id: "7", name: "Brasil" }]); if (a === "reseller") return send([{ status: "true", username: "r", credits: "40" }]);
       if (a === "new") { lines.set("actnovo", { exp: now() + Number(qs.get("sub")) * 30 * DAY }); return send([{ status: "true", user_id: "5", message: "ok", url: "http://x.tv/get.php?username=actnovo&password=pp123456&type=m3u" }]); } }
     if (p === "/api/api.php") { extend(qs.get("username"), Number(qs.get("sub"))); return send([{ status: "true", messasge: "M3U renew successful." }]); }
@@ -176,7 +177,7 @@ test("período sem pacote no Sigma: não chama o painel e explica", async () => 
   reset(); await setup({ type: "sigma", url: P, apiKey: "TOK", userId: "U1", packages: { 1: "PK1" } }); const r = await run(6); assert.equal(r.status, "manual"); assert.match(r.reason, /6 meses/); assert.equal(calls.length, 0);
 });
 test("dois cliques juntos: só uma renovação", async () => {
-  reset(); await setup({ type: "client_api", url: P, apiKey: "TK", secret: "SEG" }); const rs = await Promise.all([run(), run()]);
+  reset(); await setup({ type: "client_api", url: P, apiKey: "TK", secret: "SEG" }); slow = 400; const rs = await Promise.all([run(), run()]); slow = 0; // painel lento: os dois pedidos se cruzam sempre
   assert.equal(calls.length, 1); assert.deepEqual(rs.map((x) => x.status).sort(), ["manual", "renewed"]);
 });
 test("configuração: segredos não voltam, em branco mantém, e editar ou apagar o gerador de teste não apaga a renovação", async () => {
@@ -334,6 +335,18 @@ test("neey: pacote aplicado como na tela do painel, limite de telas, filmes, men
   neey.mode = "sempacote"; r = await mk({ packageName: "COMPLETO C/ ADULTOS", name: "Outro nome" }); assert.equal(r.status, 200); assert.match(r.body.warning, /não confirmou os canais/); neey.mode = "";
   r = await cl("", undefined, "GET"); assert.deepEqual(r.body.account, { dueDate: "2027-01-10", monthly: true, perClient: 2, active: 5, credits: 500, late: false, blocked: false }); assert.doesNotMatch(JSON.stringify(r.body), /SEGREDO@x|CHAVEPIX/); assert.equal(r.body.options.maxScreens, 5);
   neey.mode = "simples"; r = await cl("", undefined, "GET"); assert.equal(r.status, 200, "complementos fora do ar não derrubam a lista"); assert.equal(r.body.account, null); assert.equal((await mk({ packageName: "P", connections: 6, name: "Sem limite" })).status, 200); neey.mode = ""; assert.equal(neey.open, 0);
+});
+test("neey: DNS do painel são juntados aos já cadastrados; os de outro painel e os que faltam só são mostrados", async () => {
+  neeyRow(10); await setup(NEEY); const mk = async (name, baseUrl, panel = null) => { const { id } = await db.PartnerProvider.create({ partnerId, name, baseUrl, playlistTemplate: "{base}/x", status: "active" }); if (panel) await sql(`UPDATE partner_providers SET panel_id = :panel WHERE id = :id`, { panel, id }); return id; };
+  const other = (await call("/revenda-pro/panels", "POST", { name: "Outro", config: { type: "client_api", url: P, apiKey: "TK", secret: "SEG" } })).body.id;
+  const a = await mk("Neey 1", "http://DNS1.exemplo.com:8080"); const b = await mk("Neey 2", "http://dns2.exemplo.com:8080", other); const no = await mk("Nada a ver", "http://xdns1.exemplo.com:8080");
+  neey.domains = [{ domain: "dns1.exemplo.com", name: "dns 01", is_default: true }, { domain: "dns2.exemplo.com", name: "dns 02" }, { domain: "dns3.exemplo.com", name: "dns 03" }, { domain: "javascript:alert(1)", name: "x" }, { domain: "dns3.exemplo.com", name: "repetido" }];
+  const ask = (join) => call(`${pn()}/domains`, "POST", { join }); const inPanel = async () => (await call("/revenda-pro/panels")).body.panels.find((p) => p.id === panelId).dns.map((d) => d.id);
+  let r = await ask(false); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.joined, 0); assert.deepEqual(await inPanel(), [providerId], "só olhar não muda nada");
+  r = await ask(true); assert.equal(r.body.joined, 1); assert.deepEqual((await inPanel()).sort(), [providerId, a].sort(), "os que já estavam continuam"); const [d1, d2, d3, ...rest] = r.body.domains; assert.equal(rest.length, 0);
+  assert.equal(d1.dns[0].here, true); assert.equal(d2.dns[0].panel, "Outro"); assert.equal(d2.dns[0].here, false); assert.deepEqual(d3.dns, []); assert.equal(d3.suggested, "http://dns3.exemplo.com:8080");
+  assert.equal((await ask(true)).body.joined, 0); assert.equal(neey.open, 0); assert.equal((await call(`/revenda-pro/panels/${other}/domains`, "POST", { join: true })).status, 409);
+  await call(`/revenda-pro/panels/${other}`, "DELETE"); await sql(`UPDATE partner_providers SET deleted_at = now() WHERE id IN (:ids)`, { ids: [a, b, no] }); neey.domains = [];
 });
 test("neey: criar com clique duplo, resposta perdida, recusa, TV que não ativa e conta por crédito", async () => {
   neeyRow(10); await setup(NEEY); let rs = await newTv().then((m) => Promise.all([create(m), create(m)])); assert.deepEqual(rs.map((x) => x.status).sort(), [200, 409]); assert.equal(news().length, 1);
