@@ -65,15 +65,17 @@ const { sequelize } = await import("../../src/db/sequelize.js");
 const { hashPassword, encryptSecret } = await import("../../src/shared/crypto.js");
 const sql = async (t, r = {}) => (await sequelize.query(t, { replacements: r }))[0];
 const sfx = randomUUID().slice(0, 8); const password = "Only-for-local-tests-2026!";
-let server, base, token, partnerId, providerId, clientId;
+let server, base, token, partnerId, providerId, clientId, panelId = null;
 const call = async (path, method = "GET", body, tk = token) => {
   const r = await fetch(`${base}/api/v1${path}`, { method, headers: { "Content-Type": "application/json", ...(tk ? { Authorization: `Bearer ${tk}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, body: await r.json().catch(() => null) };
 };
 const url = () => `/revenda-pro/trial-generators/${providerId}`;
-const setup = async (cfg) => { const r = await call(`${url()}/renewal`, "PUT", cfg); assert.equal(r.status, 200, JSON.stringify(r.body)); calls.length = 0; return r.body; };
+const pn = () => `/revenda-pro/panels/${panelId}`;
+const save = (config) => (panelId ? call(pn(), "PATCH", { config }) : call("/revenda-pro/panels", "POST", { name: "Meu painel", config, providerIds: [providerId] }));
+const setup = async (cfg) => { const r = await save(cfg); assert.ok(r.status < 300, JSON.stringify(r.body)); panelId = r.body.id; calls.length = 0; return r.body; };
 const reset = (days = 5) => { lines.set("ana1", { exp: now() + days * DAY }); return lines.get("ana1").exp; };
-const run = async (months = 1) => (await call(`${url()}/renewal/test`, "POST", { username: "ana1", months, confirm: true })).body;
+const run = async (months = 1) => (await call(`${pn()}/renewal/test`, "POST", { username: "ana1", months, confirm: true })).body;
 
 before(async () => {
   [{ id: partnerId }] = await sql(`INSERT INTO partners (name, slug, starts_at, ends_at, kind, distribution_role, panel_plan, app_renew_enabled) VALUES ('R', :s, now() - interval '1 day', now() + interval '60 days', 'reseller', 'master', 'paid', true) RETURNING id`, { s: `pr-${sfx}` });
@@ -136,15 +138,15 @@ test("dois cliques juntos: só uma renovação", async () => {
 test("configuração: segredos não voltam, em branco mantém, e editar ou apagar o gerador de teste não apaga a renovação", async () => {
   const v = await setup({ type: "sigma", url: P, apiKey: "TOK", userId: "U1", packages: { 1: "PK1" } }); assert.doesNotMatch(JSON.stringify(v), /TOK/); assert.equal(v.saved.apiKey, true);
   await setup({ type: "sigma", userId: "U1", packages: { 1: "PK1" } }); reset(); assert.equal((await run()).status, "renewed");
-  const gen = await call(url(), "PUT", { panelType: "chatbot", url: `${P}/bot/teste`, enabled: true }); assert.equal(gen.status, 200); assert.equal(gen.body.renew.type, "sigma"); assert.equal(gen.body.trialConfigured, true);
-  assert.equal((await call(`${url()}/renewal`, "PUT", { type: "chatbot", url: `${P}/bot/teste` })).status, 422); // mesmo link do teste
+  const gen = await call(url(), "PUT", { panelType: "chatbot", url: `${P}/bot/teste`, enabled: true }); assert.equal(gen.status, 200); assert.equal(gen.body.trialConfigured, true);
+  assert.equal((await save({ type: "chatbot", url: `${P}/bot/teste` })).status, 422); // mesmo link do teste
   assert.equal((await call(url(), "DELETE")).status, 200);
-  const g = (await call("/revenda-pro/trial-generators")).body; assert.equal(g.generators[0].renew.type, "sigma"); assert.equal(g.generators[0].trialConfigured, false); assert.equal(g.generators[0].enabled, false); assert.doesNotMatch(JSON.stringify(g.generators), /TOK/);
-  assert.equal((await call(`${url()}/renewal`, "PUT", { type: "custom", url: `${P}/x` })).status, 422); // sem {username}
-  assert.equal((await call(`${url()}/renewal/test`, "POST", { username: "ana1", months: 1 })).status, 400, "sem confirmação não renova");
+  const g = (await call("/revenda-pro/panels")).body; assert.equal(g.panels.length, 1); assert.equal(g.panels[0].type, "sigma"); assert.deepEqual(g.panels[0].dns.map((d) => d.id), [providerId]); assert.doesNotMatch(JSON.stringify(g.panels), /TOK/);
+  assert.equal((await save({ type: "custom", url: `${P}/x` })).status, 422); // sem {username}
+  assert.equal((await call(`${pn()}/renewal/test`, "POST", { username: "ana1", months: 1 })).status, 400, "sem confirmação não renova");
 });
 test("prévia não chama o painel nem mostra segredo", async () => {
-  reset(); await setup({ type: "client_api", url: P, apiKey: "TK9", secret: "SEGREDO1" }); const r = await call(`${url()}/renewal/preview`, "POST", { username: "ana1", months: 1 });
+  reset(); await setup({ type: "client_api", url: P, apiKey: "TK9", secret: "SEGREDO1" }); const r = await call(`${pn()}/renewal/preview`, "POST", { username: "ana1", months: 1 });
   assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(calls.length, 0); assert.doesNotMatch(JSON.stringify(r.body), /SEGREDO1|TK9|s-ana1/); assert.ok(r.body.currentUntil);
 });
 const pay = async () => {
@@ -182,15 +184,15 @@ test("neey: senha errada, usuário fora da lista, recusa, mentira e queda de con
 });
 test("neey: senha não volta, não segue para outro endereço ou usuário, e a prévia só consulta", async () => {
   neeyRow(10); const v = await setup(NEEY); assert.doesNotMatch(JSON.stringify(v), /SENHA-NEEY/); assert.equal(v.userId, "Rev");
-  assert.equal((await call(`${url()}/renewal`, "PUT", { type: "neey", userId: "Rev", url: "https://example.com" })).status, 422);
-  assert.equal((await call(`${url()}/renewal`, "PUT", { type: "neey", userId: "Outro" })).status, 422);
+  assert.equal((await save({ type: "neey", userId: "Rev", url: "https://example.com" })).status, 422);
+  assert.equal((await save({ type: "neey", userId: "Outro" })).status, 422);
   await setup({ type: "neey", userId: "Rev" });
-  const p = await call(`${url()}/renewal/preview`, "POST", { username: "ana1", months: 1 }); assert.equal(p.status, 200, JSON.stringify(p.body)); assert.equal(p.body.login, true); assert.ok(p.body.currentUntil); assert.equal(posts().length, 0); assert.equal(neey.open, 0);
+  const p = await call(`${pn()}/renewal/preview`, "POST", { username: "ana1", months: 1 }); assert.equal(p.status, 200, JSON.stringify(p.body)); assert.equal(p.body.login, true); assert.ok(p.body.currentUntil); assert.equal(posts().length, 0); assert.equal(neey.open, 0);
 });
 const newTv = async () => { const m = `CC:${randomUUID().slice(0, 8).match(/../g).join(":")}:02`.toUpperCase(); await sql(`INSERT INTO devices (id, mac, created_at, updated_at) VALUES (:d, :m, now(), now())`, { d: randomUUID(), m }); return m; };
 const create = (mac, more = {}) => call("/revenda-pro/mac/panel-client", "POST", { mac, providerId, name: "Fulano", phone: "(98) 98888-7777", packageName: "P", connections: 2, months: 3, priceCents: 3500, ...more });
 test("neey: cria cliente (não teste), ativa a TV e cadastra a ficha com o mesmo vencimento", async () => {
-  neeyRow(10); await setup(NEEY); const pk = await call(`${url()}/panel-packages`); assert.deepEqual(pk.body.packages.sort(), ["COMPLETO S/ ADULTOS", "P"]);
+  neeyRow(10); await setup(NEEY); const pk = await call(`${pn()}/packages`); assert.deepEqual(pk.body.packages.sort(), ["COMPLETO S/ ADULTOS", "P"]);
   const mac = await newTv(); assert.equal((await create(mac)).status, 409, "sem código do DNS não cria"); assert.equal(posts().length, 0);
   await sql(`INSERT INTO partner_codes (partner_id, provider_id, code, status) VALUES (:p, :v, :c, 'active')`, { p: partnerId, v: providerId, c: `T${sfx.slice(0, 5)}`.toUpperCase() });
   assert.equal((await create(mac, { packageName: "INVENTADO" })).status, 422); assert.equal((await create("CC:00:00:00:00:99")).status, 404); assert.equal(posts().length, 0);
@@ -201,10 +203,10 @@ test("neey: cria cliente (não teste), ativa a TV e cadastra a ficha com o mesmo
 });
 test("neey: lista os clientes do painel com a TV de cada um e a lixeira, sem senha nem token", async () => {
   neeyRow(10); await setup(NEEY); neey.trash = [{ id: "CLI-T", name: "Velho", username: "velho1", password: "S-LIXO", expiresAt: "2026-12-22 13:40:38", status: "trash", is_trial: 1, days_remaining: 90, stream_token: "tk" }];
-  const r = await call(`${url()}/panel-clients`); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.doesNotMatch(JSON.stringify(r.body), /s-ana1|S-LIXO|"tk"|password|token/);
+  const r = await call(`${pn()}/clients`); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.doesNotMatch(JSON.stringify(r.body), /s-ana1|S-LIXO|"tk"|password|token/);
   const ana = r.body.clients.find((c) => c.username === "ana1"); assert.equal(ana.tvs.length, 1); assert.equal(ana.tvs[0].client, "Ana"); assert.equal(r.body.clients.find((c) => c.username === "ana10").tvs.length, 0);
   assert.equal(r.body.trash[0].daysLeft, 90); assert.equal(posts().length, 0); assert.equal(neey.open, 0);
-  neey.mode = "semlixo"; const s = await call(`${url()}/panel-clients`); assert.equal(s.status, 200); assert.equal(s.body.trash, null);
+  neey.mode = "semlixo"; const s = await call(`${pn()}/clients`); assert.equal(s.status, 200); assert.equal(s.body.trash, null);
   neeyRow(10); neey.trash = [neey.rows.pop()]; const t = await run(); assert.equal(t.status, "failed"); assert.match(t.reason, /lixeira/); assert.equal(posts().length, 0);
 });
 test("neey: põe numa TV um cliente que já existe; vencido ou desconhecido não ativa", async () => {
@@ -216,7 +218,7 @@ test("neey: põe numa TV um cliente que já existe; vencido ou desconhecido não
   assert.equal((await act(mac, "CLI-B")).status, 409);
 });
 test("neey: apagar vai para a lixeira; definitivo só de quem já está nela, com id e usuário conferidos", async () => {
-  neeyRow(10); await setup(NEEY); const del = (path, id, username, confirm = true) => call(`${url()}/panel-clients/${path}`, "POST", { panelClientId: id, username, ...(confirm ? { confirm } : {}) });
+  neeyRow(10); await setup(NEEY); const del = (path, id, username, confirm = true) => call(`${pn()}/clients/${path}`, "POST", { panelClientId: id, username, ...(confirm ? { confirm } : {}) });
   const dels = () => calls.filter((c) => /delete/.test(c.path));
   assert.equal((await del("trash", "CLI-1", "ana1", false)).status, 400); assert.equal((await del("trash", "CLI-1", "ana10")).status, 404); assert.equal((await del("purge", "CLI-1", "ana1")).status, 404, "definitivo não alcança cliente ativo"); assert.equal(dels().length, 0);
   neey.mode = "recusa"; assert.equal((await del("trash", "CLI-1", "ana1")).status, 502); neey.mode = "mente"; const m = await del("trash", "CLI-1", "ana1"); assert.equal(m.status, 502); assert.match(JSON.stringify(m.body), /confirmou/);
@@ -227,7 +229,7 @@ test("neey: apagar vai para a lixeira; definitivo só de quem já está nela, co
 });
 test("neey: esvaziar a lixeira é uma chamada só, da própria conta, e só com o que a tela mostrou", async () => {
   neeyRow(10); await setup(NEEY); const T = (id, reseller_id = 20) => ({ id, name: id, username: `u-${id}`, password: "x", expiresAt: "2026-12-22 13:40:38", is_trial: 1, reseller_id });
-  const empty = (ids, more = { confirm: true }) => call(`${url()}/panel-clients/empty-trash`, "POST", { ids, ...more }); const dels = () => calls.filter((c) => /delete/.test(c.path));
+  const empty = (ids, more = { confirm: true }) => call(`${pn()}/clients/empty-trash`, "POST", { ids, ...more }); const dels = () => calls.filter((c) => /delete/.test(c.path));
   neey.trash = [T("A"), T("B")]; assert.equal((await empty(["A", "B"], {})).status, 400); assert.equal((await empty(["A"])).status, 409); assert.equal((await empty(["A", "C"])).status, 409);
   neey.trash.push(T("C", 99)); assert.equal((await empty(["A", "B", "C"])).status, 409, "cliente de outra conta na lista"); neey.trash.pop();
   neey.mode = "semlixo"; assert.equal((await empty(["A", "B"])).status, 502); assert.equal(dels().length, 0);
@@ -235,22 +237,47 @@ test("neey: esvaziar a lixeira é uma chamada só, da própria conta, e só com 
   const r = await empty(["A", "B"]); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.deleted, 2); assert.equal(dels().length, 1); assert.deepEqual(dels()[0].b, { empty_trash: true, reseller_id: 20 }); assert.equal(neey.rows.length, 2); assert.equal(neey.trash.length, 0); assert.equal(neey.open, 0);
 });
 test("neey: editar manda a ficha inteira, muda só o pedido e leva o vencimento para a ficha do DeltaTV", async () => {
-  const row = { ...neeyRow(10, { is_trial: 1, status: "active" }) }; await setup(NEEY); const patch = (p, more = {}) => call(`${url()}/panel-clients`, "PATCH", { panelClientId: "CLI-1", username: "ana1", patch: p, ...more });
+  const row = { ...neeyRow(10, { is_trial: 1, status: "active" }) }; await setup(NEEY); const patch = (p, more = {}) => call(`${pn()}/clients`, "PATCH", { panelClientId: "CLI-1", username: "ana1", patch: p, ...more });
   let r = await patch({ name: "Ana Maria", notes: "vip" }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual({ ...neey.rows[1], plan_ids: 0 }, { ...row, name: "Ana Maria", notes: "vip", plan_ids: 0 }, "teste, data e o resto intactos");
   const day = new Date(Date.now() + 40 * DAY * 1000).toISOString().slice(0, 10); r = await patch({ until: day, connections: 4, packageName: "P", priceCents: 4000 }, { syncCard: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.until, day); assert.equal(r.body.cards, 1);
   assert.equal(neey.rows[1].connections, 4); assert.equal(neey.rows[1].custom_price, 40); const [c] = await sql(`SELECT due_date::text AS due FROM reseller_clients WHERE id = :id`, { id: clientId }); assert.equal(c.due, day);
   calls.length = 0; assert.equal((await patch({})).status, 400); assert.equal((await patch({ packageName: "INVENTADO" })).status, 422); assert.equal((await patch({ until: "2026-01-01" })).status, 422);
-  assert.equal((await call(`${url()}/panel-clients`, "PATCH", { panelClientId: "CLI-9", username: "ana1", patch: { name: "XX" } })).status, 404); assert.equal(posts().length, 0);
+  assert.equal((await call(`${pn()}/clients`, "PATCH", { panelClientId: "CLI-9", username: "ana1", patch: { name: "XX" } })).status, 404); assert.equal(posts().length, 0);
   neey.mode = "mente"; assert.equal((await patch({ name: "Outra" })).status, 502); neey.mode = "recusa"; assert.equal((await patch({ name: "Outra" })).status, 502); neey.mode = ""; neey.user.billing_type = "creditos"; calls.length = 0;
   assert.equal((await patch({ connections: 9 })).status, 409); assert.equal(posts().length, 0); assert.equal((await patch({ name: "Só nome" })).status, 200); assert.equal(neey.open, 0);
 });
 test("neey: renovar pela tela, ver o acesso e criar sem TV", async () => {
-  neeyRow(10); await setup(NEEY); let r = await call(`${url()}/panel-clients/renew`, "POST", { username: "ana1", months: 1, syncCard: true, confirm: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(left() > 37); assert.equal(posts().length, 1);
+  neeyRow(10); await setup(NEEY); let r = await call(`${pn()}/clients/renew`, "POST", { username: "ana1", months: 1, syncCard: true, confirm: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(left() > 37); assert.equal(posts().length, 1);
   assert.equal((await sql(`SELECT due_date::text AS due FROM reseller_clients WHERE id = :id`, { id: clientId }))[0].due, r.body.until);
-  assert.equal((await call(`${url()}/panel-clients/renew`, "POST", { username: "ana1", months: 1 })).status, 400); neey.mode = "mente"; assert.equal((await call(`${url()}/panel-clients/renew`, "POST", { username: "ana1", months: 1, confirm: true })).status, 502); neey.mode = "";
-  r = await call(`${url()}/panel-clients/access`, "POST", { panelClientId: "CLI-1", username: "ana1" }); assert.deepEqual(r.body, { username: "ana1", password: "s-ana1" }); assert.equal((await call(`${url()}/panel-clients/access`, "POST", { panelClientId: "CLI-1", username: "ana10" })).status, 404);
+  assert.equal((await call(`${pn()}/clients/renew`, "POST", { username: "ana1", months: 1 })).status, 400); neey.mode = "mente"; assert.equal((await call(`${pn()}/clients/renew`, "POST", { username: "ana1", months: 1, confirm: true })).status, 502); neey.mode = "";
+  r = await call(`${pn()}/clients/access`, "POST", { panelClientId: "CLI-1", username: "ana1" }); assert.deepEqual(r.body, { username: "ana1", password: "s-ana1" }); assert.equal((await call(`${pn()}/clients/access`, "POST", { panelClientId: "CLI-1", username: "ana10" })).status, 404);
   assert.doesNotMatch(JSON.stringify(await sql(`SELECT metadata FROM audit_logs WHERE action LIKE 'panel_client.%'`)), /s-ana1/);
   calls.length = 0; const rs = await Promise.all([create(null), create(null)]); assert.deepEqual(rs.map((x) => x.status).sort(), [200, 409]); assert.equal(posts().length, 1); const ok1 = rs.find((x) => x.status === 200).body; assert.ok(ok1.ok && ok1.username && ok1.password && ok1.mac === null); assert.equal(neey.rows.length, 3);
+});
+test("painéis: vários painéis com seus DNS, mover, tirar, conferir login e isolamento entre revendas", async () => {
+  neeyRow(10); await setup(NEEY); const second = (await db.PartnerProvider.create({ partnerId, name: "DNS 2", baseUrl: `${P}/b`, playlistTemplate: "{base}/x", status: "active" })).id;
+  assert.equal((await call("/revenda-pro/panels", "POST", { name: "Sem acesso" })).status, 400);
+  let r = await call("/revenda-pro/panels", "POST", { name: "Outro painel", config: { type: "client_api", url: P, apiKey: "TK", secret: "SEG" }, providerIds: [second] }); assert.equal(r.status, 201, JSON.stringify(r.body)); const other = r.body.id; assert.doesNotMatch(JSON.stringify(r.body), /"TK"|"SEG"/);
+  const list = async () => Object.fromEntries((await call("/revenda-pro/panels")).body.panels.map((p) => [p.name, p.dns.map((d) => d.name)])); assert.deepEqual(await list(), { "Meu painel": ["DNS 1"], "Outro painel": ["DNS 2"] });
+  assert.equal((await call(`/revenda-pro/providers/${second}/panel`, "PUT", { panelId })).status, 200); assert.deepEqual(await list(), { "Meu painel": ["DNS 1", "DNS 2"], "Outro painel": [] });
+  r = await call(`${pn()}/clients`); assert.equal(r.body.clients.find((c) => c.username === "ana1").tvs.length, 1); assert.equal((await create(await newTv(), { panelId, providerId: undefined })).status, 422, "com dois DNS, precisa escolher");
+  assert.equal((await call(pn(), "PATCH", { name: "Neey da loja" })).body.name, "Neey da loja"); assert.equal((await run()).status, "renewed", "mudar o nome não mexe no acesso");
+  r = await call(`${pn()}/check`, "POST", {}); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.clients, 2); assert.equal(neey.open, 0);
+  assert.equal((await call(`/revenda-pro/providers/${second}/panel`, "PUT", { panelId: null })).status, 200); assert.equal((await call(pn(), "PATCH", { providerIds: [randomUUID()] })).status, 404);
+  const [{ id: alien }] = await sql(`INSERT INTO partners (name, slug, starts_at, ends_at, kind, distribution_role, panel_plan) VALUES ('Z', :s, now(), now() + interval '9 days', 'reseller', 'master', 'paid') RETURNING id`, { s: `z-${sfx}` });
+  const [{ id: foreign }] = await sql(`INSERT INTO iptv_panels (partner_id, name, type, config_enc) VALUES (:a, 'Alheio', 'neey', :c) RETURNING id`, { a: alien, c: encryptSecret(JSON.stringify(NEEY)) });
+  for (const [m, path, b] of [["PATCH", "", { name: "Meu agora" }], ["DELETE", ""], ["POST", "/check", {}], ["GET", "/clients"], ["POST", "/clients/access", { panelClientId: "CLI-1", username: "ana1" }]]) assert.equal((await call(`/revenda-pro/panels/${foreign}${path}`, m, b)).status, 404, m + path);
+  assert.equal((await call(`/revenda-pro/providers/${second}/panel`, "PUT", { panelId: foreign })).status, 404); assert.equal((await call(`/revenda-pro/panels/${other}`, "DELETE")).status, 200);
+  await sql(`UPDATE partner_providers SET deleted_at = now() WHERE id = :id`, { id: second });
+});
+test("painéis: configuração antiga, salva por DNS, renova como estava e vira painel sozinha, uma vez só", async () => {
+  await call(pn(), "DELETE"); panelId = null; const mk = async (name) => (await db.PartnerProvider.create({ partnerId, name, baseUrl: `${P}/c`, playlistTemplate: "{base}/x", status: "active" })).id; const b = await mk("DNS B");
+  const legacy = (id, more = {}) => sql(`INSERT INTO trial_generators (partner_id, provider_id, panel_type, config_enc, enabled) VALUES (:p, :v, 'custom', :c, false)`, { p: partnerId, v: id, c: encryptSecret(JSON.stringify({ url: "", renew: { type: "neey", url: P, userId: "Rev", apiKey: "SENHA-NEEY" }, ...more })) });
+  await legacy(providerId); await legacy(b, { url: `${P}/bot/teste` }); neeyRow(5); const p = await pay(); assert.equal((await p.line()).s, "renewed", "antes de virar painel, o Pix renova igual");
+  const [x, y] = await Promise.all([call("/revenda-pro/panels"), call("/revenda-pro/panels")]); const all = (await call("/revenda-pro/panels")).body.panels; assert.equal(x.status, 200); assert.equal(y.status, 200); assert.equal(all.length, 1, JSON.stringify(all)); assert.equal(all[0].name, "Neey Imports"); assert.equal(all[0].dns.length, 2); panelId = all[0].id;
+  const gens = (await call("/revenda-pro/trial-generators")).body.generators; assert.equal(gens.length, 1, "o gerador de teste do DNS B continua"); assert.equal(gens[0].providerId, b);
+  neeyRow(5); assert.equal((await run()).status, "renewed"); await call(`/revenda-pro/providers/${providerId}/panel`, "PUT", { panelId: null }); assert.equal((await call("/revenda-pro/panels")).body.panels[0].dns.length, 1, "tirado do painel, não volta sozinho");
+  await call(`/revenda-pro/providers/${providerId}/panel`, "PUT", { panelId }); await call(`/revenda-pro/providers/${b}/panel`, "PUT", { panelId: null }); await call(`/revenda-pro/trial-generators/${b}`, "DELETE"); await sql(`UPDATE partner_providers SET deleted_at = now() WHERE id = :b`, { b });
 });
 test("neey: criar com clique duplo, resposta perdida, recusa, TV que não ativa e conta por crédito", async () => {
   neeyRow(10); await setup(NEEY); let rs = await newTv().then((m) => Promise.all([create(m), create(m)])); assert.deepEqual(rs.map((x) => x.status).sort(), [200, 409]); assert.equal(posts().length, 1);
@@ -279,5 +306,5 @@ test("falhou no pagamento: Tentar de novo renova; se já renovou no painel, não
   assert.equal((await call(`/revenda-pro/whatsapp/renewals/${randomUUID()}/line-retry`, "POST", {})).status, 404);
 });
 test("removida a renovação, o pagamento segue valendo e avisa para renovar à mão", async () => {
-  reset(); assert.equal((await call(`${url()}/renewal`, "DELETE")).status, 200); const p = await pay(); const l = await p.line(); assert.equal(l.s, "manual"); assert.match(l.e, /não está configurada/);
+  reset(); assert.equal((await call(pn(), "DELETE")).status, 200); panelId = null; const p = await pay(); const l = await p.line(); assert.equal(l.s, "manual"); assert.match(l.e, /não está configurada/);
 });

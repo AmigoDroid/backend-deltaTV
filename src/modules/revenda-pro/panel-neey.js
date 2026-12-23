@@ -37,7 +37,7 @@ async function api(cfg, path, { method = "GET", token = "", body = null } = {}) 
 
 async function login(cfg) {
   const r = await api(cfg, "/api/login", { method: "POST", body: { username: cfg.userId, password: cfg.apiKey } });
-  if (!r.ok || !r.json.session_token || !r.json.user?.id) throw new AppError(422, "RENEW_LOGIN", "O painel Neey não aceitou o usuário e a senha. Confira os dados em DNS e códigos → Renovar no painel.");
+  if (!r.ok || !r.json.session_token || !r.json.user?.id) throw new AppError(422, "RENEW_LOGIN", "O painel Neey não aceitou o usuário e a senha. Confira os dados em Painéis e DNS → Editar painel.");
   return { token: r.json.session_token, user: r.json.user };
 }
 /** Entra, executa e sempre sai (não deixa sessão aberta no painel). */
@@ -253,3 +253,6 @@ export const neeyUpdate = (cfg, { id, username, patch, waits = [0, 2_000] }) => 
   }
   throw new AppError(502, "PANEL_UPDATE_UNCONFIRMED", "O painel Neey não confirmou a edição. Atualize a lista e confira antes de tentar de novo.");
 });
+
+/** Confere o login e conta os clientes. Não muda nada. */
+export const neeyCheck = (cfg) => withSession(cfg, async (s) => ({ ok: true, clients: (await listClients(cfg, s)).filter((c) => !c?.deleted_at).length, monthly: s.user.billing_type === "mensalista", credits: s.user.credits ?? null }));

@@ -12,13 +12,13 @@ import { QueryTypes } from "sequelize";
 import { sequelize } from "../../db/sequelize.js";
 import { AppError } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
-import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
-import { assertPublicUrl } from "../../shared/ssrf.js";
+import { decryptSecret } from "../../shared/crypto.js";
 import { xtreamApiUrl } from "../provider-monitor/url-utils.js";
-import { chatbotIdentity, fill, form, loadGenerator, mask, request, withIdentity } from "./trial-generator.service.js";
+import { chatbotIdentity, fill, form, mask, request, withIdentity } from "./trial-generator.service.js";
 import { neeyLookup, neeyRenew } from "./panel-neey.js";
 import { addMonthsSec, sleep } from "./panel-renew.util.js";
-import { mergeRenewConfig, readRenewAnswer, renewConfigOf, renewView } from "./panel-renew.types.js";
+import { panelById, panelOfDns } from "./iptv-panel.service.js";
+import { readRenewAnswer } from "./panel-renew.types.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const HALF_DAY = 43_200;
@@ -124,13 +124,17 @@ const running = new Set(); // uma renovação por linha de cada vez (clique dupl
  *   renewed = renovada; failed = o painel recusou; manual = sem configuração, ou não deu para confirmar (a revenda confere).
  * `retry`: segunda tentativa do mesmo pagamento — se a linha já alcançou o vencimento pago, não chama o painel de novo.
  */
-export async function renewLine(partnerId, providerId, { username, password = "", months, until, mac = "", phone = "", name = "", retry = false }) {
-  if (!providerId || !username) return manual("Sem usuário da lista ligado a este cliente.");
-  let gen;
-  try { gen = await loadGenerator(partnerId, providerId); } catch { return manual("A renovação no painel IPTV não está configurada neste DNS."); }
-  const cfg = renewConfigOf(gen.cfg);
-  if (!cfg) return manual("A renovação no painel IPTV não está configurada neste DNS.");
-  const key = `${providerId}|${username.toLowerCase()}`;
+export async function renewLine(partnerId, providerId, line) {
+  if (!providerId || !line.username) return manual("Sem usuário da lista ligado a este cliente.");
+  let panel;
+  try { panel = await panelOfDns(partnerId, providerId); } catch (e) { return manual(e instanceof AppError ? e.message : "Não consegui ler o painel deste DNS."); }
+  if (!panel) return manual("A renovação no painel IPTV não está configurada neste DNS.");
+  return renewOnPanel(partnerId, panel, providerId, line);
+}
+
+/** Renova num painel já carregado. `providerId` (o DNS da linha) serve para conferir o vencimento no servidor. */
+export async function renewOnPanel(partnerId, { id: panelId, cfg }, providerId, { username, password = "", months, until, mac = "", phone = "", name = "", retry = false }) {
+  const key = `${panelId || providerId}|${username.toLowerCase()}`;
   if (running.has(key)) return manual("Já havia uma renovação desta linha em andamento. Confira no painel IPTV.");
   running.add(key);
   try {
@@ -172,64 +176,28 @@ export async function renewLine(partnerId, providerId, { username, password = ""
   } finally { running.delete(key); }
 }
 
-/* ------------------------------------------------------------------ configuração e teste (painel da revenda) */
+/* ------------------------------------------------------------------ prévia e teste (painel da revenda) */
 
-async function rowOf(partnerId, providerId) {
-  const [p] = await q(`SELECT id, name FROM partner_providers WHERE id = :providerId AND partner_id = :partnerId AND deleted_at IS NULL`, { providerId, partnerId });
-  if (!p) throw new AppError(404, "NOT_FOUND", "DNS não encontrado.");
-  const [g] = await q(`SELECT id, panel_type AS "panelType", config_enc AS enc FROM trial_generators WHERE provider_id = :providerId AND partner_id = :partnerId`, { providerId, partnerId });
-  let cfg = {};
-  if (g) { try { cfg = JSON.parse(decryptSecret(g.enc)); } catch { /* chave trocada: começa de novo */ } }
-  return { g, cfg };
-}
-
-export async function saveRenewal(partnerId, providerId, input, actor) {
-  const { g, cfg } = await rowOf(partnerId, providerId);
-  const out = mergeRenewConfig(input, renewConfigOf(cfg), cfg, g?.panelType);
-  if (out.error) throw new AppError(422, "RENEW_CONFIG_INVALID", out.error);
-  await assertPublicUrl(out.cfg.url.replace(/\{[a-z]+\}/g, "x"));
-  const next = { ...cfg, url: cfg.url || "", renew: out.cfg };
-  for (const k of ["renewUrl", "renewMethod", "renewBody", "renewHeaders"]) delete next[k];
-  await writeCfg(partnerId, providerId, g, next);
-  await audit({ actor, action: "panel_renewal.save", entityType: "partner_provider", entityId: providerId, metadata: { type: out.cfg.type, host: renewView(next).host } });
-  return renewView(next);
-}
-export async function removeRenewal(partnerId, providerId, actor) {
-  const { g, cfg } = await rowOf(partnerId, providerId);
-  if (!g) return { configured: false };
-  const next = { ...cfg };
-  for (const k of ["renew", "renewUrl", "renewMethod", "renewBody", "renewHeaders"]) delete next[k];
-  if (!next.url) await sequelize.query(`DELETE FROM trial_generators WHERE id = :id AND partner_id = :partnerId`, { replacements: { id: g.id, partnerId } });
-  else await writeCfg(partnerId, providerId, g, next);
-  await audit({ actor, action: "panel_renewal.remove", entityType: "partner_provider", entityId: providerId });
-  return { configured: false };
-}
-const writeCfg = (partnerId, providerId, g, cfg) => sequelize.query(g
-  ? `UPDATE trial_generators SET config_enc = :enc, updated_at = now() WHERE provider_id = :providerId AND partner_id = :partnerId`
-  // DNS sem gerador de teste: guarda só a renovação (gerador desligado, sem link de teste).
-  : `INSERT INTO trial_generators (partner_id, provider_id, panel_type, config_enc, enabled) VALUES (:partnerId, :providerId, 'custom', :enc, false)`,
-{ replacements: { enc: encryptSecret(JSON.stringify(cfg)), providerId, partnerId } });
-
-/** Senha da linha, se alguma TV desta revenda neste DNS usa esse usuário. */
-async function accountOf(partnerId, providerId, username) {
-  const rows = await q(`SELECT credentials_enc AS enc, trim(mac) AS mac FROM activations WHERE partner_id = :partnerId AND provider_id = :providerId AND status <> 'revoked' AND credentials_enc IS NOT NULL`, { partnerId, providerId });
+/** Senha da linha, se alguma TV desta revenda, num DNS deste painel, usa esse usuário. */
+async function accountOf(partnerId, dns, username) {
+  if (!dns.length) return null;
+  const rows = await q(`SELECT credentials_enc AS enc, trim(mac) AS mac, provider_id AS "providerId" FROM activations WHERE partner_id = :partnerId AND provider_id IN (:ids) AND status <> 'revoked' AND credentials_enc IS NOT NULL`,
+    { partnerId, ids: dns.map((d) => d.id) });
   for (const r of rows) {
-    try { const c = JSON.parse(decryptSecret(r.enc)); if (String(c.username).toLowerCase() === username.toLowerCase()) return { username: c.username, password: c.password || "", mac: r.mac }; } catch { /* */ }
+    try { const c = JSON.parse(decryptSecret(r.enc)); if (String(c.username).toLowerCase() === username.toLowerCase()) return { username: c.username, password: c.password || "", mac: r.mac, providerId: r.providerId }; } catch { /* */ }
   }
   return null;
 }
 
 /** Mostra o que seria enviado, sem chamar a renovação (não gasta crédito). */
-export async function previewRenewal(partnerId, providerId, { username, months }) {
-  const { cfg: all } = await rowOf(partnerId, providerId);
-  const cfg = renewConfigOf(all);
-  if (!cfg) throw new AppError(404, "RENEW_NOT_CONFIGURED", "Salve a configuração da renovação primeiro.");
-  const acc = await accountOf(partnerId, providerId, username);
+export async function previewRenewal(partnerId, panelId, { username, months }) {
+  const { cfg, dns } = await panelById(partnerId, panelId);
+  const acc = await accountOf(partnerId, dns, username);
   if (cfg.type === "neey") {
     const c = await neeyLookup(cfg, username);
     return { method: "POST", host: new URL(cfg.url).host, body: "", known: !!acc, currentUntil: c.until ? isoDay(c.until) : null, login: true, trial: c.trial, monthly: c.monthly, credits: c.credits };
   }
-  const current = acc ? await lineExpiry(await providerUrl(partnerId, providerId), acc.username, acc.password) : null;
+  const current = acc ? await lineExpiry(await providerUrl(partnerId, acc.providerId), acc.username, acc.password) : null;
   const now = Math.floor(Date.now() / 1000);
   const call = await buildCall(cfg, { username, password: acc?.password || "", months, exp: addMonthsSec(Math.max(current || 0, now), months), mac: acc?.mac || "", phone: "", name: "" }, { lookup: false });
   const u = new URL(call.url);
@@ -238,10 +206,11 @@ export async function previewRenewal(partnerId, providerId, { username, months }
 }
 
 /** Renova DE VERDADE uma linha escolhida, para validar a configuração. Gasta crédito: a tela pede confirmação. */
-export async function testRenewal(partnerId, providerId, { username, months }, actor) {
-  const acc = await accountOf(partnerId, providerId, username);
-  if (!acc) throw new AppError(404, "RENEW_ACCOUNT_NOT_FOUND", "Nenhuma TV sua neste DNS usa esse usuário. Escolha um usuário de um cliente seu.");
-  const r = await renewLine(partnerId, providerId, { username: acc.username, password: acc.password, months, until: null, mac: acc.mac });
-  await audit({ actor, action: "panel_renewal.test", entityType: "partner_provider", entityId: providerId, metadata: { username: acc.username, months, status: r.status, verified: !!r.verified } });
+export async function testRenewal(partnerId, panelId, { username, months }, actor) {
+  const panel = await panelById(partnerId, panelId);
+  const acc = await accountOf(partnerId, panel.dns, username);
+  if (!acc) throw new AppError(404, "RENEW_ACCOUNT_NOT_FOUND", "Nenhuma TV sua nos DNS deste painel usa esse usuário. Escolha um usuário de um cliente seu.");
+  const r = await renewOnPanel(partnerId, panel, acc.providerId, { username: acc.username, password: acc.password, months, until: null, mac: acc.mac });
+  await audit({ actor, action: "panel_renewal.test", entityType: "iptv_panel", entityId: panelId, metadata: { username: acc.username, months, status: r.status, verified: !!r.verified } });
   return r;
 }

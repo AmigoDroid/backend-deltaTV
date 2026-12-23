@@ -28,7 +28,7 @@ import { normalizeMac } from "../../shared/mac.js";
 import { assertPublicUrl, parseHttpUrl, safeLookup } from "../../shared/ssrf.js";
 import * as reseller from "../devices/reseller-devices.service.js";
 import * as clientSvc from "../clients/client.service.js";
-import { renewConfigOf, renewTypesView, renewView } from "./panel-renew.types.js";
+import { renewConfigOf } from "./panel-renew.types.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const MAX_BODY = 256 * 1024;
@@ -330,7 +330,7 @@ function publicView(row) {
   try { host = new URL(cfg.url.replace(/\{[a-z]+\}/g, "x")).host; } catch { /* */ }
   return { ...rest, lastError: noIp(rest.lastError), host, hasKey: !!cfg.apiKey, packageId: cfg.packageId || "", bouquets: cfg.bouquets || "", method: cfg.method || "",
     message: cfg.message || "", hasHeaders: !!cfg.headers, body: cfg.body || "",
-    trialConfigured: !!cfg.url, renew: renewView(cfg) };
+    trialConfigured: !!cfg.url };
 }
 
 async function providerOf(partnerId, providerId) {
@@ -349,7 +349,7 @@ export async function listGenerators(partnerId) {
        WHERE t.partner_id = :partnerId ORDER BY t.created_at DESC LIMIT 30`, { partnerId }),
   ]);
   const used = new Map(today.map((r) => [r.generatorId, r.n]));
-  return { panels: Object.fromEntries(Object.entries(PANELS).map(([k, v]) => [k, { label: v.label, fields: v.fields, help: v.help }])), renewTypes: renewTypesView(),
+  return { panels: Object.fromEntries(Object.entries(PANELS).map(([k, v]) => [k, { label: v.label, fields: v.fields, help: v.help }])),
     generators: rows.map((r) => ({ ...publicView(r), usedToday: used.get(r.id) || 0 })), recent: recent.map((r) => ({ ...r, error: noIp(r.error) })) };
 }
 
@@ -416,7 +416,7 @@ export async function removeGenerator(partnerId, providerId, actor) {
 export async function loadGenerator(partnerId, providerId) {
   const [g] = await q(`SELECT ${VIEW} FROM trial_generators g WHERE g.partner_id = :partnerId
     ${providerId ? "AND g.provider_id = :providerId" : "AND g.enabled"} ORDER BY g.updated_at DESC LIMIT 1`, { partnerId, providerId: providerId || null });
-  if (!g) throw new AppError(404, "TRIAL_NOT_CONFIGURED", "Configure o gerador de teste em “DNS e códigos” primeiro.");
+  if (!g) throw new AppError(404, "TRIAL_NOT_CONFIGURED", "Configure o gerador de teste em “Painéis e DNS” primeiro.");
   let cfg;
   try { cfg = JSON.parse(decryptSecret(g.configEnc)); } catch { throw new AppError(409, "TRIAL_CONFIG_UNREADABLE", "Não consegui ler a configuração do gerador. Salve de novo a URL e o token."); }
   return { g, cfg };
@@ -469,7 +469,7 @@ export async function generateTrialForMac(partnerId, { mac: macInput, providerId
   if (provider.status !== "active") throw new AppError(409, "DNS_INACTIVE", `O DNS “${provider.name}” está desativado.`);
   const [code] = await q(`SELECT code FROM partner_codes WHERE partner_id = :partnerId AND provider_id = :providerId AND deleted_at IS NULL
     AND status = 'active' AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC LIMIT 1`, { partnerId, providerId: g.providerId });
-  if (!code) throw new AppError(409, "CODE_REQUIRED", `Crie o código do DNS “${provider.name}” em “DNS e códigos”.`);
+  if (!code) throw new AppError(409, "CODE_REQUIRED", `Crie o código do DNS “${provider.name}” em “Painéis e DNS”.`);
 
   // Antes de gastar um teste no painel: a TV existe, não tem acesso ativo desta conta e não ganhou teste recentemente.
   const device = await Device.findOne({ where: { mac }, attributes: ["id"] });

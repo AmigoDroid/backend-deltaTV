@@ -161,7 +161,7 @@ export async function saveSettings(partnerId, input, actor) {
   }
   if (input.trialProviderId) {
     const [g] = await q(`SELECT 1 FROM trial_generators WHERE partner_id = :partnerId AND provider_id = :p`, { partnerId, p: input.trialProviderId });
-    if (!g) throw new AppError(422, "TRIAL_NOT_CONFIGURED", "Esse DNS não tem gerador de teste. Configure em “DNS e códigos”.");
+    if (!g) throw new AppError(422, "TRIAL_NOT_CONFIGURED", "Esse DNS não tem gerador de teste. Configure em “Painéis e DNS”.");
   }
   const { enabled, ...texts } = input;
   const settings = { ...(bot.settings || {}) };

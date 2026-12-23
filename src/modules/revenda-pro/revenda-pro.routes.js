@@ -46,6 +46,7 @@ import { providerQuality, recentQualityAlerts } from "../provider-monitor/qualit
 import { dnsHealthDetail, dnsHealthExtras } from "./dns-health.service.js";
 import { migrateTvs, migrationTvs, previewMigration } from "./dns-migrate.service.js";
 import * as panelRenew from "./panel-renew.service.js";
+import * as iptvPanels from "./iptv-panel.service.js";
 import * as panelClient from "./panel-client.service.js";
 import * as trialGen from "./trial-generator.service.js";
 import { whatsappPanel } from "../whatsapp/whatsapp.routes.js";
@@ -298,7 +299,7 @@ router.post("/sales/:id/reject", masterOnly, stockWriteLimiter, noImpersonation,
   validate({ params: id, body: z.object({ reason: z.string().trim().min(3).max(300) }).strict() }),
   async (req, res) => noStore(res).json(await network.rejectOrder(seller(req), req.valid.params.id, req.valid.body.reason, actorOf(req))));
 
-/* ---------- DNS e códigos (1 DNS por código) ---------- */
+/* ---------- DNS e código (1 DNS por código) ---------- */
 const providerParams = z.object({ providerId: z.string().uuid() });
 const providerBody = z.object({
   name: z.string().trim().min(2).max(120), baseUrl: z.string().trim().min(8).max(500),
@@ -399,7 +400,7 @@ router.delete("/trial-generators/:providerId", validate({ params: providerParams
   noStore(res).json(await trialGen.removeGenerator(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
 router.post("/trial-generators/:providerId/check", macWriteLimiter, validate({ params: providerParams }), async (req, res) =>
   noStore(res).json(await trialGen.checkGenerator(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
-/* ---------- Renovação da linha no painel IPTV (quando o Pix é pago): um tipo de painel por DNS ---------- */
+/* ---------- Renovação da linha no painel IPTV (quando o Pix é pago): o tipo e o acesso ficam no painel ---------- */
 const packageId = z.string().trim().max(60).optional();
 const renewalBody = z.object({
   type: z.enum(["neey", "xui", "xtream", "sigma", "chatbot", "client_api", "activation", "custom"]),
@@ -409,48 +410,58 @@ const renewalBody = z.object({
   packages: z.object({ 1: packageId, 3: packageId, 6: packageId, 12: packageId }).strict().optional(),
 }).strict();
 const lineBody = { username: z.string().trim().min(1).max(128), months: z.number().int().min(1).max(12).default(1) };
-router.put("/trial-generators/:providerId/renewal", noImpersonation, validate({ params: providerParams, body: renewalBody }), async (req, res) =>
-  noStore(res).json(await panelRenew.saveRenewal(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
-router.delete("/trial-generators/:providerId/renewal", noImpersonation, validate({ params: providerParams }), async (req, res) =>
-  noStore(res).json(await panelRenew.removeRenewal(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
-router.post("/trial-generators/:providerId/renewal/preview", macWriteLimiter, validate({ params: providerParams, body: z.object(lineBody).strict() }), async (req, res) =>
-  noStore(res).json(await panelRenew.previewRenewal(req.user.partnerId, req.valid.params.providerId, req.valid.body)));
+/* ---------- Painéis IPTV: cadastro (nome, tipo e acesso) com os DNS dentro ---------- */
+const panelParams = z.object({ panelId: z.string().uuid() });
+const panelBody = z.object({ name: z.string().trim().min(2).max(60), config: renewalBody, providerIds: z.array(z.string().uuid()).max(200).optional() }).strict();
+router.get("/panels", async (req, res) => noStore(res).json(await iptvPanels.listPanels(req.user.partnerId)));
+router.post("/panels", macWriteLimiter, noImpersonation, validate({ body: panelBody }), async (req, res) =>
+  noStore(res).status(201).json(await iptvPanels.savePanel(req.user.partnerId, null, req.valid.body, actorOf(req))));
+router.patch("/panels/:panelId", macWriteLimiter, noImpersonation, validate({ params: panelParams, body: panelBody.partial() }), async (req, res) =>
+  noStore(res).json(await iptvPanels.savePanel(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
+router.delete("/panels/:panelId", macWriteLimiter, noImpersonation, validate({ params: panelParams }), async (req, res) =>
+  noStore(res).json(await iptvPanels.removePanel(req.user.partnerId, req.valid.params.panelId, actorOf(req))));
+router.post("/panels/:panelId/check", panelReadLimiter, noImpersonation, validate({ params: panelParams }), async (req, res) =>
+  noStore(res).json(await iptvPanels.checkPanel(req.user.partnerId, req.valid.params.panelId)));
+router.put("/providers/:providerId/panel", macWriteLimiter, noImpersonation, validate({ params: providerParams, body: z.object({ panelId: z.string().uuid().nullable() }).strict() }), async (req, res) =>
+  noStore(res).json(await iptvPanels.moveDns(req.user.partnerId, req.valid.params.providerId, req.valid.body.panelId, actorOf(req))));
+router.post("/panels/:panelId/renewal/preview", macWriteLimiter, validate({ params: panelParams, body: z.object(lineBody).strict() }), async (req, res) =>
+  noStore(res).json(await panelRenew.previewRenewal(req.user.partnerId, req.valid.params.panelId, req.valid.body)));
 // Renova de verdade (gasta crédito no painel IPTV): exige a confirmação explícita da tela.
-router.post("/trial-generators/:providerId/renewal/test", macWriteLimiter, noImpersonation,
-  validate({ params: providerParams, body: z.object({ ...lineBody, confirm: z.literal(true) }).strict() }), async (req, res) =>
-    noStore(res).json(await panelRenew.testRenewal(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+router.post("/panels/:panelId/renewal/test", macWriteLimiter, noImpersonation,
+  validate({ params: panelParams, body: z.object({ ...lineBody, confirm: z.literal(true) }).strict() }), async (req, res) =>
+    noStore(res).json(await panelRenew.testRenewal(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 /* Cliente novo criado no painel IPTV (não é teste) e já ativado na TV. */
-router.get("/trial-generators/:providerId/panel-packages", panelReadLimiter, noImpersonation, validate({ params: providerParams }), async (req, res) =>
-  noStore(res).json(await panelClient.panelPackages(req.user.partnerId, req.valid.params.providerId)));
+router.get("/panels/:panelId/packages", panelReadLimiter, noImpersonation, validate({ params: panelParams }), async (req, res) =>
+  noStore(res).json(await panelClient.panelPackages(req.user.partnerId, req.valid.params.panelId)));
 router.post("/mac/panel-client", macWriteLimiter, noImpersonation, validate({ body: z.object({
-  mac: z.string().trim().min(12).max(17).nullable().default(null), providerId: z.string().uuid(), name: z.string().trim().min(1).max(120), phone: z.string().trim().max(30).nullable().optional(),
+  mac: z.string().trim().min(12).max(17).nullable().default(null), panelId: z.string().uuid().optional(), providerId: z.string().uuid().optional(), name: z.string().trim().min(1).max(120), phone: z.string().trim().max(30).nullable().optional(),
   packageName: z.string().trim().min(1).max(120), connections: z.number().int().min(1).max(10).default(1), months: z.number().int().min(1).max(12).default(1),
   priceCents: z.number().int().min(0).max(10_000_000).nullable().default(null),
 }).strict() }), async (req, res) => noStore(res).json(await panelClient.createPanelClient(req.user.partnerId, req.valid.body, actorOf(req))));
 /* Clientes que já existem no painel IPTV: ver, editar, renovar, mostrar o acesso, apagar e pôr numa TV. */
-router.get("/trial-generators/:providerId/panel-clients", panelReadLimiter, noImpersonation, validate({ params: providerParams }), async (req, res) =>
-  noStore(res).json(await panelClient.panelClients(req.user.partnerId, req.valid.params.providerId)));
+router.get("/panels/:panelId/clients", panelReadLimiter, noImpersonation, validate({ params: panelParams }), async (req, res) =>
+  noStore(res).json(await panelClient.panelClients(req.user.partnerId, req.valid.params.panelId)));
 // Apagar no painel: "trash" vai para a lixeira; "purge" é definitivo. A tela pede confirmação nos dois.
 const panelDeleteBody = z.object({ panelClientId: z.string().trim().min(1).max(80), username: z.string().trim().min(1).max(128), confirm: z.literal(true) }).strict();
 for (const [path, purge] of [["trash", false], ["purge", true]])
-  router.post(`/trial-generators/:providerId/panel-clients/${path}`, macWriteLimiter, noImpersonation, validate({ params: providerParams, body: panelDeleteBody }), async (req, res) =>
-    noStore(res).json(await panelClient.deletePanelClient(req.user.partnerId, req.valid.params.providerId, { ...req.valid.body, purge }, actorOf(req))));
-router.post("/trial-generators/:providerId/panel-clients/empty-trash", macWriteLimiter, noImpersonation, validate({ params: providerParams,
+  router.post(`/panels/:panelId/clients/${path}`, macWriteLimiter, noImpersonation, validate({ params: panelParams, body: panelDeleteBody }), async (req, res) =>
+    noStore(res).json(await panelClient.deletePanelClient(req.user.partnerId, req.valid.params.panelId, { ...req.valid.body, purge }, actorOf(req))));
+router.post("/panels/:panelId/clients/empty-trash", macWriteLimiter, noImpersonation, validate({ params: panelParams,
   body: z.object({ ids: z.array(z.string().min(1).max(80)).min(1).max(5000), confirm: z.literal(true) }).strict() }), async (req, res) =>
-  noStore(res).json(await panelClient.emptyPanelTrash(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+  noStore(res).json(await panelClient.emptyPanelTrash(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 const panelRef = { panelClientId: z.string().trim().min(1).max(80), username: z.string().trim().min(1).max(128) };
-router.patch("/trial-generators/:providerId/panel-clients", macWriteLimiter, noImpersonation, validate({ params: providerParams, body: z.object({ ...panelRef, syncCard: z.boolean().default(false),
+router.patch("/panels/:panelId/clients", macWriteLimiter, noImpersonation, validate({ params: panelParams, body: z.object({ ...panelRef, syncCard: z.boolean().default(false),
   patch: z.object({ name: z.string().trim().min(2).max(120).optional(), phone: z.string().trim().max(30).optional(), packageName: z.string().trim().min(1).max(120).optional(),
     connections: z.number().int().min(1).max(10).optional(), until: z.string().date().optional(), priceCents: z.number().int().min(0).max(10_000_000).optional(), notes: z.string().trim().max(500).optional(),
   }).strict().refine((v) => Object.keys(v).length > 0, "Nada para mudar.") }).strict() }), async (req, res) =>
-  noStore(res).json(await panelClient.updatePanelClient(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
-router.post("/trial-generators/:providerId/panel-clients/renew", macWriteLimiter, noImpersonation, validate({ params: providerParams,
+  noStore(res).json(await panelClient.updatePanelClient(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
+router.post("/panels/:panelId/clients/renew", macWriteLimiter, noImpersonation, validate({ params: panelParams,
   body: z.object({ username: panelRef.username, months: z.number().int().min(1).max(12), syncCard: z.boolean().default(false), confirm: z.literal(true) }).strict() }), async (req, res) =>
-  noStore(res).json(await panelClient.renewPanelClient(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
-router.post("/trial-generators/:providerId/panel-clients/access", macWriteLimiter, noImpersonation, validate({ params: providerParams, body: z.object(panelRef).strict() }), async (req, res) =>
-  noStore(res).json(await panelClient.panelClientAccess(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
+  noStore(res).json(await panelClient.renewPanelClient(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
+router.post("/panels/:panelId/clients/access", macWriteLimiter, noImpersonation, validate({ params: panelParams, body: z.object(panelRef).strict() }), async (req, res) =>
+  noStore(res).json(await panelClient.panelClientAccess(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 router.post("/mac/panel-activate", macWriteLimiter, noImpersonation, validate({ body: z.object({
-  mac: z.string().trim().min(12).max(17), providerId: z.string().uuid(), panelClientId: z.string().trim().min(1).max(80) }).strict() }),
+  mac: z.string().trim().min(12).max(17), panelId: z.string().uuid().optional(), providerId: z.string().uuid().optional(), panelClientId: z.string().trim().min(1).max(80) }).strict() }),
 async (req, res) => noStore(res).json(await panelClient.activatePanelClient(req.user.partnerId, req.valid.body, actorOf(req))));
 /* Histórico de testes: listar e apagar (apagado, a TV/o WhatsApp volta a poder ganhar teste). Só da própria revenda. */
 router.get("/trials", validate({ query: z.object({ ...pageQuery, q: z.string().max(60).optional(),
