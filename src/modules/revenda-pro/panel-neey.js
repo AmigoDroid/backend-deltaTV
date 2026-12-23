@@ -95,14 +95,16 @@ const planIds = (v) => {
   try { const j = JSON.parse(t); if (Array.isArray(j)) return j; } catch { /* "1,2" */ }
   return t.split(",").map((x) => x.trim()).filter(Boolean).map((x) => (/^\d+$/.test(x) ? Number(x) : x));
 };
+/** O painel guarda "principal" como "vod_01", e a tela dele volta a enviar "principal" ao editar. */
+const vodKey = (v) => (v === "vod_01" ? "principal" : String(v ?? ""));
 /** A ficha como a tela do painel envia ao salvar; muda só o vencimento (e deixa de ser teste). */
 const sheet = (c, user, exp) => ({
   id: c.id, name: c.name ?? "", username: c.username, password: c.password, connections: c.connections, whatsapp: c.whatsapp ?? "", expiresAt: neeyDate(exp),
   status: "active", package: c.package, price: c.price ?? 0, reseller_id: c.reseller_id ?? user.id, reseller_name: c.reseller_name ?? user.username,
   notes: c.notes ?? "", is_trial: 0,
   // Campos que a tela do painel também envia: devolvidos como estão, para o painel não zerar.
-  ...Object.fromEntries(["custom_price", "vod_package", "restream_type", "is_restream", "allowed_ip", "stream_token"].filter((k) => c[k] !== undefined && c[k] !== null).map((k) => [k, c[k]])),
-  plan_ids: planIds(c.plan_ids), caller_user: user.username, is_special_admin: 0,
+  ...Object.fromEntries(["custom_price", "vod_package", "restream_type", "is_restream", "allowed_ip", "stream_token"].filter((k) => c[k] !== undefined && c[k] !== null).map((k) => [k, k === "vod_package" ? vodKey(c[k]) : c[k]])),
+  plan_ids: planIds(c.plan_ids), caller_user: user.username, is_special_admin: false, from_edit_modal: true, plan_months: Number(c.plan_months) || 1,
 });
 
 /**
@@ -169,11 +171,14 @@ function checkOptions(o, { packageName, vodPackage, connections }) {
   if (vodPackage && !o.vods.some((v) => v.id === vodPackage)) throw new AppError(422, "PANEL_BAD_VOD", "Escolha um grupo de filmes e séries da lista.");
   if (connections !== undefined && o.maxScreens && connections > o.maxScreens) throw new AppError(422, "PANEL_MAX_SCREENS", `Sua conta no painel permite até ${o.maxScreens} telas por cliente.`);
 }
-/** Segunda chamada da tela do painel. Devolve um aviso quando não dá para garantir os canais; nunca desfaz o cliente já salvo. */
-async function applyPackage(cfg, s, id, name) {
-  const bouquet = PACKAGE_BOUQUET[name];
+/**
+ * Segunda chamada da tela do painel, só para cliente NOVO. Devolve um aviso quando não dá para garantir os canais; nunca desfaz o já salvo.
+ * Pacote sem número conhecido: salva a ficha como a tela de edição faz, que é como o painel troca de pacote.
+ */
+async function applyPackage(cfg, s, c, name) {
+  const id = String(c.id); const bouquet = PACKAGE_BOUQUET[name];
   const look = `Confira no painel se os canais do pacote “${name}” estão certos.`;
-  if (!bouquet) return look;
+  if (!bouquet) { await api(cfg, "/api/update_client", { method: "POST", token: s.token, body: { ...sheet(c, s.user, 0), expiresAt: c.expiresAt } }).catch(() => null); return look; }
   const r = await api(cfg, "/api/update_package", { method: "POST", token: s.token, body: { id, package: name, bouquet } }).catch(() => null);
   return r?.ok ? null : `O painel não confirmou os canais do pacote. ${look}`;
 }
@@ -214,7 +219,7 @@ export async function neeyCreate(cfg, { name, phone = "", packageName, vodPackag
     for (const w of waits) {
       if (w) await sleep(w);
       const c = await findClient(cfg, s, username).catch(() => null);
-      if (c) return { username, password: String(c.password || password), until: neeyExpiry(c.expiresAt) || until, warning: await applyPackage(cfg, s, String(c.id), packageName) };
+      if (c) return { username, password: String(c.password || password), until: neeyExpiry(c.expiresAt) || until, warning: await applyPackage(cfg, s, c, packageName) };
     }
     throw new AppError(502, "PANEL_CREATE_UNCONFIRMED", `O painel não confirmou o cadastro. Antes de tentar de novo, procure “${name}” (usuário ${username}) no painel, para não criar duas vezes.`);
   });
@@ -230,7 +235,7 @@ export const neeyClients = (cfg) => withSession(cfg, async (s) => {
     active: Number(me.clients_count) || 0, credits: Number(me.credits) || 0, late: !!me.is_overdue, blocked: !!me.is_blocked || me.has_access === false } : null;
   const options = await optionsOf(cfg, s, rows);
   const pick = (c) => ({ id: String(c.id), name: String(c.name ?? ""), username: String(c.username ?? ""), password: String(c.password ?? ""), phone: String(c.whatsapp ?? ""), until: neeyExpiry(c.expiresAt),
-    trial: !!Number(c.is_trial), package: String(c.package ?? ""), screens: Number(c.connections) || 0, online: Number(c.online_conns) || 0, status: String(c.status ?? ""), price: Number(c.custom_price) || Number(c.price) || 0, notes: String(c.notes ?? ""), vod: String(c.vod_package ?? "") });
+    trial: !!Number(c.is_trial), package: String(c.package ?? ""), screens: Number(c.connections) || 0, online: Number(c.online_conns) || 0, status: String(c.status ?? ""), price: Number(c.custom_price) || Number(c.price) || 0, notes: String(c.notes ?? ""), vod: vodKey(c.vod_package) });
   return { account, options, clients: rows.filter((c) => !c?.deleted_at).map(pick), trash: trash && trash.map((c) => ({ ...pick(c), daysLeft: Number(c.days_remaining) || 0 })) };
 });
 
@@ -297,11 +302,11 @@ export const neeyUpdate = (cfg, { id, username, patch, waits = [0, 2_000] }) => 
   if (answer && !answer.ok) throw new AppError(502, "PANEL_UPDATE_REFUSED", `O painel recusou a edição (HTTP ${answer.status}).${answer.said ? ` O painel disse: “${answer.said}”` : ""}`);
   // Telefone, valor e observação ficam de fora da conferência: o painel pode guardar em outro formato.
   const saved = (x) => (patch.name === undefined || String(x.name).trim() === patch.name) && (patch.packageName === undefined || x.package === patch.packageName)
-    && (!patch.vodPackage || x.vod_package === patch.vodPackage) && (patch.connections === undefined || Number(x.connections) === patch.connections) && (!patch.until || String(x.expiresAt).slice(0, 10) === patch.until);
+    && (!patch.vodPackage || vodKey(x.vod_package) === vodKey(patch.vodPackage)) && (patch.connections === undefined || Number(x.connections) === patch.connections) && (!patch.until || String(x.expiresAt).slice(0, 10) === patch.until);
   for (const w of waits) {
     if (w) await sleep(w);
     const now = await findClient(cfg, s, username).catch(() => null);
-    if (now && saved(now)) return { until: neeyExpiry(now.expiresAt), warning: patch.packageName !== undefined ? await applyPackage(cfg, s, id, patch.packageName) : null };
+    if (now && saved(now)) return { until: neeyExpiry(now.expiresAt) }; // ao editar, a tela do painel não chama update_package: salvar a ficha já troca o pacote
   }
   throw new AppError(502, "PANEL_UPDATE_UNCONFIRMED", "O painel não confirmou a edição. Atualize a lista e confira antes de tentar de novo.");
 });
