@@ -16,6 +16,7 @@ import { decryptSecret } from "../../shared/crypto.js";
 import { xtreamApiUrl } from "../provider-monitor/url-utils.js";
 import { chatbotIdentity, fill, form, mask, request, withIdentity } from "./trial-generator.service.js";
 import { neeyLookup, neeyRenew } from "./panel-neey.js";
+import { xuiLookup, xuiRenew } from "./panel-xui.js";
 import { addMonthsSec, sleep } from "./panel-renew.util.js";
 import { panelById, panelOfDns } from "./iptv-panel.service.js";
 import { readRenewAnswer } from "./panel-renew.types.js";
@@ -27,49 +28,29 @@ const brDay = (sec) => new Date(sec * 1000).toLocaleDateString("pt-BR", { timeZo
 const isoDay = (sec) => new Date(sec * 1000).toLocaleDateString("en-CA", { timeZone: "America/Fortaleza" });
 
 /** Vencimento atual da linha no servidor IPTV, em segundos (null = não deu para ler ou a linha não vence). */
-export async function lineExpiry(baseUrl, username, password) {
+export const lineExpiry = async (baseUrl, username, password) => (await lineInfo(baseUrl, username, password))?.until ?? null;
+/** O que o servidor informa sobre a linha: { until, screens, online, trial, blocked }, ou null se não deu para ler. */
+export async function lineInfo(baseUrl, username, password) {
   if (!baseUrl || !username || !password) return null;
   try {
     const u = xtreamApiUrl(baseUrl);
     u.search = form({ username, password });
     const res = await request({ method: "GET", url: u.href, timeoutMs: 8_000 });
-    const exp = Number(JSON.parse(res.text)?.user_info?.exp_date);
-    return Number.isFinite(exp) && exp > 1e9 ? exp : null;
+    const i = JSON.parse(res.text)?.user_info;
+    if (!i || Number(i.auth) === 0) return null;
+    const exp = Number(i.exp_date);
+    return { until: Number.isFinite(exp) && exp > 1e9 ? exp : null, screens: Number(i.max_connections) || 0, online: Number(i.active_cons) || 0, trial: Number(i.is_trial) === 1, blocked: /disabled|banned/i.test(String(i.status || "")) };
   } catch { return null; }
 }
 
 const joinPath = (url, path) => { const u = new URL(url); u.search = ""; u.hash = ""; return `${u.href.replace(/\/+$/, "")}${path}`; };
 const json = (obj) => ({ headers: { "content-type": "application/json" }, body: JSON.stringify(obj) });
 
-/** O XUI edita pela numeração interna: acha o id da linha pelo usuário (comparação exata). */
-async function xuiLineId(cfg, username) {
-  const size = 1000;
-  for (let start = 0; start < 50_000; start += size) {
-    const u = new URL(cfg.url.endsWith("/") ? cfg.url : `${cfg.url}/`);
-    u.search = form({ api_key: cfg.apiKey, action: "get_lines", start, limit: size, length: size, "search[value]": username });
-    const res = await request({ method: "GET", url: u.href, maxBody: 12 * 1024 * 1024 });
-    let j = null; try { j = JSON.parse(res.text); } catch { /* */ }
-    if (!j) throw new AppError(502, "RENEW_PANEL_ANSWER", "O XUI não respondeu como API. Confira o endereço e o código de acesso.");
-    if (j.status && j.status !== "STATUS_SUCCESS") throw new AppError(502, "RENEW_PANEL_REFUSED", `O XUI recusou a consulta (${String(j.status).slice(0, 60)}).`);
-    const rows = Array.isArray(j.data) ? j.data : Object.values(j.data || {});
-    const hit = rows.find((r) => String(r?.username ?? "").toLowerCase() === username.toLowerCase());
-    if (hit?.id) return String(hit.id);
-    if (rows.length < size) break;
-  }
-  throw new AppError(404, "RENEW_LINE_NOT_FOUND", `O XUI não encontrou a linha ${username}.`);
-}
-
-/** Monta a chamada de cada painel: { method, url, headers, body }. Só o XUI consulta o painel antes (para achar o id). */
-async function buildCall(cfg, v, { lookup = true } = {}) {
+/** Monta a chamada de cada painel: { method, url, headers, body }. Neey e XUI têm fluxo próprio, com conferência no painel. */
+function buildCall(cfg, v) {
   const pkg = cfg.packages?.[v.months] || "";
   if (cfg.type === "sigma" && !pkg) throw new AppError(422, "RENEW_NO_PACKAGE", `Falta o ID do pacote de ${v.months === 1 ? "1 mês" : `${v.months} meses`} na renovação deste DNS.`);
   switch (cfg.type) {
-    case "xui": {
-      const u = new URL(cfg.url.endsWith("/") ? cfg.url : `${cfg.url}/`);
-      const id = lookup ? await xuiLineId(cfg, v.username) : "ID-DA-LINHA";
-      u.search = form({ api_key: cfg.apiKey, action: "edit_line", id });
-      return { method: "POST", url: u.href, headers: { "content-type": "application/x-www-form-urlencoded" }, body: form(pkg ? { id, package: pkg } : { id, exp_date: v.exp }) };
-    }
     case "xtream":
       return { method: "POST", url: joinPath(cfg.url, "/api.php?action=user&sub=edit"), headers: { "content-type": "application/x-www-form-urlencoded" },
         body: form({ username: v.username, password: v.password, "user_data[exp_date]": v.exp, "user_data[is_trial]": 0 }) };
@@ -113,7 +94,7 @@ async function buildCall(cfg, v, { lookup = true } = {}) {
   }
 }
 
-const providerUrl = async (partnerId, providerId) =>
+export const providerUrl = async (partnerId, providerId) =>
   (await q(`SELECT base_url AS "baseUrl" FROM partner_providers WHERE id = :providerId AND partner_id = :partnerId`, { providerId, partnerId }))[0]?.baseUrl || null;
 const manual = (reason) => ({ status: "manual", reason });
 const failed = (reason, extra = {}) => ({ status: "failed", reason, ...extra });
@@ -133,13 +114,13 @@ export async function renewLine(partnerId, providerId, line) {
 }
 
 /** Renova num painel já carregado. `providerId` (o DNS da linha) serve para conferir o vencimento no servidor. */
-export async function renewOnPanel(partnerId, { id: panelId, cfg }, providerId, { username, password = "", months, until, mac = "", phone = "", name = "", retry = false }) {
+export async function renewOnPanel(partnerId, { id: panelId, cfg }, providerId, { username, password = "", months, packageId = "", until, mac = "", phone = "", name = "", retry = false }) {
   const key = `${panelId || providerId}|${username.toLowerCase()}`;
   if (running.has(key)) return manual("Já havia uma renovação desta linha em andamento. Confira no painel IPTV.");
   running.add(key);
   try {
-    if (cfg.type === "neey") { // tem login e lista próprios: a conferência é feita no próprio painel
-      const r = await neeyRenew(cfg, { username, months, retry, paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
+    if (cfg.type === "neey" || cfg.type === "xui") { // informam a lista e o vencimento: a conferência é feita no próprio painel
+      const r = await (cfg.type === "neey" ? neeyRenew : xuiRenew)(cfg, { username, months, retry, packageId, paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
       if (r.status === "renewed") return { status: "renewed", panelUntil: isoDay(r.until), verified: true, ...(r.already ? { already: true } : {}) };
       return { status: r.status, reason: mask(r.reason, [password, cfg.apiKey]) };
     }
@@ -151,7 +132,7 @@ export async function renewOnPanel(partnerId, { id: panelId, cfg }, providerId, 
     // Painéis que recebem a data: nunca encurta uma linha que já ia mais longe que o cadastro do DeltaTV.
     const exp = Math.max(paidUntil, before && before > now ? addMonthsSec(before, months) : 0) || addMonthsSec(now, months);
     let call;
-    try { call = await buildCall(cfg, { username, password, months, exp, mac, phone, name }); }
+    try { call = buildCall(cfg, { username, password, months, exp, mac, phone, name }); }
     catch (e) { return e.code === "RENEW_NO_PACKAGE" ? manual(e.message) : failed(e instanceof AppError ? e.message : "Não consegui montar a renovação. Confira o endereço."); }
     let res = null; let ans;
     try { res = await request(call, 0); ans = res.status >= 300 && res.status < 400 ? { answer: "no", said: "o endereço redirecionou para outra página" } : readRenewAnswer(res, username); }
@@ -197,9 +178,13 @@ export async function previewRenewal(partnerId, panelId, { username, months }) {
     const c = await neeyLookup(cfg, username);
     return { method: "POST", host: new URL(cfg.url).host, body: "", known: !!acc, currentUntil: c.until ? isoDay(c.until) : null, login: true, trial: c.trial, monthly: c.monthly, credits: c.credits };
   }
+  if (cfg.type === "xui") {
+    const c = await xuiLookup(cfg, { username, months });
+    return { method: "POST", host: new URL(cfg.url).host, body: c.plan, known: !!acc, currentUntil: c.until ? isoDay(c.until) : null, login: true, trial: c.trial };
+  }
   const current = acc ? await lineExpiry(await providerUrl(partnerId, acc.providerId), acc.username, acc.password) : null;
   const now = Math.floor(Date.now() / 1000);
-  const call = await buildCall(cfg, { username, password: acc?.password || "", months, exp: addMonthsSec(Math.max(current || 0, now), months), mac: acc?.mac || "", phone: "", name: "" }, { lookup: false });
+  const call = buildCall(cfg, { username, password: acc?.password || "", months, exp: addMonthsSec(Math.max(current || 0, now), months), mac: acc?.mac || "", phone: "", name: "" });
   const u = new URL(call.url);
   const hide = (t) => { let s = String(t ?? ""); for (const x of [acc?.password, cfg.apiKey, cfg.secret]) if (x) for (const y of [x, encodeURIComponent(x)]) s = s.split(y).join("••••"); return mask(s); };
   return { method: call.method, host: u.host, body: call.body ? hide(call.body) : "", known: !!acc, currentUntil: current ? isoDay(current) : null };

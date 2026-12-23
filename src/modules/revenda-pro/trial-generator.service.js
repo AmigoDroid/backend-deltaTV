@@ -132,6 +132,7 @@ export function request({ method, url, headers = {}, body = null, maxBody = MAX_
 }
 
 export const form = (obj) => new URLSearchParams(Object.entries(obj).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => [k, String(x)]) : [[k, String(v)]]))).toString();
+const brDate = (sec) => `${new Date((sec - 3 * 3600) * 1000).toISOString().slice(0, 19).replace("T", " ")} -03:00`;
 const randUser = () => `dtv${crypto.randomInt(10_000_000, 99_999_999)}`;
 const randPass = () => crypto.randomBytes(12).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 10).padEnd(10, "7");
 
@@ -218,10 +219,13 @@ async function callPanelOnce(type, cfg, { hours, maxConnections, mac = "", phone
     base.searchParams.set("api_key", cfg.apiKey || "");
     base.searchParams.set("action", "create_line");
     ours = { username: vars.username, password: vars.password };
-    const data = { username: ours.username, password: ours.password, max_connections: maxConnections, exp_date: exp, is_trial: 1, notes: `Teste DeltaTV ${mac}`.trim() };
+    const data = { username: ours.username, password: ours.password, max_connections: maxConnections, exp_date: brDate(exp), is_trial: 1, notes: `Teste DeltaTV ${mac}`.trim(),
+      trial: 1, reseller_notes: `Teste DeltaTV ${mac}`.trim() }; // conta de revenda: sem "trial", o XUI cria um cliente PAGO e desconta crédito
     if (cfg.packageId) data.package = cfg.packageId;
-    res = await request({ method: "POST", url: base.href, headers: { "content-type": "application/x-www-form-urlencoded" }, body: form(data) });
+    const send = () => request({ method: "POST", url: base.href, headers: { "content-type": "application/x-www-form-urlencoded" }, body: form(data) });
+    res = await send();
     let j = null; try { j = JSON.parse(res.text); } catch { /* */ }
+    if (j?.status === "STATUS_INVALID_DATE") { data.exp_date = exp; res = await send(); try { j = JSON.parse(res.text); } catch { j = null; } } // versão que só aceita o número
     if (j && j.status && j.status !== "STATUS_SUCCESS") throw new AppError(502, "TRIAL_PANEL_REFUSED", `O XUI recusou: ${String(j.error || j.message || j.status).slice(0, 160)}`);
   } else if (type === "xtream") {
     const base = cfg.url.replace(/\/+$/, "");

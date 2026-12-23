@@ -407,7 +407,7 @@ const renewalBody = z.object({
   url: z.string().trim().max(1000).optional(), apiKey: z.string().trim().max(1000).optional(), secret: z.string().trim().max(500).optional(),
   userId: z.string().trim().max(80).optional(), method: z.enum(["", "GET", "POST", "PUT", "PATCH"]).optional(), message: z.string().trim().max(200).optional(),
   headers: z.string().max(2000).optional(), body: z.string().max(4000).optional(),
-  packages: z.object({ 1: packageId, 3: packageId, 6: packageId, 12: packageId }).strict().optional(),
+  packages: z.object({ 1: packageId, 3: packageId, 6: packageId, 12: packageId }).strict().optional(), bouquets: z.string().trim().max(300).optional(),
 }).strict();
 const lineBody = { username: z.string().trim().min(1).max(128), months: z.number().int().min(1).max(12).default(1) };
 /* ---------- Painéis IPTV: cadastro (nome, tipo e acesso) com os DNS dentro ---------- */
@@ -435,7 +435,7 @@ router.get("/panels/:panelId/packages", panelReadLimiter, noImpersonation, valid
   noStore(res).json(await panelClient.panelPackages(req.user.partnerId, req.valid.params.panelId)));
 router.post("/mac/panel-client", macWriteLimiter, noImpersonation, validate({ body: z.object({
   mac: z.string().trim().min(12).max(17).nullable().default(null), panelId: z.string().uuid().optional(), providerId: z.string().uuid().optional(), name: z.string().trim().min(1).max(120), phone: z.string().trim().max(30).nullable().optional(),
-  packageName: z.string().trim().min(1).max(120), connections: z.number().int().min(1).max(10).default(1), months: z.number().int().min(1).max(12).default(1),
+  packageName: z.string().trim().max(120).default(""), connections: z.number().int().min(1).max(10).default(1), months: z.number().int().min(1).max(12).default(1),
   priceCents: z.number().int().min(0).max(10_000_000).nullable().default(null),
 }).strict() }), async (req, res) => noStore(res).json(await panelClient.createPanelClient(req.user.partnerId, req.valid.body, actorOf(req))));
 /* Clientes que já existem no painel IPTV: ver, editar, renovar, mostrar o acesso, apagar e pôr numa TV. */
@@ -456,8 +456,10 @@ router.patch("/panels/:panelId/clients", macWriteLimiter, noImpersonation, valid
   }).strict().refine((v) => Object.keys(v).length > 0, "Nada para mudar.") }).strict() }), async (req, res) =>
   noStore(res).json(await panelClient.updatePanelClient(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 router.post("/panels/:panelId/clients/renew", macWriteLimiter, noImpersonation, validate({ params: panelParams,
-  body: z.object({ username: panelRef.username, months: z.number().int().min(1).max(12), syncCard: z.boolean().default(false), confirm: z.literal(true) }).strict() }), async (req, res) =>
+  body: z.object({ username: panelRef.username, months: z.number().int().min(1).max(36), packageId: z.string().trim().max(60).optional(), syncCard: z.boolean().default(false), confirm: z.literal(true) }).strict() }), async (req, res) =>
   noStore(res).json(await panelClient.renewPanelClient(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
+router.post("/panels/:panelId/clients/block", macWriteLimiter, noImpersonation, validate({ params: panelParams, body: z.object({ ...panelRef, on: z.boolean(), confirm: z.literal(true) }).strict() }), async (req, res) =>
+  noStore(res).json(await panelClient.blockPanelClient(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 router.post("/panels/:panelId/clients/access", macWriteLimiter, noImpersonation, validate({ params: panelParams, body: z.object(panelRef).strict() }), async (req, res) =>
   noStore(res).json(await panelClient.panelClientAccess(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 router.post("/mac/panel-activate", macWriteLimiter, noImpersonation, validate({ body: z.object({

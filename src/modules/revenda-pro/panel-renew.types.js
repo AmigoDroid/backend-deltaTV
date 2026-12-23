@@ -12,11 +12,11 @@ export const RENEW_TYPES = {
     help: "Use o mesmo usuário e senha com que você entra no painel Neey. O DeltaTV entra, renova o cliente, confere o vencimento e sai.",
     labels: { userId: "Usuário do painel", apiKey: "Senha do painel", url: "Endereço do painel (só se mudar)" } },
   xui: { label: "XUI.one", fields: ["url", "apiKey", "packages"],
-    help: "Endereço da API com o código de acesso (ex.: http://painel.com:8080/AbCdEf/) e a API Key do seu usuário. Conta de revenda: informe o ID do pacote de cada período. Conta de administrador: pode deixar os pacotes vazios.",
+    help: "Endereço da API com o código de acesso (ex.: http://painel.com:8080/AbCdEf/) e a API Key do seu usuário. Os pacotes podem ficar vazios: o DeltaTV descobre pelo período. Só informe o ID se houver mais de um pacote do mesmo período.",
     labels: { url: "Endereço da API do XUI", apiKey: "API Key" } },
-  xtream: { label: "Xtream UI / Xtream Codes (antigo)", fields: ["url"],
+  xtream: { label: "Xtream UI / Xtream Codes (antigo)", fields: ["url", "bouquets"],
     help: "Endereço do painel (ex.: http://painel.com:25500). O IP da VPS DeltaTV precisa estar liberado na API do painel.",
-    labels: { url: "Endereço do painel" } },
+    labels: { url: "Endereço do painel", bouquets: "IDs dos bouquets para clientes novos (opcional)" } },
   sigma: { label: "Sigma / QPanel (API com token)", fields: ["url", "apiKey", "userId", "packages"], packagesRequired: true,
     help: "Precisa do token de integração, que o administrador do painel libera. O link de teste do chatbot do Sigma NÃO renova: ele cria um teste novo a cada chamada.",
     labels: { url: "Endereço do painel Sigma", apiKey: "Token de integração", userId: "ID do seu usuário no painel" } },
@@ -46,7 +46,7 @@ export function renewView(cfg) {
   const r = renewConfigOf(cfg);
   if (!r) return { configured: false };
   return { configured: true, type: r.type, label: RENEW_TYPES[r.type]?.label || r.type, host: hostOf(r.url), userId: r.userId || "", packages: r.packages || {},
-    method: r.method || "", message: r.message || "", body: r.body || "", saved: Object.fromEntries(SECRET_FIELDS.map((k) => [k, !!r[k]])) };
+    method: r.method || "", message: r.message || "", body: r.body || "", bouquets: r.bouquets || "", saved: Object.fromEntries(SECRET_FIELDS.map((k) => [k, !!r[k]])) };
 }
 export const renewTypesView = () => Object.fromEntries(Object.entries(RENEW_TYPES).map(([k, v]) => [k, v]));
 

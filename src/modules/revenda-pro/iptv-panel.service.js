@@ -8,7 +8,7 @@ import { AppError } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
 import { assertPublicUrl } from "../../shared/ssrf.js";
-import { neeyCheck } from "./panel-neey.js";
+import { capsOf, checkOn } from "./panel-adapters.js";
 import { mergeRenewConfig, RENEW_TYPES, renewConfigOf, renewTypesView, renewView, sameLink } from "./panel-renew.types.js";
 
 const MAX_PANELS = 50;
@@ -44,7 +44,7 @@ export async function panelOfDns(partnerId, providerId) {
   return cfg ? { id: null, name: RENEW_TYPES[cfg.type]?.label || cfg.type, type: cfg.type, cfg, dns: [{ id: providerId, name: row.name }] } : null;
 }
 
-const sameAccess = (a, b) => ["type", "url", "userId", "apiKey", "secret", "method", "message", "body", "headers"].every((k) => String(a[k] ?? "") === String(b[k] ?? ""))
+const sameAccess = (a, b) => ["type", "url", "userId", "apiKey", "secret", "method", "message", "body", "headers", "bouquets"].every((k) => String(a[k] ?? "") === String(b[k] ?? ""))
   && JSON.stringify(a.packages || {}) === JSON.stringify(b.packages || {});
 
 /** Leva a configuração antiga, salva por DNS, para painéis: DNS com o mesmo acesso ficam no mesmo painel. Pode rodar de novo sem repetir. */
@@ -83,7 +83,7 @@ export async function listPanels(partnerId) {
   return { types: renewTypesView(), panels: panels.map((p) => {
     const cfg = open(p.enc);
     return { ...(cfg ? renewView({ renew: cfg }) : { configured: false, type: p.type, label: RENEW_TYPES[p.type]?.label || p.type, saved: {}, packages: {}, unreadable: true }),
-      id: p.id, name: p.name, clients: p.type === "neey", dns: dns.filter((d) => d.panelId === p.id).map(({ id, name }) => ({ id, name })) };
+      id: p.id, name: p.name, caps: capsOf(cfg || { type: p.type }), dns: dns.filter((d) => d.panelId === p.id).map(({ id, name }) => ({ id, name })) };
   }) };
 }
 
@@ -151,9 +151,7 @@ export async function removePanel(partnerId, id, actor) {
   return { ok: true };
 }
 
-/** Confere o login sem mudar nada (só painéis em que entramos com usuário e senha). */
+/** Confere o acesso sem mudar nada. */
 export async function checkPanel(partnerId, id) {
-  const p = await panelById(partnerId, id);
-  if (p.type !== "neey") throw new AppError(409, "PANEL_CHECK_UNSUPPORTED", "Neste tipo de painel, teste com um cliente seu.");
-  return neeyCheck(p.cfg);
+  return checkOn((await panelById(partnerId, id)).cfg);
 }

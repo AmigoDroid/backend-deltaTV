@@ -10,6 +10,9 @@ process.env.RATE_LIMIT_DISABLED = "true"; process.env.ALLOW_PRIVATE_SOURCES = "t
 const DAY = 86400; const now = () => Math.floor(Date.now() / 1000);
 const lines = new Map(); const calls = []; let paidRef = null; let blind = false;
 const br = (sec) => new Date((sec - 3 * 3600) * 1000).toISOString().slice(0, 19).replace("T", " ");
+const xui = { rows: [], mode: "" };
+const xuiRow = (days, more = {}) => { Object.assign(xui, { mode: "", plain: false, brackets: false, wipe: false }); xui.rows = [{ id: "6", username: "ana10", password: "z", exp_date: now() + 9 * DAY, enabled: "1", admin_enabled: "1", is_trial: "0", bouquet: "[1]", allowed_outputs: "[1]", package_id: "P1" },
+  { id: "7", username: "ana1", password: "s-ana1", exp_date: now() + days * DAY, enabled: "1", admin_enabled: "1", is_trial: "0", max_connections: "3", active_connections: 1, reseller_notes: "Ana - (98) 9", admin_notes: "", bouquet: "[1,2,5]", allowed_outputs: "[1,2]", package_id: "P1", ...more }]; return xui.rows[1]; };
 const neey = { user: { id: 20, username: "Rev", billing_type: "mensalista", credits: 500, is_special_admin: false }, rows: [], trash: [], open: 0, mode: "" };
 const extend = (u, months) => { const l = lines.get(u); l.exp = Math.max(l.exp, now()) + months * 30 * DAY; };
 const panel = http.createServer((req, res) => {
@@ -37,14 +40,45 @@ const panel = http.createServer((req, res) => {
       if (neey.mode === "cai") return req.socket.destroy();
       return send({ success: true, message: "ok", expiresAt: row.expiresAt });
     }
-    if (p === "/CODE/") {
-      if (qs.get("api_key") !== "XUIKEY") return send({ status: "STATUS_INVALID_API_KEY" });
-      if (qs.get("action") === "get_lines") return send({ status: "STATUS_SUCCESS", data: [{ id: 6, username: "ana10" }, { id: 7, username: "ana1" }] });
-      if (qs.get("action") === "edit_line") { if (b.id !== "7") return send({ status: "STATUS_FAILURE" }); if (b.package === "P3") extend("ana1", 3); else lines.get("ana1").exp = Number(b.exp_date); return send({ status: "STATUS_SUCCESS" }); }
+    if (p === "/CODE/" || p === "/ADM/") { // XUI.one: chave de revenda e chave de administrador
+      const admin = p === "/ADM/"; const a = qs.get("action"); const many = new URLSearchParams(raw); const ok = (data) => send({ status: "STATUS_SUCCESS", data }); const bad = (status) => send({ status });
+      if (qs.get("api_key") !== "XUIKEY") return bad("STATUS_INVALID_API_KEY");
+      const packs = [{ id: "P1", package_name: "Mensal", is_official: "1", is_trial: "0", official_duration: "1", official_duration_in: "months", official_credits: "1", bouquets: "[1,2]", output_formats: "[1,2,3]" },
+        { id: "P3", package_name: "Trimestral", is_official: "1", is_trial: "0", official_duration: "3", official_duration_in: "months", official_credits: "3", bouquets: "[1,2]" }, { id: "PT", package_name: "Teste", is_official: "0", is_trial: "1", trial_duration: "6" }];
+      if (a === "packages") return admin ? bad("STATUS_INVALID_REQUEST") : send(packs); if (a === "get_packages") return admin ? send(packs) : bad("STATUS_INVALID_REQUEST");
+      if (a === "user_info") return ok({ id: "3", username: "dono", credits: "12" });
+      const get = (r) => ({ ...r, exp_date: r.exp_date == null ? null : String(r.exp_date) });
+      if (a === "get_lines") { const from = Number(qs.get("start")) || 0; const rows = [...xui.rows]; return send({ status: "STATUS_SUCCESS", data: rows.slice(from, from + 50).map(get), recordsTotal: String(rows.length), recordsFiltered: String(rows.length) }); }
+      const l = xui.rows.find((r) => r.id === (b.id || qs.get("id")));
+      if (a === "get_line") return l ? ok(get(l)) : bad("STATUS_FAILURE");
+      const date = (v) => (/^\d{4}-\d\d-\d\d/.test(v || "") && !(xui.plain && v.length > 10) ? Math.floor(Date.parse(v.length > 10 ? v.replace(" ", "T").replace(" ", "") : `${v}T23:59:59-03:00`) / 1000) : NaN);
+      const picks = () => (xui.brackets ? many.getAll("bouquets_selected[]").map(Number) : JSON.parse(b.bouquets_selected || "[]"));
+      if (xui.mode === "recusa" && a !== "get_line") return bad("STATUS_INSUFFICIENT_CREDITS");
+      if (a === "create_line") {
+        if (admin && Number.isNaN(date(b.exp_date))) return bad("STATUS_INVALID_DATE");
+        const pk = packs.find((x) => x.id === b.package); const r = { id: String(900 + xui.rows.length), username: b.username, password: b.password, package_id: b.package, is_trial: admin || b.trial === "0" ? "0" : "1", enabled: "1", admin_enabled: "1", max_connections: b.max_connections || "1", active_connections: 0,
+          reseller_notes: b.reseller_notes || "", admin_notes: "", bouquet: JSON.stringify(admin ? picks() : [1, 2]), allowed_outputs: "[1,2,3]", exp_date: admin ? date(b.exp_date) : now() + Number(pk.official_duration) * 30 * DAY };
+        xui.rows.push(r); lines.set(r.username, { exp: r.exp_date }); return ok(get(r));
+      }
+      if (!l) return bad("STATUS_FAILURE");
+      if (a === "edit_line") {
+        if (!admin && b.package) { const pk = packs.find((x) => x.id === b.package); if (!pk) return bad("STATUS_INVALID_PACKAGE"); l.exp_date = Math.max(l.exp_date, now()) + Number(pk.official_duration) * 30 * DAY; l.package_id = b.package; }
+        else { // o painel grava a ficha inteira: o que não veio é apagado
+          if (b.exp_date && Number.isNaN(date(b.exp_date))) return bad("STATUS_INVALID_DATE");
+          l.exp_date = b.exp_date ? date(b.exp_date) : null; l.bouquet = JSON.stringify(picks()); l.allowed_outputs = JSON.stringify(many.getAll("access_output[]").map(Number)); for (const k of ["max_connections", "admin_notes", "reseller_notes", "username", "password"]) l[k] = b[k] ?? "";
+        }
+        if (xui.wipe) l.bouquet = "[]";
+        if (lines.has(l.username)) lines.get(l.username).exp = l.exp_date; return ok(get(l));
+      }
+      if (a === "delete_line") { xui.rows = xui.rows.filter((r) => r !== l); return send({ status: "STATUS_SUCCESS" }); }
+      if (a === "disable_line" || a === "enable_line") { l.enabled = a === "enable_line" ? "1" : "0"; return send({ status: "STATUS_SUCCESS" }); }
     }
+    if (p === "/api.php" && qs.get("sub") === "create") { const u = b["user_data[username]"]; if (!JSON.parse(b["user_data[bouquet]"]).length) return send({ result: false, error: "PARAMETER ERROR" }); lines.set(u, { exp: Number(b["user_data[exp_date]"]) }); return send({ result: true, created_id: 9, username: u, password: b["user_data[password]"] }); }
     if (p === "/api.php") { if (b.password !== "s-ana1") return send({ result: false, error: "NOT EXISTS" }); lines.get(b.username).exp = Number(b["user_data[exp_date]"]); return send({ result: true }); }
     if (p === "/api/webhook/customer/renew") { if (req.headers.authorization !== "Bearer TOK") return send({ message: "Unauthenticated." }, 401); if (b.packageId !== "PK1") return send({ message: "Pacote inválido" }, 422); extend(b.username, 1); return send({ data: { id: "c1", username: b.username, status: "ACTIVE" } }); }
     if (p === "/renew_client/TK") { if (b.secret !== "SEG") return send({ statusCode: 401, result: false, message: "secret inválido" }); extend(b.username, b.month); return send({ statusCode: 200, result: true, data: { username: b.username, month: b.month } }); }
+    if (p === "/api/api.php" && qs.get("action") !== "renew") { if (qs.get("api_key") !== "K") return send([{ status: "false", message: "wrong api key" }]); const a = qs.get("action"); if (a === "bouquet") return send([{ id: "7", name: "Brasil" }]); if (a === "reseller") return send([{ status: "true", username: "r", credits: "40" }]);
+      if (a === "new") { lines.set("actnovo", { exp: now() + Number(qs.get("sub")) * 30 * DAY }); return send([{ status: "true", user_id: "5", message: "ok", url: "http://x.tv/get.php?username=actnovo&password=pp123456&type=m3u" }]); } }
     if (p === "/api/api.php") { extend(qs.get("username"), Number(qs.get("sub"))); return send([{ status: "true", messasge: "M3U renew successful." }]); }
     if (p === "/bot/renovar") { extend(b.username, b.months); return send({ replies: [{ message: "✅ Cliente renovado!" }] }); }
     if (p === "/bot/teste") return send({ replies: [{ message: "Usuário: novo99 Senha: abc123" }] });
@@ -74,7 +108,7 @@ const url = () => `/revenda-pro/trial-generators/${providerId}`;
 const pn = () => `/revenda-pro/panels/${panelId}`;
 const save = (config) => (panelId ? call(pn(), "PATCH", { config }) : call("/revenda-pro/panels", "POST", { name: "Meu painel", config, providerIds: [providerId] }));
 const setup = async (cfg) => { const r = await save(cfg); assert.ok(r.status < 300, JSON.stringify(r.body)); panelId = r.body.id; calls.length = 0; return r.body; };
-const reset = (days = 5) => { lines.set("ana1", { exp: now() + days * DAY }); return lines.get("ana1").exp; };
+const reset = (days = 5) => { xuiRow(days); lines.set("ana1", { exp: now() + days * DAY }); return lines.get("ana1").exp; };
 const run = async (months = 1) => (await call(`${pn()}/renewal/test`, "POST", { username: "ana1", months, confirm: true })).body;
 
 before(async () => {
@@ -93,7 +127,8 @@ after(async () => { server?.close(); panel.close(); await sequelize.close(); });
 
 const ok = [
   ["xui com pacote (revenda)", { type: "xui", url: `${P}/CODE/`, apiKey: "XUIKEY", packages: { 1: "P1", 3: "P3" } }, 3],
-  ["xui por data (administrador)", { type: "xui", url: `${P}/CODE/`, apiKey: "XUIKEY", packages: {} }, 1],
+  ["xui sem pacote configurado: descobre pelo período", { type: "xui", url: `${P}/CODE`, apiKey: "XUIKEY", packages: {} }, 3],
+  ["xui por data (administrador)", { type: "xui", url: `${P}/ADM/`, apiKey: "XUIKEY", packages: {} }, 1],
   ["xtream ui antigo", { type: "xtream", url: P }, 1],
   ["sigma com token", { type: "sigma", url: P, apiKey: "TOK", userId: "U1", packages: { 1: "PK1" } }, 1],
   ["api de clientes", { type: "client_api", url: P, apiKey: "TK", secret: "SEG" }, 6],
@@ -192,7 +227,7 @@ test("neey: senha não volta, não segue para outro endereço ou usuário, e a p
 const newTv = async () => { const m = `CC:${randomUUID().slice(0, 8).match(/../g).join(":")}:02`.toUpperCase(); await sql(`INSERT INTO devices (id, mac, created_at, updated_at) VALUES (:d, :m, now(), now())`, { d: randomUUID(), m }); return m; };
 const create = (mac, more = {}) => call("/revenda-pro/mac/panel-client", "POST", { mac, providerId, name: "Fulano", phone: "(98) 98888-7777", packageName: "P", connections: 2, months: 3, priceCents: 3500, ...more });
 test("neey: cria cliente (não teste), ativa a TV e cadastra a ficha com o mesmo vencimento", async () => {
-  neeyRow(10); await setup(NEEY); const pk = await call(`${pn()}/packages`); assert.deepEqual(pk.body.packages.sort(), ["COMPLETO S/ ADULTOS", "P"]);
+  neeyRow(10); await setup(NEEY); const pk = await call(`${pn()}/packages`); assert.deepEqual(pk.body.packages.map((x) => x.id).sort(), ["COMPLETO S/ ADULTOS", "P"]);
   const mac = await newTv(); assert.equal((await create(mac)).status, 409, "sem código do DNS não cria"); assert.equal(posts().length, 0);
   await sql(`INSERT INTO partner_codes (partner_id, provider_id, code, status) VALUES (:p, :v, :c, 'active')`, { p: partnerId, v: providerId, c: `T${sfx.slice(0, 5)}`.toUpperCase() });
   assert.equal((await create(mac, { packageName: "INVENTADO" })).status, 422); assert.equal((await create("CC:00:00:00:00:99")).status, 404); assert.equal(posts().length, 0);
@@ -287,6 +322,50 @@ test("neey: criar com clique duplo, resposta perdida, recusa, TV que não ativa 
   neeyRow(10); neey.mode = "mente"; r = await create(await newTv()); assert.equal(r.status, 502); assert.match(JSON.stringify(r.body), /duas vezes/);
   neeyRow(10); neey.mode = "semtv"; calls.length = 0; r = await create(await newTv()); assert.equal(r.status, 200, JSON.stringify(r.body)); console.log("SEMTV", r.body.ok, r.body.tvError); assert.ok(r.body.username && r.body.password); assert.equal(posts().length, 1);
   neeyRow(10); neey.user.billing_type = "creditos"; calls.length = 0; r = await create(await newTv()); assert.equal(r.status, 409); assert.equal(posts().length, 0);
+});
+/* ---------- XUI.one, Xtream e Activation com a mesma gestão ---------- */
+const XR = { type: "xui", url: `${P}/CODE/`, apiKey: "XUIKEY", packages: {} }; const XA = { ...XR, url: `${P}/ADM/` };
+const cl = (path, body, m = "POST") => call(`${pn()}/clients${path}`, m, body); const edits = () => calls.filter((c) => /edit_line|create_line|delete_line/.test(c.qs.action || ""));
+test("xui administrador: renovar e editar preservam canais, formatos, telas, senha e notas", async () => {
+  for (const mode of ["", "plain", "brackets"]) { reset(5); if (mode) xui[mode] = true; const b = { ...xui.rows[1] }; await setup(XA); const r = await run(); assert.equal(r.status, "renewed", mode + JSON.stringify(r)); assert.deepEqual({ ...xui.rows[1], exp_date: 0 }, { ...b, exp_date: 0 }, mode); }
+  reset(5); const b = { ...xui.rows[1] }; const day = new Date(Date.now() + 50 * DAY * 1000).toISOString().slice(0, 10); let r = await cl("", { panelClientId: "7", username: "ana1", patch: { connections: 5, until: day, notes: "Ana VIP" }, syncCard: true }, "PATCH"); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.until, day); assert.equal(r.body.cards, 1);
+  assert.deepEqual({ ...xui.rows[1], exp_date: 0 }, { ...b, exp_date: 0, max_connections: "5", reseller_notes: "Ana VIP" }); assert.equal((await cl("", { panelClientId: "7", username: "ana1", patch: { name: "X Y" } }, "PATCH")).status, 409);
+  reset(5); xui.wipe = true; r = await run(); assert.equal(r.status, "manual"); assert.match(r.reason, /tirou os canais/);
+});
+test("xui revenda: acha a linha na página 2, usa o pacote do período, cobra uma vez e explica recusa", async () => {
+  reset(5); await setup(XR); const mine = xui.rows.pop(); for (let k = 0; k < 70; k += 1) xui.rows.push({ ...mine, id: `x${k}`, username: `outro${k}`, password: "S-OUTRO" }); xui.rows.push(mine);
+  let r = await cl("", undefined, "GET"); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.clients.length, 72); assert.equal(r.body.caps.period, "package"); assert.deepEqual(r.body.caps.edit, ["notes"]); assert.doesNotMatch(JSON.stringify(r.body), /S-OUTRO|s-ana1|password/);
+  const a = r.body.clients.find((c) => c.username === "ana1"); assert.equal(a.tvs.length, 1); assert.equal(a.package, "Mensal"); assert.equal(a.online, 1);
+  calls.length = 0; r = await cl("/renew", { username: "ana1", months: 3, packageId: "P3", confirm: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(edits().length, 1); assert.equal(edits()[0].b.package, "P3"); assert.equal(mine.bouquet, "[1,2,5]");
+  xui.mode = "recusa"; r = await cl("/renew", { username: "ana1", months: 1, packageId: "P1", confirm: true }); assert.equal(r.status, 502); assert.match(JSON.stringify(r.body), /sem crédito/); assert.doesNotMatch(JSON.stringify(r.body), /XUIKEY/);
+  xui.mode = ""; r = await run(6); assert.equal(r.status, "manual"); assert.match(r.reason, /6 meses/); assert.equal((await cl("", { panelClientId: "7", username: "ana1", patch: { connections: 5 } }, "PATCH")).status, 409);
+});
+test("xui: criar, bloquear, ver acesso, apagar, conferir a chave", async () => {
+  for (const cfg of [XR, XA]) {
+    reset(5); await setup(cfg); let r = await call(`${pn()}/packages`); assert.deepEqual(r.body.packages.map((p) => p.id), ["P1", "P3"], "teste não entra na lista de pagos");
+    calls.length = 0; r = await create(null, { panelId, providerId: undefined, packageName: "P1", months: 1 }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.warning, null); const made = xui.rows.at(-1); assert.equal(made.username, r.body.username); assert.equal(made.is_trial, "0"); assert.equal(made.bouquet, "[1,2]"); assert.match(made.reseller_notes, /Fulano/); assert.equal(edits().length, 1);
+    if (cfg === XR) assert.equal(edits()[0].b.trial, "0"); assert.equal((await create(null, { panelId, packageName: "PT" })).status, 422);
+    const ref = { panelClientId: "7", username: "ana1" }; assert.equal((await cl("/block", { ...ref, on: true, confirm: true })).status, 200); assert.equal(xui.rows[1].enabled, "0"); assert.equal((await cl("", undefined, "GET")).body.clients.find((c) => c.id === "7").blocked, true); assert.equal((await cl("/block", { ...ref, on: false, confirm: true })).status, 200);
+    assert.deepEqual((await cl("/access", ref)).body, { username: "ana1", password: "s-ana1" }); assert.equal((await cl("/access", { ...ref, username: "ana10" })).status, 404);
+    assert.equal((await cl("/trash", { ...ref, confirm: true })).status, 409); assert.equal((await cl("/purge", { ...ref, username: "ana10", confirm: true })).status, 404); assert.equal((await cl("/purge", { ...ref, confirm: true })).status, 200); assert.equal(xui.rows.some((x) => x.id === "7"), false);
+    r = await call(`${pn()}/check`, "POST", {}); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.clients, 2); assert.equal(r.body.credits, cfg === XR ? 12 : null);
+  }
+  await setup({ ...XR, apiKey: "ERRADA" }); const r = await call(`${pn()}/check`, "POST", {}); assert.equal(r.status, 502); assert.match(JSON.stringify(r.body), /API Key inválida/); assert.doesNotMatch(JSON.stringify(r.body), /ERRADA/);
+});
+test("xtream: lista pelas TVs, cria com bouquets, edita e renova; sem apagar", async () => {
+  reset(8); await setup({ type: "xtream", url: P }); let r = await cl("", undefined, "GET"); assert.equal(r.status, 200, JSON.stringify(r.body)); const a = r.body.clients.find((c) => c.username === "ana1"); assert.ok(a.until && !a.unread); assert.equal(a.name, "Ana"); assert.doesNotMatch(JSON.stringify(r.body), /s-ana1/);
+  r = await create(null, { panelId, packageName: "" }); assert.equal(r.status, 422); assert.match(JSON.stringify(r.body), /bouquets/); await setup({ type: "xtream", bouquets: "1, 2" }); r = await create(null, { panelId, packageName: "", months: 1 }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(lines.has(r.body.username));
+  const day = new Date(Date.now() + 60 * DAY * 1000).toISOString().slice(0, 10); r = await cl("", { panelClientId: "ana1", username: "ana1", patch: { until: day } }, "PATCH"); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.until, day);
+  r = await cl("/renew", { username: "ana1", months: 1, confirm: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal((await cl("/purge", { panelClientId: "ana1", username: "ana1", confirm: true })).status, 409); assert.equal((await cl("/access", { panelClientId: "ana1", username: "ana1" })).body.password, "s-ana1");
+  blind = true; r = await cl("", undefined, "GET"); blind = false; assert.equal(r.status, 200); assert.equal(r.body.clients.find((c) => c.username === "ana1").unread, true, "servidor fora do ar: mostra a data da ficha");
+});
+test("activation: confere a chave, lista pacotes, cria e renova", async () => {
+  reset(8); await setup({ type: "activation", url: `${P}/api/api.php`, apiKey: "K" }); assert.equal((await call(`${pn()}/check`, "POST", {})).body.credits, 40); assert.deepEqual((await call(`${pn()}/packages`)).body.packages.map((p) => p.id), ["all", "7"]);
+  let r = await create(null, { panelId, packageName: "all", months: 3 }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.username, "actnovo"); assert.equal(r.body.password, "pp123456"); assert.equal((await create(null, { panelId, packageName: "all", months: 2 })).status, 422);
+  r = await cl("/renew", { username: "ana1", months: 1, confirm: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); await setup({ type: "activation", apiKey: "RUIM-9" }); r = await call(`${pn()}/check`, "POST", {}); assert.equal(r.status, 422); assert.doesNotMatch(JSON.stringify(r.body), /RUIM-9/);
+});
+test("teste grátis no XUI: vai como teste (não gasta crédito) e com data aceita", async () => {
+  reset(5); assert.equal((await call(url(), "PUT", { panelType: "xui", url: `${P}/CODE/`, apiKey: "XUIKEY", packageId: "P1", enabled: true })).status, 200); calls.length = 0; const r = await call(`${url()}/check`, "POST", {}); assert.equal(r.status, 200, JSON.stringify(r.body)); const b = edits()[0].b; assert.equal(b.trial, "1"); assert.match(b.exp_date, /^\d{4}-/); assert.equal(xui.rows.at(-1).is_trial, "1"); await call(url(), "DELETE");
 });
 test("neey: Pix pago renova; Tentar de novo não repete o que já renovou", async () => {
   neeyRow(5); await setup(NEEY); neey.mode = "recusa"; const p = await pay(); assert.equal((await p.line()).s, "failed");
