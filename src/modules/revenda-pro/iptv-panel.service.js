@@ -8,7 +8,7 @@ import { AppError } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
 import { assertPublicUrl } from "../../shared/ssrf.js";
-import { capsOf, checkOn, domainsOf } from "./panel-adapters.js";
+import { capsOf, checkOn, domainsOf, endSession } from "./panel-adapters.js";
 import { mergeRenewConfig, RENEW_TYPES, renewConfigOf, renewTypesView, renewView, sameLink } from "./panel-renew.types.js";
 
 const MAX_PANELS = 50;
@@ -130,8 +130,9 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
       await exec(`UPDATE partner_providers SET panel_id = NULL WHERE partner_id = :partnerId AND panel_id = :panelId${next.length ? " AND id NOT IN (:next)" : ""}`, { partnerId, panelId, next }, t);
       if (next.length) await exec(`UPDATE partner_providers SET panel_id = :panelId WHERE partner_id = :partnerId AND id IN (:next)`, { partnerId, panelId, next }, t);
     }
-    return { panelId, title, type: cfg?.type || old.type };
+    return { panelId, title, type: cfg?.type || old.type, before: old?.cfg && config && !sameAccess(old.cfg, cfg) ? old.cfg : null };
   });
+  if (saved.before) await endSession(saved.before);
   await audit({ actor, action: id ? "iptv_panel.update" : "iptv_panel.create", entityType: "iptv_panel", entityId: saved.panelId, metadata: { name: saved.title, type: saved.type, access: !!config, ...(providerIds ? { dns: providerIds.length } : {}) } });
   const panel = (await listPanels(partnerId)).panels.find((p) => p.id === saved.panelId);
   return check ? { ...panel, check } : panel;
@@ -154,15 +155,19 @@ export async function moveDns(partnerId, providerId, panelId, actor) {
 /** Remove só o cadastro no DeltaTV: os DNS, as TVs e os clientes do painel IPTV continuam. */
 export async function removePanel(partnerId, id, actor) {
   await adoptLegacy(partnerId);
+  const cfg = await load(partnerId, id).then((x) => x.cfg, () => null);
   const [p] = await q(`DELETE FROM iptv_panels WHERE id = :id AND partner_id = :partnerId RETURNING name, type`, { id, partnerId });
   if (!p) throw notFound();
   await audit({ actor, action: "iptv_panel.remove", entityType: "iptv_panel", entityId: id, metadata: p });
+  if (cfg) await endSession(cfg);
   return { ok: true };
 }
 
-/** Confere o acesso sem mudar nada. */
-export async function checkPanel(partnerId, id) {
-  return checkOn((await panelById(partnerId, id)).cfg);
+/** Confere o acesso sem mudar nada. `fresh`: entra de novo, para provar que o usuário e a senha ainda valem. */
+export async function checkPanel(partnerId, id, { fresh = false } = {}) {
+  const { cfg } = await panelById(partnerId, id);
+  if (fresh) await endSession(cfg);
+  return checkOn(cfg);
 }
 
 /**

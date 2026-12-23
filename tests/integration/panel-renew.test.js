@@ -13,7 +13,7 @@ const br = (sec) => new Date((sec - 3 * 3600) * 1000).toISOString().slice(0, 19)
 const xui = { rows: [], mode: "" };
 const xuiRow = (days, more = {}) => { Object.assign(xui, { mode: "", plain: false, brackets: false, wipe: false }); xui.rows = [{ id: "6", username: "ana10", password: "z", exp_date: now() + 9 * DAY, enabled: "1", admin_enabled: "1", is_trial: "0", bouquet: "[1]", allowed_outputs: "[1]", package_id: "P1" },
   { id: "7", username: "ana1", password: "s-ana1", exp_date: now() + days * DAY, enabled: "1", admin_enabled: "1", is_trial: "0", max_connections: "3", active_connections: 1, reseller_notes: "Ana - (98) 9", admin_notes: "", bouquet: "[1,2,5]", allowed_outputs: "[1,2]", package_id: "P1", ...more }]; return xui.rows[1]; };
-const neey = { user: { id: 20, username: "Rev", billing_type: "mensalista", credits: 500, is_special_admin: false }, rows: [], trash: [], applied: [], domains: [], open: 0, mode: "" };
+const neey = { user: { id: 20, username: "Rev", billing_type: "mensalista", credits: 500, is_special_admin: false }, rows: [], trash: [], applied: [], domains: [], open: 0, logins: 0, live: new Set(), mode: "" };
 const extend = (u, months) => { const l = lines.get(u); l.exp = Math.max(l.exp, now()) + months * 30 * DAY; };
 const panel = http.createServer((req, res) => {
   let raw = ""; req.on("data", (d) => { raw += d; }); req.on("end", () => {
@@ -25,18 +25,19 @@ const panel = http.createServer((req, res) => {
     calls.push({ method: req.method, path: p, qs: Object.fromEntries(qs), b, auth: req.headers.authorization });
     if (p === "/" && neey.home) { res.writeHead(200, { "content-type": "text/html" }); return res.end(neey.home); }
     if (p === "/api/login" && neey.home) { if (neey.block) { res.writeHead(403); return res.end("<html>"); } return neey.json ? send({ message: "Not Found" }, 404) : (res.writeHead(200), res.end("<!doctype html><html></html>")); }
-    if (p === "/api/login") { if (b.username !== "Rev" || b.password !== "SENHA-NEEY") return send({ success: false, message: "Credenciais inválidas" }, 401); neey.open += 1; return send({ success: true, session_token: "SESSAO", user: neey.user }); }
+    if (p === "/api/login") { if (b.username !== "Rev" || b.password !== "SENHA-NEEY") return send({ success: false, message: "Credenciais inválidas" }, 401); neey.open += 1; neey.logins += 1; neey.live = new Set(neey.single ? [] : neey.live); neey.live.add(`SESSAO-${neey.logins}`); return send({ success: true, session_token: `SESSAO-${neey.logins}`, user: neey.user }); }
     if (["/api/logout", "/api/clients", "/api/clients/max_screens", "/api/resellers", "/api/vod/bouquets", "/api/update_package", "/api/client_dns", "/api/license_status", "/api/system/domains", "/api/clients/trash", "/api/clients/trash/permanent_delete", "/api/delete_client", "/api/activate_trial", "/api/update_client"].includes(p)) {
-      if (req.headers.authorization !== "Bearer SESSAO") return send({ success: false, message: "Não autorizado" }, 401);
-      if (req.headers.cookie !== "gp_session=SESSAO") return send({ success: false }, 401);
+      if (neey.dropOn === p) { neey.dropOn = null; neey.live.clear(); neey.open = 0; }
+      const tk = String(req.headers.authorization || "").slice(7);
+      if (!neey.live.has(tk) || req.headers.cookie !== `gp_session=${tk}`) return neey.mute && p === "/api/clients" ? send([]) : send({ success: false, message: "Não autorizado" }, 401);
       if (neey.mode === "simples" && /max_screens|resellers|vod|client_dns/.test(p)) return send("x", 500);
       if (p === "/api/system/domains") return send({ panel_domain: "x", dns_domains: neey.domains, dns_rotation: true, is_master: false });
       if (p === "/api/clients/max_screens") return send({ success: true, value: 5 }); if (p === "/api/client_dns") return send({ success: true, domain: "dns.neey.top", rotation: true });
       if (p === "/api/vod/bouquets") return send({ bouquets: [{ key: "all", name: "🌐 Todos os Bouquets" }, { key: "principal", name: "📦 PRINCIPAL" }, { key: "alternativo", name: "📦 ALTERNATIVO" }] });
       if (p === "/api/license_status") return send({ active: true, hwid: "HW-SEGREDO", expires_at: neey.license || 1893456000 });
-      if (p === "/api/resellers") return send([{ id: 77, due_date: "2030-01-01" }, { id: 20, email: "SEGREDO@x", pix_key: "CHAVEPIX", credits: 500, billing_type: "mensalista", price_per_active_client: 2, due_date: "2027-01-10", clients_count: 5, is_overdue: false, is_blocked: false, has_access: true }]);
+      if (p === "/api/resellers") return send([{ id: 77, due_date: "2030-01-01" }, { id: 20, email: "SEGREDO@x", pix_key: "CHAVEPIX", credits: 500, billing_type: neey.user.billing_type, price_per_active_client: 2, due_date: "2027-01-10", clients_count: 5, is_overdue: false, is_blocked: false, has_access: true }]);
       if (p === "/api/update_package") { neey.applied.push(b); return neey.mode === "sempacote" ? send({ success: false }, 500) : send({ success: true, message: `Plano alterado para ${b.package}` }); }
-      if (p === "/api/logout") { neey.open -= 1; return send({ success: true }); }
+      if (p === "/api/logout") { neey.open -= 1; neey.live.delete(tk); return send({ success: true }); }
       if (p === "/api/clients/trash") return neey.mode === "semlixo" ? send("x", 500) : send({ success: true, total: neey.trash.length, items: neey.trash });
       if (p === "/api/clients") return send(neey.rows);
       if (neey.mode !== "recusa" && neey.mode !== "mente" && p === "/api/delete_client") { const i = neey.rows.findIndex((r) => r.id === b.id); neey.trash.push({ ...neey.rows.splice(i, 1)[0], status: "trash", days_remaining: 90 }); return neey.mode === "cai" ? req.socket.destroy() : send({ success: true }); }
@@ -339,6 +340,30 @@ test("neey: pacote aplicado como na tela do painel, limite de telas, filmes, men
   r = await cl("", undefined, "GET"); assert.deepEqual(r.body.account, { dueDate: "2027-01-10", monthly: true, perClient: 2, active: 5, credits: 500, late: false, blocked: false, licenseUntil: "2030-01-01T00:00:00.000Z" }); assert.doesNotMatch(JSON.stringify(r.body), /SEGREDO|CHAVEPIX/);
   r = await call(`${pn()}/check`, "POST", {}); assert.equal(r.body.credits, 500); assert.equal(r.body.dueDate, "2027-01-10"); assert.equal(r.body.licenseUntil, "2030-01-01T00:00:00.000Z"); assert.ok(r.body.clients > 0); assert.doesNotMatch(JSON.stringify(r.body), /SEGREDO|CHAVEPIX/); r = await cl("", undefined, "GET"); assert.equal(r.body.options.maxScreens, 5);
   neey.mode = "simples"; r = await cl("", undefined, "GET"); assert.equal(r.status, 200, "complementos fora do ar não derrubam a lista"); assert.equal(r.body.account, null); assert.equal((await mk({ packageName: "P", connections: 6, name: "Sem limite" })).status, 200); neey.mode = ""; assert.equal(neey.open, 0);
+});
+test("neey: sessão reaproveitada por minutos; se cair, entra de novo sem repetir gravação", async () => {
+  process.env.PANEL_SESSION_MINUTES = "30";
+  try {
+    neeyRow(10); await setup(NEEY); neey.logins = 0; const list = () => cl("", undefined, "GET"); const drop = () => { neey.live.clear(); neey.open = 0; };
+    const first = await Promise.all([list(), list(), call(`${pn()}/check`, "POST", {})]); assert.ok(first.every((r) => r.status === 200)); assert.equal(neey.logins, 1, "ações juntas dividem um login");
+    assert.equal((await cl("", { panelClientId: "CLI-1", username: "ana1", patch: { notes: "oi" } }, "PATCH")).status, 200); assert.equal((await run()).status, "renewed"); assert.equal(neey.logins, 1); assert.equal(neey.open, 1);
+    // O painel derrubou a sessão: a leitura e a gravação entram de novo, e o cliente é criado uma vez só.
+    drop(); let r = await list(); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(neey.logins, 2);
+    const before = neey.rows.length; const mk = (name) => create(null, { panelId, providerId: undefined, packageName: "COMPLETO C/ ADULTOS", name });
+    for (const p of ["/api/update_client", "/api/activate_trial"]) { neey.dropOn = p; const n = neey.logins; if (p.endsWith("client")) { r = await mk("Sessão caiu"); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(neey.rows.length, before + 1, "criou uma vez só"); } else { neeyRow(-2); lines.set("ana1", { exp: now() - 2 * DAY }); calls.length = 0; assert.equal((await run()).status, "renewed"); assert.equal(lines.has("ana1"), true); } assert.equal(neey.dropOn, null); assert.equal(neey.logins, n + 1, p); }
+    // Sessão morta que responde lista vazia em vez de recusar: não vira "painel sem clientes".
+    neey.mute = true; drop(); r = await list(); neey.mute = false; assert.equal(r.status, 200); assert.ok(r.body.clients.length > 0);
+    // A conta virou "crédito" com a sessão aberta: não soma dias de graça.
+    neeyRow(10); await list(); neey.user = { ...neey.user, billing_type: "credito" }; lines.set("ana1", { exp: now() + 10 * DAY }); r = await run(); assert.equal(r.status, "manual", JSON.stringify(r)); assert.notEqual((await mk("Sem crédito")).status, 200);
+    neey.mode = "simples"; assert.equal((await run()).status, "manual", "sem a rota da conta, confirma pelo login"); neeyRow(10); neey.user = { ...neey.user, billing_type: "mensalista" };
+    // Testar o acesso entra de verdade; trocar o acesso ou remover o painel encerra a sessão.
+    let n = neey.logins; assert.equal((await call(`${pn()}/check`, "POST", { fresh: true })).status, 200); assert.equal(neey.logins, n + 1);
+    neey.open = neey.live.size; await setup({ ...NEEY, userId: "OUTRO" }); assert.equal(neey.live.size, 0, "saiu do acesso antigo"); assert.equal((await list()).status, 422);
+    await setup(NEEY); assert.equal((await list()).status, 200); assert.equal(neey.live.size, 1); await call(pn(), "DELETE"); panelId = null; assert.equal(neey.live.size, 0, "painel removido");
+    // Acabou o tempo: sai do painel.
+    process.env.PANEL_SESSION_MINUTES = "0.002"; await setup(NEEY); assert.equal((await list()).status, 200); await new Promise((ok) => setTimeout(ok, 400)); assert.equal(neey.live.size, 0, "tempo esgotado"); n = neey.logins; assert.equal((await list()).status, 200); assert.equal(neey.logins, n + 1);
+    await new Promise((ok) => setTimeout(ok, 300));
+  } finally { delete process.env.PANEL_SESSION_MINUTES; neey.dropOn = null; neey.mute = false; neey.open = 0; neey.live.clear(); }
 });
 test("excluir DNS: sem TV leva o código junto; com TV exige destino, move as TVs e não troca o código do destino", async () => {
   const mk = async (name) => { const { id } = await db.PartnerProvider.create({ partnerId, name, baseUrl: `http://${name}.exemplo.com:8080`, playlistTemplate: "{base}/x", status: "active" }); const c = await call("/revenda-pro/codes", "POST", { providerId: id }); assert.equal(c.status, 201, JSON.stringify(c.body)); return { id, code: c.body }; };

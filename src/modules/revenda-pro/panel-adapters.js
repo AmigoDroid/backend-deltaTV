@@ -5,7 +5,7 @@
  */
 import crypto from "node:crypto";
 import { AppError } from "../../shared/errors.js";
-import { neeyAccess, neeyDomains, neeyCheck, neeyClients, neeyCreate, neeyDelete, neeyPackages, neeyUpdate } from "./panel-neey.js";
+import { neeyAccess, neeyDomains, neeyCheck, neeyClients, neeyCreate, neeyDelete, neeyEndSession, neeyPackages, neeyUpdate } from "./panel-neey.js";
 import { addMonthsSec, byLogin, sleep } from "./panel-renew.util.js";
 import { xuiAccess, xuiBlock, xuiCheck, xuiClients, xuiCreate, xuiDelete, xuiPackages, xuiUpdate } from "./panel-xui.js";
 import { form, mask, panelSays, parseCredentials, request } from "./trial-generator.service.js";
@@ -131,6 +131,8 @@ export async function accessOn(cfg, { id, username }) {
 }
 /** DNS que o painel informa. */
 export async function domainsOf(cfg) { need(capsOf(cfg).domains, "buscar os DNS"); return neeyDomains(cfg); }
+/** Encerra a sessão guardada do painel, nos tipos por usuário e senha. */
+export const endSession = async (cfg) => { if (byLogin(cfg)) await neeyEndSession(cfg).catch(() => {}); };
 /** Confere o acesso sem mudar nada. */
 export async function checkOn(cfg) {
   if (byLogin(cfg)) return neeyCheck(cfg);

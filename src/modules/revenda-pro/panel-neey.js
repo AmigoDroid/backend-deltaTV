@@ -1,13 +1,13 @@
 /*
  * Painel Neey Imports, e outros com o mesmo sistema (tipo "login"): trabalha com o usuário e a senha do próprio painel (ele não tem API com token fixo; a sessão dura 8 horas).
  *
- * entra → acha o cliente pelo usuário da lista → renova → lê a lista de novo para PROVAR a data → sai.
+ * entra (ou reaproveita a sessão aberta, ver withSession) → acha o cliente pelo usuário da lista → renova → lê a lista de novo para PROVAR a data.
  *   - teste ou vencido: POST /api/activate_trial { id, days } (conta de hoje);
  *   - cliente em dia: POST /api/update_client com a ficha como está e só o vencimento novo, para não perder os dias que já tem.
  *     Só em conta "mensalista": em conta por crédito a edição poderia renovar sem descontar, e isso é decisão do dono do painel.
  * is_special_admin vai sempre falso: a revenda só age com as permissões dela.
  */
-import { randomInt } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { AppError } from "../../shared/errors.js";
 import { addMonthsSec, sleep } from "./panel-renew.util.js";
 import { panelSays, request } from "./trial-generator.service.js";
@@ -25,7 +25,7 @@ export function neeyExpiry(value) {
 }
 export const neeyDate = (sec) => new Date((sec - 3 * 3600) * 1000).toISOString().slice(0, 19).replace("T", " ");
 
-async function api(cfg, path, { method = "GET", token = "", body = null } = {}) {
+async function call(cfg, path, { method = "GET", token = "", body = null } = {}) {
   const res = await request({ method, url: `${origin(cfg)}${path}`, maxBody: 12 * 1024 * 1024,
     headers: { ...(token ? { authorization: `Bearer ${token}`, cookie: `gp_session=${token}` } : {}) /* a tela do painel usa o cookie na maioria das rotas */, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : null }, 0);
   let json = null; try { json = JSON.parse(res.text); } catch { /* página */ }
@@ -33,6 +33,38 @@ async function api(cfg, path, { method = "GET", token = "", body = null } = {}) 
   if (json === null && res.status < 300 && !String(res.text || "").trim()) json = {};
   if (json === null || typeof json !== "object") throw new AppError(502, "RENEW_PANEL_ANSWER", `O painel não respondeu como esperado (HTTP ${res.status}). Se continuar, ele pode estar bloqueando o servidor DeltaTV: fale com o dono do painel.`);
   return { ok: res.status < 400 && json.success !== false && !json.error, status: res.status, json, said: panelSays(res.text) };
+}
+
+/**
+ * Sessões abertas: uma por acesso (endereço, usuário e senha), só na memória deste processo, por PANEL_SESSION_MINUTES
+ * minutos a partir do login (padrão 30; 0 = entrar e sair em cada ação). O painel não é avisado a cada uso.
+ */
+const sessions = new Map(); const byToken = new Map();
+const keepMs = () => { const m = Number(process.env.PANEL_SESSION_MINUTES || (process.env.NODE_ENV === "test" ? 0 : 30)); return m > 0 ? Math.min(m, 240) * 60_000 : 0; };
+const keyOf = (cfg) => createHash("sha256").update(JSON.stringify([cfg.type, origin(cfg), cfg.userId, cfg.apiKey])).digest("hex");
+const EXPIRED = /n[ãa]o (autenticad|autorizad)|sess[ãa]o (expirad|inv[áa]lid|encerrad)|token (expirad|inv[áa]lid)|unauthori[sz]ed|unauthenticated|fa[çc]a login/i;
+const refusedSession = (r) => !r.ok && (r.status === 401 || EXPIRED.test(r.said || ""));
+
+/** Entra de novo quando o painel derrubou a sessão, ou para confirmar algo (`alive`: a antiga ainda vale, então sai dela). Pedidos juntos dividem o mesmo login. */
+async function enterAgain(e, usedToken, alive = false) {
+  if (e.s.token !== usedToken) return; // outro pedido já entrou de novo
+  e.entering ||= login(e.cfg).then(async (s) => { Object.assign(e.s, s); byToken.set(s.token, e); e.proven = false; e.runs = 1; if (alive && s.token !== usedToken) await leave(e.cfg, usedToken); }).finally(() => { e.entering = null; });
+  await e.entering;
+}
+/**
+ * Chamada ao painel. Se a sessão REAPROVEITADA foi recusada, entra de novo e repete uma vez: recusa por falta de sessão quer dizer
+ * que nada foi executado. Resposta que não dá para entender só é repetida em leitura; numa gravação, quem chama confere na lista.
+ */
+async function api(cfg, path, options = {}) {
+  const e = byToken.get(options.token);
+  if (!e) return call(cfg, path, options);
+  const token = e.s.token; const stale = e.proven; // só desconfia da sessão que já funcionou antes
+  const again = async () => { await enterAgain(e, token); return call(cfg, path, { ...options, token: e.s.token }); };
+  let r;
+  try { r = await call(cfg, path, { ...options, token }); }
+  catch (err) { if (stale && (options.method || "GET") === "GET" && err.code === "RENEW_PANEL_ANSWER" && /\/api\/clients$/.test(path.split("?")[0])) return again(); throw err; }
+  if (r.ok) e.proven = true; else if (stale && refusedSession(r)) return again();
+  return r;
 }
 
 /** O endereço não tem o sistema do Neey: diz o que dá para reconhecer na página de entrada, para a revenda saber o que fazer. */
@@ -57,15 +89,40 @@ async function login(cfg) {
   if (!r.ok || !r.json.session_token || !r.json.user?.id) throw new AppError(422, "RENEW_LOGIN", "O painel não aceitou o usuário e a senha. Confira os dados em Painéis → Editar painel.");
   return { token: r.json.session_token, user: r.json.user };
 }
-/** Entra, executa e sempre sai (não deixa sessão aberta no painel). */
+const leave = (cfg, token) => call(cfg, "/api/logout", { method: "POST", token, body: {} }).catch(() => {});
+/** Tira a sessão de uso e sai do painel assim que ninguém mais estiver usando. */
+async function close(e) {
+  if (sessions.get(e.key) === e) sessions.delete(e.key);
+  clearTimeout(e.timer); e.over = true;
+  if (e.uses || !e.s || e.left) return;
+  e.left = true; const { token } = e.s;
+  for (const [t, x] of byToken) if (x === e) byToken.delete(t);
+  await leave(e.cfg, token);
+}
+/** Encerra a sessão guardada de um acesso (senha trocada, painel removido ou teste do acesso, que precisa entrar de verdade). */
+export async function neeyEndSession(cfg) { const e = sessions.get(keyOf(cfg)); if (e) await close(e); }
+
+/** Executa com a sessão aberta deste acesso, ou entra. Erro que deixa dúvida sobre a sessão a encerra: a próxima ação entra de novo. */
 async function withSession(cfg, fn) {
-  const s = await login(cfg);
-  try { return await fn(s); } finally { await api(cfg, "/api/logout", { method: "POST", token: s.token, body: {} }).catch(() => {}); }
+  const ms = keepMs();
+  if (!ms) { const s = await login(cfg); try { return await fn(s); } finally { await leave(cfg, s.token); } }
+  const key = keyOf(cfg); let e = sessions.get(key);
+  if (!e) {
+    e = { key, cfg, uses: 0, runs: 0 }; const made = e; sessions.set(key, made);
+    e.ready = login(cfg).then((s) => { made.s = { ...s }; byToken.set(s.token, made); if (!made.over) { made.timer = setTimeout(() => close(made), ms); made.timer.unref?.(); } });
+  }
+  e.uses += 1; e.runs += 1;
+  try { await e.ready; return await fn(e.s); }
+  catch (err) { if (!(err instanceof AppError) || ["RENEW_PANEL_ANSWER", "RENEW_LOGIN"].includes(err.code)) { sessions.get(key) === e && sessions.delete(key); e.over = true; } throw err; }
+  finally { e.uses -= 1; if (e.over) await close(e); }
 }
 async function listClients(cfg, { token, user }) {
   const q = new URLSearchParams({ reseller_user: user.username, reseller_id: String(user.id) });
-  const r = await api(cfg, `/api/clients?${q}`, { token });
-  const rows = Array.isArray(r.json) ? r.json : Array.isArray(r.json.clients) ? r.json.clients : null;
+  const read = async (t) => { const x = await api(cfg, `/api/clients?${q}`, { token: t }); return { r: x, rows: Array.isArray(x.json) ? x.json : Array.isArray(x.json.clients) ? x.json.clients : null }; };
+  let { r, rows } = await read(token);
+  // Lista vazia numa sessão reaproveitada pode ser sessão derrubada sem aviso: confirma uma vez com um login novo.
+  const e = byToken.get(token);
+  if (r.ok && rows && !rows.length && e && e.runs > 1 && !e.empty) { await enterAgain(e, e.s.token, true); ({ r, rows } = await read(e.s.token)); e.empty = r.ok && !!rows && !rows.length; }
   if (!r.ok || !rows) throw new AppError(502, "RENEW_PANEL_ANSWER", "O painel não devolveu a lista de clientes.");
   return rows;
 }
@@ -86,8 +143,20 @@ async function findClient(cfg, s, username) {
 /** Só consulta: confere o login e mostra o cliente como está no painel. */
 export const neeyLookup = (cfg, username) => withSession(cfg, async (s) => {
   const c = await findClient(cfg, s, username);
-  return { until: neeyExpiry(c.expiresAt), trial: !!Number(c.is_trial), monthly: s.user.billing_type === "mensalista", credits: s.user.credits ?? null };
+  return { until: neeyExpiry(c.expiresAt), trial: !!Number(c.is_trial), monthly: await isMonthly(cfg, s), credits: s.user.credits ?? null };
 });
+
+/** Conta mensal? Decide se dá para mexer em data sem descontar crédito, então não vale a resposta guardada de um login anterior. */
+async function isMonthly(cfg, s) {
+  const e = byToken.get(s.token);
+  if (e && e.runs > 1) {
+    const rows = await api(cfg, `/api/resellers?${new URLSearchParams({ owner_user: s.user.username, owner_id: String(s.user.id) })}`, { token: s.token }).then((r) => (r.ok ? r.json : null), () => null);
+    const type = Array.isArray(rows) ? rows.find((r) => Number(r?.id) === Number(s.user.id))?.billing_type : null;
+    if (typeof type === "string" && type) s.user = { ...s.user, billing_type: type };
+    else await enterAgain(e, e.s.token, true); // o painel não disse: o login diz
+  }
+  return s.user.billing_type === "mensalista";
+}
 
 const planIds = (v) => {
   if (Array.isArray(v)) return v;
@@ -119,7 +188,7 @@ export async function neeyRenew(cfg, { username, months, paidUntil = 0, retry = 
       const had = neeyExpiry(before.expiresAt); const now = Math.floor(Date.now() / 1000);
       if (retry && had && paidUntil && had >= paidUntil - 3 * HALF_DAY) return { status: "renewed", until: had, already: true };
       const target = Math.max(paidUntil, addMonthsSec(Math.max(had || 0, now), months));
-      const monthly = s.user.billing_type === "mensalista";
+      const monthly = await isMonthly(cfg, s);
       const fresh = !!Number(before.is_trial) || !had || had <= now;
       if (!fresh && !monthly) return { status: "manual", reason: "Sua conta no painel é por crédito e este cliente ainda está em dia. Renove no painel, para o crédito ser descontado certo." };
       let current = before; let answer = null; let net = "";
@@ -203,7 +272,7 @@ const digits = (n) => String(randomInt(1, 10)) + Array.from({ length: n - 1 }, (
  */
 export async function neeyCreate(cfg, { name, phone = "", packageName, vodPackage = "", connections = 1, months = 1, priceCents = null, waits = [0, 2_000] }) {
   return withSession(cfg, async (s) => {
-    if (s.user.billing_type !== "mensalista") throw new AppError(409, "PANEL_CREDIT_ACCOUNT", "Sua conta no painel é por crédito. Crie o cliente no painel, para o crédito ser descontado certo.");
+    if (!(await isMonthly(cfg, s))) throw new AppError(409, "PANEL_CREDIT_ACCOUNT", "Sua conta no painel é por crédito. Crie o cliente no painel, para o crédito ser descontado certo.");
     const rows = await listClients(cfg, s);
     const options = await optionsOf(cfg, s, rows);
     checkOptions(options, { packageName, vodPackage, connections });
@@ -300,7 +369,7 @@ export const neeyUpdate = (cfg, { id, username, patch, waits = [0, 2_000] }) => 
   const c = rows.find((x) => !x?.deleted_at && String(x?.id) === id && String(x?.username) === username);
   if (!c) throw new AppError(404, "PANEL_CLIENT_NOT_FOUND", "Este cliente não está mais na lista do painel. Atualize a lista.");
   if (!c.password || !c.package) throw new AppError(502, "RENEW_PANEL_ANSWER", "O painel não devolveu a ficha completa do cliente. Edite no painel.");
-  if (s.user.billing_type !== "mensalista" && ["packageName", "connections", "until"].some((k) => patch[k] !== undefined))
+  if (["packageName", "connections", "until"].some((k) => patch[k] !== undefined) && !(await isMonthly(cfg, s)))
     throw new AppError(409, "PANEL_CREDIT_ACCOUNT", "Sua conta no painel é por crédito. Mude pacote, telas e vencimento no painel, para o crédito ser descontado certo.");
   if (["packageName", "vodPackage", "connections"].some((k) => patch[k] !== undefined)) checkOptions(await optionsOf(cfg, s, rows), patch);
   const body = { ...sheet(c, s.user, 0), expiresAt: patch.until ? `${patch.until} 23:59:59` : c.expiresAt, status: c.status ?? "active", is_trial: Number(c.is_trial) || 0,
