@@ -159,11 +159,11 @@ function hintPacket(hint) {
     ...(hint.topic === 'dns-failover' && hint.providerId ? { providerId: hint.providerId } : {}),
     ...(['dns-emergency','dns-device'].includes(hint.topic) ? { message: hint.message ?? '', expiresAt: hint.expiresAt ?? '' } : {}) };
 }
-function readHints(since, aid, partnerId, codeId) {
+function readHints(since, aid, partnerId, codeId, deviceId = null) {
   const from = Number.isSafeInteger(since) && since >= 0 ? since : 0;
   if (recent.length && from > 0 && from < recent[0].seq - 1) return [{ type: 'check-status', topic: 'reconnect', scope: 'global' }];
   if (from > sequence) return [{ type: 'check-status', topic: 'reconnect', scope: 'global' }];
-  return recent.filter(x => x.seq > from && isRelevant(x, aid, partnerId, codeId) && (!x.expiresAt || Date.parse(x.expiresAt) > Date.now())).map(hintPacket);
+  return recent.filter(x => x.seq > from && isRelevant(x, aid, partnerId, codeId, deviceId) && (!x.expiresAt || Date.parse(x.expiresAt) > Date.now())).map(hintPacket);
 }
 
 // Avisos SEM destinatario especifico (global ou por parceiro) iguais em sequencia sao fundidos numa janela curta.
@@ -647,12 +647,13 @@ export async function legacyPoll(req, res) {
   const requested = Number(req.query.since);
   const since = Number.isSafeInteger(requested) && requested >= 0 ? requested : 0;
   res.set('Cache-Control', 'no-store, no-transform').set('X-Accel-Buffering', 'no');
-  const available = readHints(since, auth.activationId, auth.partnerId, auth.codeId);
+  // Com o aparelho: avisos dirigidos a UMA TV (ex.: "Cobrar na TV") também chegam a quem consulta por HTTPS.
+  const available = readHints(since, auth.activationId, auth.partnerId, auth.codeId, auth.deviceId);
   if (available.some(h => h.topic === 'dns-failover')) return res.json({ok:true, sequence, hints:available});
   // Ler o cursor e seus eventos juntos, depois do await, para jamais avançar
   // sobre um comando ou uma queda recebida durante a consulta ao banco.
   const down = await downProvidersForLegacy(auth.partnerId);
-  const hints = readHints(since, auth.activationId, auth.partnerId, auth.codeId);
+  const hints = readHints(since, auth.activationId, auth.partnerId, auth.codeId, auth.deviceId);
   const link = deviceLinks.get(String(auth.activationId));
   if (link && down.length && !hints.some(h => h.topic === 'dns-failover') &&
       Date.now() >= (link.nextDnsReminder || 0)) {

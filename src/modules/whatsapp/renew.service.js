@@ -32,7 +32,8 @@ const exec = (sql, replacements = {}) => sequelize.query(sql, { replacements });
 const TZ = "America/Fortaleza";
 export const PERIODS = [1, 3, 6, 12];
 const FLOW_MINUTES = 30;
-const PIX_MINUTES = 30;
+// O Mercado Pago recusa Pix com validade menor que 30 minutos; a folga cobre o tempo de envio e diferença de relógio.
+export const PIX_MINUTES = 35;
 // Só para testes automáticos: MP_API_BASE aponta para um Mercado Pago falso. Em produção fica vazio.
 const MP_BASE = () => (process.env.NODE_ENV !== "production" && process.env.MP_API_BASE) || "https://api.mercadopago.com";
 const mpFetch = (url, opts) => globalThis.fetch(String(url).replace("https://api.mercadopago.com", MP_BASE()), opts);
