@@ -44,6 +44,13 @@ export const DEFAULTS = {
 };
 const MENU_COOLDOWN_MS = 10 * 60_000; // mensagem que o bot não entende: no máximo 1 menu a cada 10 min
 const THANKS = /^(muito )?(obrigad[oa]|obg|brigad[oa]|vlw|valeu|ok|okay|blz|beleza|show|top|certo|ta bom|ta otimo|perfeito|massa|joia|tmj|👍|🙏|❤️|😊)[\s!.👍🙏😊❤️]*$/;
+// Descanso (depois de "ok"/"obrigado" ou de encerrar): o bot não puxa assunto, mas atende quem escolhe uma opção ou volta a cumprimentar.
+const GREETING = /^(oi+e?|ola|opa|bom dia|boa tarde)\b/;
+const JUST_THANKS = /^(muito )?(obrigad|obg|brigad|valeu|vlw|agradec)/;
+const resting = (chat) => chat.flow === "rest" && new Date(chat.flowData?.until || 0) > new Date();
+/** Tira a pausa e entra em descanso por `h` horas. */
+const rest = (id, h) => exec(`UPDATE whatsapp_chats SET paused_until = NULL, wants_attendant_at = NULL, flow = 'rest', flow_data = CAST(:data AS jsonb), flow_at = now() WHERE id = :id`,
+  { id, data: JSON.stringify({ until: new Date(Date.now() + h * 3600e3) }) });
 const CLOSE = /^(4|encerrar|encerra|finalizar|finaliza|sair|tchau|fim|parar)\b/;
 const fill = (t, vars) => String(t).replace(/\{(\w+)\}/g, (m, k) => (vars[k] ?? m));
 const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
@@ -195,20 +202,19 @@ export async function saveSettings(partnerId, input, actor) {
 }
 
 export async function resumeChat(partnerId, chatId) {
-  const rows = await q(`UPDATE whatsapp_chats c SET paused_until = NULL, wants_attendant_at = NULL FROM whatsapp_bots b
+  const rows = await q(`UPDATE whatsapp_chats c SET paused_until = NULL, wants_attendant_at = NULL, flow = NULL, flow_data = NULL, flow_at = NULL FROM whatsapp_bots b
     WHERE c.id = :chatId AND c.bot_id = b.id AND b.partner_id = :partnerId RETURNING c.id`, { chatId, partnerId });
   if (!rows.length) throw new AppError(404, "NOT_FOUND", "Conversa não encontrada.");
   return { ok: true };
 }
 
-/** Revendedor terminou o atendimento pelo painel: o bot se despede e fica quieto até o cliente mandar "menu". */
+/** Revendedor terminou o atendimento pelo painel: o bot se despede e só volta a falar quando o cliente escolher uma opção ou chamar. */
 export async function closeChat(partnerId, chatId) {
   const [row] = await q(`SELECT c.id, c.jid, b.id AS "botId", b.instance_name AS "instanceName", b.settings FROM whatsapp_chats c JOIN whatsapp_bots b ON b.id = c.bot_id
     WHERE c.id = :chatId AND b.partner_id = :partnerId`, { chatId, partnerId });
   if (!row) throw new AppError(404, "NOT_FOUND", "Conversa não encontrada.");
   const s = settingsOf(row);
-  await exec(`UPDATE whatsapp_chats SET paused_until = now() + (:h * interval '1 hour'), wants_attendant_at = NULL WHERE id = :id`,
-    { id: row.id, h: Math.max(1, Math.min(168, Number(s.closedHours) || 24)) });
+  await rest(row.id, Math.max(1, Math.min(168, Number(s.closedHours) || 24)));
   await say({ instanceName: row.instanceName }, row.jid, s.close);
   return { ok: true };
 }
@@ -273,6 +279,15 @@ function firstTime(id) {
 }
 const LATE_HOURS = 1;
 
+/** A opção do menu que a mensagem pede, pelo número ou por palavras. */
+function pickOf(t) {
+  if (t === "5" || /\brenov|\bpagar\b|\bpagamento\b|\bpix\b|mensalidade|assinatura|\bassinar\b|\bcontratar\b/.test(t)) return "5";
+  if (t === "1" || /\bteste\b|\btestar\b|\bgratis\b/.test(t)) return "1";
+  if (t === "2" || /instal|baixar|\bapp\b|aplicativo|download|\bativar\b|(por|colocar|botar|ver|assistir) na (minha )?tv/.test(t)) return "2";
+  if (t === "3" || /atendente|humano|pessoa|falar com|suporte|ajuda/.test(t)) return "3";
+  return CLOSE.test(t) ? "4" : null;
+}
+
 async function onMessage(bot, data) {
   const jid = data?.key?.remoteJid || "";
   if (!jid || jid.endsWith("@g.us") || jid === "status@broadcast" || jid.endsWith("@newsletter") || jid.endsWith("@broadcast")) return;
@@ -311,7 +326,7 @@ async function onMessage(bot, data) {
     else return;
   }
   // No meio da renovação (escolher TV, mandar MAC, escolher plano): a resposta é desse passo. "menu"/"0" volta ao início.
-  if (["menu", "0", "voltar", "inicio", "cancelar"].includes(t)) { if (chat.flow) await renew.clearFlow(chat.id); }
+  if (["menu", "0", "voltar", "inicio", "cancelar"].includes(t)) { if (chat.flow) await renew.clearFlow(chat.id); chat.flow = null; }
   else if (renew.flowActive(chat) && chat.flow === "tv_system" && await onTvSystem(bot, chat, jid, t, text)) return;
   else if (renew.flowActive(chat) && await renew.onFlowMessage(bot, chat, jid, s, t, text)) return;
 
@@ -319,16 +334,20 @@ async function onMessage(bot, data) {
   const vars = { nome: first ? `, ${first}` : "", revenda: bot.partnerName || "nossa revenda" };
 
   const closedHours = Math.max(1, Math.min(168, Number(s.closedHours) || 24));
-  const quiet = (h) => exec(`UPDATE whatsapp_chats SET paused_until = now() + (:h * interval '1 hour'), wants_attendant_at = NULL WHERE id = :id`, { id: chat.id, h });
-  // 4 / "encerrar": despede e fica quieto até o cliente mandar "menu" (ou passar o prazo).
-  if (CLOSE.test(t)) { await quiet(closedHours); return say(bot, jid, s.close); }
+  const idle = resting(chat);
+  if (idle && (THANKS.test(t) || JUST_THANKS.test(t) || (CLOSE.test(t) && t !== "4"))) return; // já se despediu: não responde de novo
+  if (chat.flow === "rest" && (!idle || GREETING.test(t) || pickOf(t))) await renew.clearFlow(chat.id);
+  else if (idle) return;
+  // 4 / "encerrar": despede e descansa.
+  if (CLOSE.test(t)) { await rest(chat.id, closedHours); return say(bot, jid, s.close); }
   // "obrigado", "ok", "👍"… depois de ser atendido: agradece uma vez e encerra, sem mandar o menu de novo.
-  if (THANKS.test(t) && chat.messages > 1) { await quiet(closedHours); return say(bot, jid, s.thanks); }
+  if (THANKS.test(t) && chat.messages > 1) { await rest(chat.id, closedHours); return say(bot, jid, s.thanks); }
 
-  if (t === "5" || /\brenov|\bpagar\b|\bpagamento\b|\bpix\b|mensalidade|assinatura|\bassinar\b|\bcontratar\b/.test(t)) return renew.startRenew(bot, chat, jid, s);
-  if (t === "1" || /\bteste\b|\btestar\b|\bgratis\b/.test(t)) return trialFor(bot, chat, jid, s);
-  if (t === "2" || /instal|baixar|\bapp\b|aplicativo|download|\bativar\b|(por|colocar|botar|ver|assistir) na (minha )?tv/.test(t)) return askTvSystem(bot, chat, jid, s);
-  if (t === "3" || /atendente|humano|pessoa|falar com|suporte|ajuda/.test(t)) {
+  const pick = pickOf(t);
+  if (pick === "5") return renew.startRenew(bot, chat, jid, s);
+  if (pick === "1") return trialFor(bot, chat, jid, s);
+  if (pick === "2") return askTvSystem(bot, chat, jid, s);
+  if (pick === "3") {
     await exec(`UPDATE whatsapp_chats SET paused_until = now() + (:h * interval '1 hour'), wants_attendant_at = now() WHERE id = :id`, { id: chat.id, h: pauseHours });
     await say(bot, jid, s.attendant);
     await alertPartner(bot.partnerId, { kind: "whatsapp", severity: "important", title: "Cliente quer falar com você",
@@ -337,7 +356,7 @@ async function onMessage(bot, data) {
     return;
   }
   // Qualquer outra coisa: boas-vindas + menu, sem repetir em sequência (pedir "menu" mostra sempre).
-  const asked = ["menu", "0", "voltar", "inicio"].includes(t);
+  const asked = ["menu", "0", "voltar", "inicio"].includes(t) || (idle && GREETING.test(t));
   if (!asked && chat.lastMenuAt && Date.now() - new Date(chat.lastMenuAt).getTime() < MENU_COOLDOWN_MS) return;
   await exec(`UPDATE whatsapp_chats SET last_menu_at = now() WHERE id = :id`, { id: chat.id });
   const intro = chat.messages <= 1 || !chat.lastMenuAt || Date.now() - new Date(chat.lastMenuAt).getTime() > 6 * 3600e3 ? `${fill(s.welcome, vars)}\n\n` : "";
