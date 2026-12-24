@@ -100,15 +100,25 @@ test("o código do Downloader publicado na Loja entra no passo a passo da TV Box
   finally { await db.StoreApp.destroy({ where: { slug } }); }
 });
 
-test("painel da revenda: vê, copia e apaga os links, sem ver senha nem links de outra conta", async () => {
-  await sql(`DELETE FROM tv_links WHERE partner_id = :p`, { p: partnerId }); const L = "/revenda-pro/whatsapp/links";
+test("revenda vê e apaga os não usados; o usado vai para a lixeira do admin e o link fecha em 1 hora", async () => {
+  await sql(`DELETE FROM tv_links`); const L = "/revenda-pro/whatsapp/links";
   const c1 = await trial(); await say("2"); const link = linkIn(await say("1")); const t = await tvOn(); await act(link, { mac: t.mac });
   from = `${from.slice(0, -4)}8888`; await trial(); await say("2"); const wait = linkIn(await say("1")); from = `${from.slice(0, -4)}9999`; await trial(); await sql(`UPDATE tv_links SET trial_ends_at = now() - interval '1 hour' WHERE phone = :f`, { f: from });
   const [{ id: other }] = await sql(`INSERT INTO partners (name, slug, starts_at, ends_at, kind) VALUES ('Outra', :s, now(), now() + interval '9 days', 'reseller') RETURNING id`, { s: `o-${randomUUID().slice(0, 8)}` });
   const [{ id: alien }] = await sql(`INSERT INTO tv_links (partner_id, provider_id, phone, username, credentials_enc, token_hash, token_enc, expires_at) VALUES (:o, :v, '1', 'x', 'x', :h, 'x', now() + interval '1 day') RETURNING id`, { o: other, v: providerId, h: randomUUID() });
-  let r = await call(L); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual(r.body.data.map((x) => x.status), ["over", "waiting", "used"]); assert.deepEqual([r.body.meta.total, r.body.meta.over, r.body.meta.waiting], [3, 1, 1]);
-  assert.equal(r.body.data[1].url, wait); assert.equal(r.body.data[0].url, null); assert.equal(r.body.data[2].mac, t.mac); assert.equal(r.body.data[2].name, "Zé Silva"); assert.ok(!JSON.stringify(r.body).includes(c1.password)); assert.ok(!("credentials_enc" in r.body.data[0]));
+  let r = await call(L); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual(r.body.data.map((x) => x.status), ["over", "waiting"]); assert.deepEqual([r.body.meta.total, r.body.meta.over, r.body.meta.waiting], [2, 1, 1]);
+  assert.equal(r.body.data[1].url, wait); assert.equal(r.body.data[0].url, null); assert.equal(r.body.data[1].name, "Zé Silva"); assert.ok(!JSON.stringify(r.body).includes(c1.password));
   assert.equal((await call(`${L}/${alien}`, "DELETE")).status, 404); assert.equal((await call(`${L}/${r.body.data[1].id}`, "DELETE")).body.deleted, 1); assert.equal((await act(wait, { mac: t.mac })).status, 404);
-  assert.equal((await call(`${L}/over`, "DELETE")).body.deleted, 1); r = await call(L); assert.equal(r.body.meta.total, 1); assert.deepEqual(await live(t.mac), [c1.username]); // a TV continua com os canais
-  await sql(`UPDATE tv_links SET expires_at = now() - interval '8 days' WHERE partner_id = :p`, { p: partnerId }); from = `${from.slice(0, -4)}6666`; await trial(); assert.equal((await call(L)).body.meta.total, 1); // o vencido antigo sumiu sozinho
+  assert.equal((await call(`${L}/over`, "DELETE")).body.deleted, 1); assert.equal((await call(L)).body.meta.total, 0);
+  // admin
+  const mail = `adm-${randomUUID().slice(0, 8)}@example.test`; await db.AdminUser.create({ name: "Super", email: mail, passwordHash: await hashPassword(password), role: "superadmin" });
+  const adm = (await call("/auth/login", "POST", { email: mail, password }, null)).body.accessToken; assert.ok(adm);
+  assert.ok((await call("/admin/tv-links")).status >= 401); // a revenda não entra na lixeira do admin
+  r = await call("/admin/tv-links?q=zé", "GET", null, adm); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.meta.total, 1); const u = r.body.data[0]; assert.deepEqual([u.partner, u.mac, u.username], ["Loja", t.mac, c1.username]);
+  assert.ok(!/ativar|token|enc/.test(JSON.stringify(r.body))); assert.ok(!JSON.stringify(r.body).includes(c1.password));
+  // 1 hora depois o link não abre mais
+  await sql(`UPDATE tv_links SET used_at = now() - interval '61 minutes' WHERE id = :id`, { id: u.id }); const b = await tvOn(); r = await act(link, { mac: b.mac }); assert.equal(r.status, 410); assert.match(JSON.stringify(r.body), /já foi usado/); assert.deepEqual(await live(b.mac), []);
+  assert.equal((await call(`/admin/tv-links/${alien}`, "DELETE", undefined, adm)).status, 404); assert.equal((await call(`/admin/tv-links/${u.id}`, "DELETE", undefined, adm)).body.deleted, 1); assert.deepEqual(await live(t.mac), [c1.username]); // a TV continua com os canais
+  assert.equal((await call("/admin/tv-links", "DELETE", { confirm: true }, adm)).body.deleted, 0); assert.equal((await call("/admin/tv-links", "DELETE", {}, adm)).status, 400);
+  await sql(`UPDATE tv_links SET expires_at = now() - interval '8 days'`); from = `${from.slice(0, -4)}6666`; await trial(); assert.equal((await sql(`SELECT count(*)::int AS n FROM tv_links`))[0].n, 1); // vencido antigo some sozinho
 });

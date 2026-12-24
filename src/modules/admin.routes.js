@@ -39,6 +39,7 @@ import { adminCommerce } from "./commerce/commerce.routes.js";
 import mail from "./mail/mail.routes.js";
 import { adminRouter as webAccess } from "./web/web.routes.js";
 import { adminRouter as appDownloads } from "./downloads/download.routes.js";
+import tvLinksTrash from "./whatsapp/tv-link.admin.routes.js";
 import { adminRouter as storeAdmin } from "./store/store.routes.js";
 
 // Tudo em /api/v1/admin exige autenticação; cada rota exige a permissão correspondente.
@@ -98,6 +99,7 @@ router.use("/mail", mail);
 router.use("/web-access", webAccess);
 router.use("/app-downloads", appDownloads);
 router.use("/store", storeAdmin);
+router.use("/tv-links", tvLinksTrash);
 router.use("/white-label", whiteLabelApps);
 router.use("/help", adminHelpRoutes);
 export default router;

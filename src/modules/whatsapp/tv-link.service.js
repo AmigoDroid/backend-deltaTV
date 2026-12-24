@@ -3,7 +3,7 @@
  * pelo WebSocket que o app já deixa aberto.
  *
  * Cuidados:
- *  - usuário e senha ficam só no servidor; o link é um código de 128 bits, vale 30 dias e serve para uma TV por vez;
+ *  - usuário e senha ficam só no servidor; o link é um código de 128 bits, vale 30 dias e serve para uma TV;
  *  - a TV precisa estar LIGADA com o app aberto: quem só adivinha um MAC não põe lista na TV de ninguém;
  *  - TV que já tem a lista de OUTRO cliente desta revenda nunca é trocada por aqui.
  */
@@ -28,6 +28,8 @@ import { onTvActivated } from "./trial-buy.service.js";
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const exec = (sql, replacements) => sequelize.query(sql, { replacements });
 const sha = (t) => crypto.createHash("sha256").update(t).digest("hex");
+// Usado, o link vai para a lixeira. Ele ainda abre por 1 hora, só para quem ativou a TV errada corrigir.
+const FIX = "(mac IS NULL OR used_at > now() - interval '1 hour')";
 const DAYS = 30; const MAX_MOVES = 5; const FRESH_MS = 3 * 60_000;
 const TOKEN = /^[A-Za-z0-9_-]{22}$/;
 const urlOf = (token) => `${env.publicBaseUrl}/ativar/${token}`;
@@ -45,7 +47,7 @@ export async function createTvLink({ partnerId, providerId, phone, jid = null, u
 
 /** Link para este telefone: o do último teste, ou um novo para cliente cadastrado que está sem TV ativa. { url } | { active: true } | null */
 export async function tvLinkFor({ partnerId, phone, jid }, clients = []) {
-  const [l] = await q(`SELECT token_enc AS enc, partner_id AS "partnerId", trial_ends_at AS "endsAt", mac FROM tv_links WHERE partner_id = :partnerId AND phone = :phone AND expires_at > now() AND activations < ${MAX_MOVES} ORDER BY created_at DESC LIMIT 1`, { partnerId, phone });
+  const [l] = await q(`SELECT token_enc AS enc, partner_id AS "partnerId", trial_ends_at AS "endsAt", mac FROM tv_links WHERE partner_id = :partnerId AND phone = :phone AND expires_at > now() AND ${FIX} AND activations < ${MAX_MOVES} ORDER BY created_at DESC LIMIT 1`, { partnerId, phone });
   if (l && !(await ended(l))) try { return { url: urlOf(decryptSecret(l.enc)) }; } catch { /* chave trocada: tenta criar outro */ }
   if (!clients.length) return null;
   const acts = await q(`SELECT a.status, a.provider_id AS "providerId", a.credentials_enc AS enc FROM activations a WHERE a.partner_id = :partnerId AND a.credentials_enc IS NOT NULL
@@ -58,35 +60,57 @@ export async function tvLinkFor({ partnerId, phone, jid }, clients = []) {
 
 /* ------------------------------------------------------------------ painel da revenda */
 
-// Acabou = venceu o prazo do link, ou o teste terminou e o cliente não assinou.
-const OVER = `(l.expires_at <= now() OR (l.trial_ends_at <= now() AND NOT COALESCE((SELECT NOT c.is_trial FROM reseller_clients c WHERE c.partner_id = l.partner_id AND upper(trim(c.mac)) = l.mac LIMIT 1), false)))`;
-/** Links desta revenda, do mais novo ao mais antigo. A senha nunca sai daqui. */
+// Link usado sai daqui e vai para a lixeira do admin. Acabou = venceu o prazo do link ou do teste sem o cliente usar.
+const OPEN = "l.mac IS NULL"; const OVER = "(l.expires_at <= now() OR COALESCE(l.trial_ends_at <= now(), false))";
+const CHAT_NAME = "(SELECT ch.name FROM whatsapp_chats ch JOIN whatsapp_bots b ON b.id = ch.bot_id WHERE b.partner_id = l.partner_id AND ch.jid = l.jid LIMIT 1)";
+const metaOf = (page, pageSize, total) => ({ page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) });
+/** Links desta revenda que ainda não foram usados, do mais novo ao mais antigo. A senha nunca sai daqui. */
 export async function listTvLinks(partnerId, { page, pageSize }) {
   const [rows, [n]] = await Promise.all([
-    q(`SELECT l.id, l.token_enc AS enc, l.phone, l.username, l.mac, l.activations, l.used_at AS "usedAt", l.created_at AS "createdAt", l.expires_at AS "expiresAt", l.trial_ends_at AS "trialEndsAt", ${OVER} AS over, p.name AS dns,
-        COALESCE((SELECT c.name FROM reseller_clients c WHERE c.partner_id = l.partner_id AND upper(trim(c.mac)) = l.mac LIMIT 1), (SELECT ch.name FROM whatsapp_chats ch JOIN whatsapp_bots b ON b.id = ch.bot_id WHERE b.partner_id = l.partner_id AND ch.jid = l.jid LIMIT 1)) AS name
-      FROM tv_links l JOIN partner_providers p ON p.id = l.provider_id WHERE l.partner_id = :partnerId ORDER BY l.created_at DESC, l.id LIMIT :limit OFFSET :offset`, { partnerId, limit: pageSize, offset: (page - 1) * pageSize }),
-    q(`SELECT count(*)::int AS total, count(*) FILTER (WHERE ${OVER})::int AS over, count(*) FILTER (WHERE l.mac IS NULL AND NOT ${OVER})::int AS waiting FROM tv_links l WHERE l.partner_id = :partnerId`, { partnerId }),
+    q(`SELECT l.id, l.token_enc AS enc, l.phone, l.username, l.created_at AS "createdAt", l.trial_ends_at AS "trialEndsAt", ${OVER} AS over, p.name AS dns, ${CHAT_NAME} AS name
+      FROM tv_links l JOIN partner_providers p ON p.id = l.provider_id WHERE l.partner_id = :partnerId AND ${OPEN} ORDER BY l.created_at DESC, l.id LIMIT :limit OFFSET :offset`, { partnerId, limit: pageSize, offset: (page - 1) * pageSize }),
+    q(`SELECT count(*)::int AS total, count(*) FILTER (WHERE ${OVER})::int AS over FROM tv_links l WHERE l.partner_id = :partnerId AND ${OPEN}`, { partnerId }),
   ]);
   return { data: rows.map(({ enc, over, ...r }) => {
     let url = null; if (!over) try { url = urlOf(decryptSecret(enc)); } catch { /* chave trocada: só dá para apagar */ }
-    return { ...r, url, status: over ? "over" : r.mac ? "used" : "waiting" };
-  }), meta: { page, pageSize, total: n.total, totalPages: Math.max(1, Math.ceil(n.total / pageSize)), over: n.over, waiting: n.waiting } };
+    return { ...r, url, status: over ? "over" : "waiting" };
+  }), meta: { ...metaOf(page, pageSize, n.total), over: n.over, waiting: n.total - n.over } };
 }
-/** Apaga links: um (`id`) ou todos os que já acabaram. As TVs e os clientes não mudam. */
+/** Apaga links não usados: um (`id`) ou todos os que já acabaram. As TVs e os clientes não mudam. */
 export async function removeTvLinks(partnerId, { id = null }, actor) {
-  const rows = await q(`DELETE FROM tv_links l WHERE l.partner_id = :partnerId AND ${id ? "l.id = :id" : OVER} RETURNING l.id`, { partnerId, id });
-  if (id && !rows.length) throw new AppError(404, "NOT_FOUND", "Este link já foi apagado.");
+  const rows = await q(`DELETE FROM tv_links l WHERE l.partner_id = :partnerId AND ${OPEN} AND ${id ? "l.id = :id" : OVER} RETURNING l.id`, { partnerId, id });
+  if (id && !rows.length) throw new AppError(404, "NOT_FOUND", "Este link já foi usado ou apagado.");
   await audit({ actor, action: id ? "tv_link.remove" : "tv_link.clean", entityType: "tv_link", entityId: id, metadata: { deleted: rows.length } });
+  return { deleted: rows.length };
+}
+
+/* ------------------------------------------------------------------ lixeira do admin: links já usados, de todas as revendas */
+
+export async function listUsedLinks({ q: search = "", page, pageSize }) {
+  const where = `l.mac IS NOT NULL${search ? ` AND (p.name ILIKE :like OR l.username ILIKE :like OR l.mac ILIKE :like OR l.phone ILIKE :like OR ${CHAT_NAME} ILIKE :like)` : ""}`;
+  const r = { like: `%${search.replace(/[%_\\]/g, "")}%`, limit: pageSize, offset: (page - 1) * pageSize };
+  const [rows, [n]] = await Promise.all([
+    q(`SELECT l.id, p.name AS partner, d.name AS dns, l.phone, ${CHAT_NAME} AS name, l.username, l.mac, l.activations, l.used_at AS "usedAt", l.created_at AS "createdAt"
+      FROM tv_links l JOIN partners p ON p.id = l.partner_id JOIN partner_providers d ON d.id = l.provider_id WHERE ${where} ORDER BY l.used_at DESC, l.id LIMIT :limit OFFSET :offset`, r),
+    q(`SELECT count(*)::int AS total FROM tv_links l JOIN partners p ON p.id = l.partner_id WHERE ${where}`, r),
+  ]);
+  return { data: rows, meta: metaOf(page, pageSize, n.total) };
+}
+/** Exclusão definitiva na lixeira: um link usado ou todos. As TVs continuam com os canais. */
+export async function purgeUsedLinks({ id = null }, actor) {
+  const rows = await q(`DELETE FROM tv_links WHERE mac IS NOT NULL ${id ? "AND id = :id" : ""} RETURNING id`, { id });
+  if (id && !rows.length) throw new AppError(404, "NOT_FOUND", "Este link já foi apagado.");
+  await audit({ actor, action: id ? "tv_link.purge" : "tv_link.empty_trash", entityType: "tv_link", entityId: id, metadata: { deleted: rows.length } });
   return { deleted: rows.length };
 }
 
 const gone = () => new AppError(404, "LINK_INVALID", "Este link não vale mais. Volte ao WhatsApp e mande 2 para receber outro.");
 async function load(token) {
   if (!TOKEN.test(token || "")) throw gone();
-  const [l] = await q(`SELECT l.id, l.partner_id AS "partnerId", l.provider_id AS "providerId", l.phone, l.jid, l.username, l.credentials_enc AS enc, l.trial_ends_at AS "endsAt", l.mac, l.activations, p.name AS "partnerName"
+  const [l] = await q(`SELECT l.id, l.partner_id AS "partnerId", l.provider_id AS "providerId", l.phone, l.jid, l.username, l.credentials_enc AS enc, l.trial_ends_at AS "endsAt", l.mac, l.activations, p.name AS "partnerName", ${FIX} AS usable
     FROM tv_links l JOIN partners p ON p.id = l.partner_id WHERE l.token_hash = :hash AND l.expires_at > now()`, { hash: sha(token) });
   if (!l) throw gone();
+  if (!l.usable) throw new AppError(410, "LINK_USED", "Este link já foi usado. Para trocar de TV, fale com o atendente no WhatsApp.");
   return l;
 }
 export async function tvLinkInfo(token) { const l = await load(token); return { store: l.partnerName, done: !!l.mac }; }
