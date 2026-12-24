@@ -9,6 +9,7 @@ import { sequelize } from "../../db/sequelize.js";
 import { decryptSecret } from "../../shared/crypto.js";
 import * as clientSvc from "../clients/client.service.js";
 import { canConvert } from "../revenda-pro/panel-renew.service.js";
+import { canRecreate } from "../revenda-pro/panel-recreate.service.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const TRIAL = `SELECT t.id, t.phone, t.username, t.client_name AS name, t.provider_id AS "providerId", t.created_at AS "createdAt",
@@ -58,5 +59,8 @@ export async function trialReady(partnerId, mac, months) {
       AND status <> 'revoked' AND credentials_enc IS NOT NULL ORDER BY activated_at DESC LIMIT 1`, { partnerId, mac });
   let username = ""; try { username = JSON.parse(decryptSecret(a.enc)).username; } catch { /* sem acesso salvo */ }
   if (!username) return { ok: false, reason: "a TV dele não tem usuário e senha salvos" };
-  return { username, ...(await canConvert(partnerId, a.providerId, { username, months })) };
+  const r = await canConvert(partnerId, a.providerId, { username, months });
+  // O painel já apagou o teste: dá para cobrar se conseguimos criar a lista oficial.
+  if (!r.ok && r.gone) { const again = await canRecreate(partnerId, a.providerId, months); return again.ok ? { username, ok: true } : { username, ok: false, reason: `${r.reason.replace(/\.$/, "")}; ${again.reason}` }; }
+  return { username, ...r };
 }

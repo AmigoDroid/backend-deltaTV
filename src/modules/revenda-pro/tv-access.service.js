@@ -79,6 +79,18 @@ export async function changeCredentials(partnerId, activationId, { username, pas
       : "Salvo. O servidor não respondeu ao teste agora; a TV vai usar o acesso novo assim que conectar." };
 }
 
+/** Troca o usuário antigo pelo novo em todas as TVs deste DNS que o usavam (as bloqueadas também). Devolve quantas mudaram. */
+export async function replaceAccess(partnerId, providerId, oldUsername, { username, password }) {
+  const rows = await q(`SELECT id, device_id AS "deviceId", status, credentials_enc AS enc FROM activations
+      WHERE partner_id = :partnerId AND provider_id = :providerId AND status <> 'revoked' AND credentials_enc IS NOT NULL`, { partnerId, providerId });
+  const mine = rows.filter((a) => { try { return JSON.parse(decryptSecret(a.enc)).username === oldUsername; } catch { return false; } });
+  for (const a of mine) {
+    await sequelize.query("UPDATE activations SET credentials_enc = :enc, updated_at = now() WHERE id = :id", { replacements: { enc: encryptSecret(JSON.stringify({ username, password })), id: a.id } });
+    if (a.status === "active") await notifyTv(a);
+  }
+  return mine.length;
+}
+
 /** Move esta TV para outro DNS da revenda (troca o código da TV se o atual não permitir o destino). */
 export async function migrateOne(partnerId, activationId, { toId, force = false, addToCode = false }, actor) {
   const a = await activationOf(partnerId, activationId);

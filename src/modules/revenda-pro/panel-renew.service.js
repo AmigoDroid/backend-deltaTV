@@ -18,12 +18,14 @@ import { chatbotIdentity, fill, form, mask, request, withIdentity } from "./tria
 import { neeyLookup, neeyRenew } from "./panel-neey.js";
 import { xuiLookup, xuiRenew } from "./panel-xui.js";
 import { sigmaLookup, sigmaRenew } from "./panel-sigma.js";
-import { addMonthsSec, byLogin, bySigma, sleep } from "./panel-renew.util.js";
+import { addMonthsSec, byLogin, bySigma, lineGone, sleep } from "./panel-renew.util.js";
 import { panelById, panelOfDns } from "./iptv-panel.service.js";
 import { readRenewAnswer } from "./panel-renew.types.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const HALF_DAY = 43_200;
+// Xtream UI e Activation Panel dizem em texto que a linha não existe.
+const NOT_THERE = /not[ _]exists?|not[ _]found|does(n.t| not) exist|n[ãa]o (foi )?(existe|encontrad)|inexistente/i;
 const VERIFY_WAITS = () => (process.env.NODE_ENV === "test" ? [0, 20] : [0, 2_500, 6_000]);
 const brDay = (sec) => new Date(sec * 1000).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" });
 const isoDay = (sec) => new Date(sec * 1000).toLocaleDateString("en-CA", { timeZone: "America/Fortaleza" });
@@ -123,7 +125,7 @@ export async function renewOnPanel(partnerId, { id: panelId, cfg }, providerId, 
     if (byLogin(cfg) || cfg.type === "xui" || bySigma(cfg)) { // informam a lista e o vencimento: a conferência é feita no próprio painel
       const r = await (byLogin(cfg) ? neeyRenew : bySigma(cfg) ? sigmaRenew : xuiRenew)(cfg, { username, months, retry, packageId, paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
       if (r.status === "renewed") return { status: "renewed", panelUntil: isoDay(r.until), verified: true, ...(r.already ? { already: true } : {}) };
-      return { status: r.status, reason: mask(r.reason, [password, cfg.apiKey]) };
+      return { status: r.status, reason: mask(r.reason, [password, cfg.apiKey]), ...(r.gone ? { gone: true, was: r.was } : {}) };
     }
     const base = await providerUrl(partnerId, providerId);
     const before = await lineExpiry(base, username, password);
@@ -150,7 +152,7 @@ export async function renewOnPanel(partnerId, { id: panelId, cfg }, providerId, 
     }
     const said = ans.said ? ` O painel disse: “${mask(ans.said, [password, cfg.apiKey, cfg.secret])}”` : "";
     if (ans.wrongLink) return failed(`Link errado: ${ans.said}. Use o link de renovação, não o de teste.`);
-    if (ans.answer === "no") return failed(`O painel recusou a renovação${res ? ` (HTTP ${res.status})` : ""}.${said}`);
+    if (ans.answer === "no") return failed(`O painel recusou a renovação${res ? ` (HTTP ${res.status})` : ""}.${said}`, !before && res?.status < 500 && ["xtream", "activation"].includes(cfg.type) && NOT_THERE.test(`${ans.said} ${res.text}`) ? { gone: true } : {});
     if (ans.net) return manual(`O painel não respondeu (${ans.net}) Confira no painel antes de tentar de novo.`);
     if (before && after) return manual(`O painel respondeu, mas o vencimento no servidor continua ${brDay(after)}. Confira no painel antes de tentar de novo.${said}`);
     if (ans.answer === "yes") return { status: "renewed", verified: false };
@@ -181,7 +183,7 @@ export async function canConvert(partnerId, providerId, { username, months }) {
     else if (bySigma(cfg)) await sigmaLookup(cfg, { username, months });
     else if (cfg.type === "xui") await xuiLookup(cfg, { username, months });
     return { ok: true };
-  } catch (e) { return { ok: false, reason: e instanceof AppError ? e.message : "não consegui falar com o painel IPTV" }; }
+  } catch (e) { return { ok: false, ...lineGone(e), reason: e instanceof AppError ? e.message : "não consegui falar com o painel IPTV" }; }
 }
 
 /** Mostra o que seria enviado, sem chamar a renovação (não gasta crédito). */

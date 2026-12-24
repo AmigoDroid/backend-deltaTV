@@ -9,7 +9,7 @@
  */
 import { createHash, randomInt } from "node:crypto";
 import { AppError } from "../../shared/errors.js";
-import { addMonthsSec, sleep } from "./panel-renew.util.js";
+import { addMonthsSec, sleep, lineGone } from "./panel-renew.util.js";
 import { panelSays, request } from "./trial-generator.service.js";
 
 export const NEEY_URL = "https://painel.neeyimports.sbs";
@@ -134,8 +134,8 @@ async function listTrash(cfg, { token, user }) {
 async function findClient(cfg, s, username) {
   const rows = await listClients(cfg, s);
   const hit = rows.find((c) => !c?.deleted_at && String(c?.username ?? "") === String(username));
-  if (!hit?.id && (await listTrash(cfg, s))?.some((c) => String(c?.username ?? "") === String(username)))
-    throw new AppError(409, "RENEW_LINE_IN_TRASH", `O usuário ${username} está na lixeira do painel. Restaure o cliente lá e tente de novo.`);
+  const old = hit?.id ? null : (await listTrash(cfg, s))?.find((c) => String(c?.username ?? "") === String(username));
+  if (old) throw Object.assign(new AppError(409, "RENEW_LINE_IN_TRASH", `O usuário ${username} está na lixeira do painel. Restaure o cliente lá e tente de novo.`), { was: { package: String(old.package || ""), connections: Number(old.connections) || 1 } });
   if (!hit?.id) throw new AppError(404, "RENEW_LINE_NOT_FOUND", `Não achei o usuário ${username} na sua lista de clientes do painel.`);
   return hit;
 }
@@ -214,7 +214,7 @@ export async function neeyRenew(cfg, { username, months, paidUntil = 0, retry = 
     });
   } catch (e) {
     const reason = e instanceof AppError ? e.message : "Não foi possível falar com o painel.";
-    return sent ? { status: "manual", reason: `${reason} Confira no painel antes de tentar de novo.` } : { status: "failed", reason };
+    return sent ? { status: "manual", reason: `${reason} Confira no painel antes de tentar de novo.` } : { status: "failed", reason, ...lineGone(e) };
   }
 }
 

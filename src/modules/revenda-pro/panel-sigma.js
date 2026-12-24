@@ -10,7 +10,7 @@
  */
 import crypto from "node:crypto";
 import { AppError } from "../../shared/errors.js";
-import { sleep } from "./panel-renew.util.js";
+import { sleep, lineGone } from "./panel-renew.util.js";
 import { mask, request } from "./trial-generator.service.js";
 
 const HALF_DAY = 43_200;
@@ -181,7 +181,7 @@ export async function sigmaRenew(cfg, { username, months, paidUntil = 0, retry =
     return { status: "manual", reason: r?.ok ? `O Sigma respondeu, mas o vencimento continua ${brDay(before)}. Confira no painel antes de tentar de novo.` : "O Sigma não confirmou a renovação. Confira no painel antes de tentar de novo." };
   } catch (e) {
     const reason = e instanceof AppError ? e.message : "Não foi possível falar com o Sigma.";
-    return sent ? { status: "manual", reason: `${reason} Confira no painel antes de tentar de novo.` } : { status: "failed", reason };
+    return sent ? { status: "manual", reason: `${reason} Confira no painel antes de tentar de novo.` } : { status: "failed", reason, ...lineGone(e) };
   }
 }
 

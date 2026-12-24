@@ -45,7 +45,7 @@ export async function panelOfDns(partnerId, providerId) {
   return cfg ? { id: null, name: RENEW_TYPES[cfg.type]?.label || cfg.type, type: cfg.type, cfg, dns: [{ id: providerId, name: row.name }] } : null;
 }
 
-const sameAccess = (a, b) => ["type", "url", "userId", "apiKey", "secret", "method", "message", "body", "headers", "bouquets"].every((k) => String(a[k] ?? "") === String(b[k] ?? ""))
+const sameAccess = (a, b) => ["type", "url", "userId", "apiKey", "secret", "method", "message", "body", "headers", "bouquets", "newPackage"].every((k) => String(a[k] ?? "") === String(b[k] ?? ""))
   && JSON.stringify(a.packages || {}) === JSON.stringify(b.packages || {});
 
 /** Leva a configuração antiga, salva por DNS, para painéis: DNS com o mesmo acesso ficam no mesmo painel. Pode rodar de novo sem repetir. */

@@ -9,10 +9,10 @@ import { panelSays, parseCredentials } from "./trial-generator.service.js";
 
 export const PERIODS = [1, 3, 6, 12];
 export const RENEW_TYPES = {
-  neey: { label: "Neey Imports", fields: ["userId", "apiKey", "url"], defaultUrl: "https://painel.neeyimports.sbs",
+  neey: { label: "Neey Imports", fields: ["userId", "apiKey", "url", "newPackage"], defaultUrl: "https://painel.neeyimports.sbs",
     help: "Painel Streaming Pro do Neey: o endereço já vem pronto. Use o mesmo usuário e senha com que você entra nele.",
     labels: { userId: "Usuário do painel", apiKey: "Senha do painel", url: "Endereço do painel (só se mudar)" } },
-  login: { label: "Streaming Pro", fields: ["url", "userId", "apiKey"],
+  login: { label: "Streaming Pro", fields: ["url", "userId", "apiKey", "newPackage"],
     help: "Para qualquer painel Streaming Pro, mesmo com outro nome ou logotipo (o Neey Imports é um deles). Digite o endereço, o usuário e a senha com que você entra nele. O DeltaTV confere na hora se dá para ligar.",
     labels: { url: "Endereço do painel", userId: "Usuário do painel", apiKey: "Senha do painel" } },
   xui: { label: "XUI.one", fields: ["url", "apiKey", "packages"],
@@ -33,7 +33,7 @@ export const RENEW_TYPES = {
   client_api: { label: "API de clientes (renew_client)", fields: ["url", "apiKey", "secret"],
     help: "Painéis cuja documentação mostra {URL}/renew_client/{TOKEN} com “secret”, “username” e “month”.",
     labels: { url: "URL base da API", apiKey: "Token", secret: "Chave secreta (secret)" } },
-  activation: { label: "Activation Panel", fields: ["url", "apiKey"],
+  activation: { label: "Activation Panel", fields: ["url", "apiKey", "newPackage"],
     help: "Use o endereço da API do painel (termina em api.php) e a API Key de revenda.",
     labels: { url: "Endereço da API", apiKey: "API Key de revenda" } },
   custom: { label: "Outro painel (personalizado)", fields: ["url", "method", "headers", "body", "packages"],
@@ -53,7 +53,7 @@ export function renewView(cfg) {
   const r = renewConfigOf(cfg);
   if (!r) return { configured: false };
   return { configured: true, type: r.type, label: RENEW_TYPES[r.type]?.label || r.type, host: hostOf(r.url), userId: r.userId || "", ...(r.type === "sigma" ? { legacy: !bySigma(r) } : {}), packages: r.packages || {},
-    method: r.method || "", message: r.message || "", body: r.body || "", bouquets: r.bouquets || "", insecure: r.type === "login" && /^http:/i.test(r.url), saved: Object.fromEntries(SECRET_FIELDS.map((k) => [k, !!r[k]])) };
+    method: r.method || "", message: r.message || "", body: r.body || "", bouquets: r.bouquets || "", newPackage: r.newPackage || "", insecure: r.type === "login" && /^http:/i.test(r.url), saved: Object.fromEntries(SECRET_FIELDS.map((k) => [k, !!r[k]])) };
 }
 export const renewTypesView = () => Object.fromEntries(Object.entries(RENEW_TYPES).map(([k, v]) => [k, v]));
 
@@ -77,7 +77,8 @@ export function mergeRenewConfig(input, old, trialCfg = {}, trialType = "") {
       cfg.packages = {};
       const src = input.packages ?? prev.packages ?? {};
       for (const m of PERIODS) { const v = String(src[m] ?? "").trim(); if (v) cfg.packages[m] = v.slice(0, 60); }
-    } else if (SECRET_FIELDS.includes(f)) cfg[f] = String(input[f] || "").trim() || prev[f] || "";
+    } else if (f === "newPackage") { const v = String(input[f] ?? prev[f] ?? "").trim().slice(0, 120); if (v) cfg[f] = v; }
+    else if (SECRET_FIELDS.includes(f)) cfg[f] = String(input[f] || "").trim() || prev[f] || "";
     else cfg[f] = String(input[f] ?? prev[f] ?? "").trim();
   }
   // Token de integração antigo do Sigma: continua valendo até a revenda colar o token da API de Revenda.

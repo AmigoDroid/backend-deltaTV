@@ -31,6 +31,18 @@ export async function setSettings(partnerId, settings, actor) {
   broadcastDeviceHint({ topic: 'expiry-notice', partnerId });
   return cfg;
 }
+/**
+ * O app do Android só abre a tela "Deseja renovar?" quando também recebe um aviso. Sem aviso a dar (conta vencida, avisos
+ * desligados), devolve um com a mesma chave da oferta: a TV mostra a tela de pagar, e nunca os dois.
+ */
+async function payNotice(activationId, launchId) {
+  try {
+    const { offerFor } = await import('../whatsapp/app-renew.service.js');
+    const o = await offerFor(activationId, { launchId });
+    if (!o.visible) return { visible: false };
+    return { visible: true, title: o.title, message: o.message, daysLeft: o.daysLeft ?? 0, dueDate: o.dueDate ?? null, noticeKey: o.key };
+  } catch (err) { console.warn('[expiry-notice] oferta de renovação:', err.message); return { visible: false }; }
+}
 export async function noticeForActivation(activationId, launchId = undefined) {
   // O ID veio da sessão autenticada. Nunca aceitar MAC/partnerId do aparelho.
   const [row] = await sequelize.query(`SELECT a.id, a.partner_id AS "partnerId", to_char(c.due_date, 'YYYY-MM-DD') AS "dueDate",
@@ -42,10 +54,11 @@ export async function noticeForActivation(activationId, launchId = undefined) {
     LEFT JOIN reseller_expiry_notice_settings s ON s.partner_id=a.partner_id
     WHERE a.id=:activationId AND a.status='active' LIMIT 1`,
     { replacements: { activationId }, type: QueryTypes.SELECT });
-  if (!row || !row.enabled || !row.dueDate) return { visible: false };
+  if (!row) return { visible: false };
+  if (!row.enabled || !row.dueDate) return payNotice(activationId, launchId);
   const dueDate = typeof row.dueDate === 'string' ? row.dueDate : row.dueDate.toISOString().slice(0,10);
   const notice = resolveNotice(row, dueDate);
-  if (!notice) return { visible: false };
+  if (!notice) return payNotice(activationId, launchId);
   // Por padrão mostra uma vez por dia. Quando o app novo informa a abertura,
   // "every_open" mostra outra vez no próximo launch, nunca em uma reconexão WSS.
   const noticeKey = makeExpiryNoticeKey({ activationId, dueDate, daysLeft: notice.daysLeft,

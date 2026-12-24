@@ -1154,8 +1154,10 @@
   function seen(k) { return seenKeys().indexOf(k) >= 0; }
   function remember(k) { var a = seenKeys(); a.push(k); try { localStorage.setItem("deltatv-msx-seen", JSON.stringify(a.slice(-40))); } catch (_) {} }
   function usable(o) { return o && o.visible && o.key && (o.charge || (o.options && o.options.length)); }
+  /* com a lista aberta, ou quando ela não abriu mas a TV continua com a conta (vencida: ainda pode pagar) */
+  function canAsk() { return logged() || !!(S.failedSaved && S.auth && S.auth.accessToken); }
   function checkNotices(chargeOnly) {
-    if (!logged() || NT.busy) return; NT.busy = true;
+    if (!canAsk() || NT.busy) return; NT.busy = true;
     call("/renew/offer?launchId=" + RT.launch, { base: CLIENT }).catch(function () { return null; }).then(function (o) {
       if (usable(o) && !seen(o.key) && (!chargeOnly || o.charge)) NT.offer = o;
       if (chargeOnly) return null;
@@ -1168,7 +1170,7 @@
   }
   /* um aviso por vez; nunca por cima do vídeo (a cobrança da revenda avisa para sair do vídeo) */
   function pumpNotices() {
-    if (dlgOpenNow() || !logged() && !MSGQ.length) return;
+    if (dlgOpenNow() || !canAsk() && !MSGQ.length) return;
     if (S.screen === "player") {
       if (!MSGQ.length && !NT.offer && !NT.notice) return;
       if (NT.offer && NT.offer.charge && !NT.toasted) { NT.toasted = true; notice("Sua revenda enviou a cobrança da renovação. Saia do vídeo para ver o QR."); }
@@ -1235,8 +1237,8 @@
   }
   function renewDone(s) {
     RN.step = "done"; clearInterval(RN.dots);
-    dlgOpen({ kicker: "TUDO CERTO", title: "Pagamento recebido!", text: s.message || "Sua renovação foi feita. Obrigado!", buttons: [{ label: "Continuar assistindo", primary: true, fn: dlgClose }] });
-    connect().catch(function () {});
+    dlgOpen({ kicker: "TUDO CERTO", title: "Pagamento recebido!", text: s.message || "Sua renovação foi feita. Obrigado!", buttons: [{ label: "Continuar", primary: true, fn: dlgClose }] });
+    if (S.failedSaved) resume(); else connect().catch(function () {});
   }
   function renewError(msg) {
     RN.step = "error"; clearInterval(RN.dots); clearTimeout(RN.poll);
@@ -1288,6 +1290,7 @@
       S.failMsg = $("pair-status").textContent; S.failedSaved = true;
       pairStart(); /* o QR é só o MAC da TV: aparece sempre (sem ficar consultando o registro) */
       if (!(RT.ws && RT.authed)) rtRestart(); /* já conectado pelo MAC: só espera o aviso da revenda */
+      setTimeout(function () { checkNotices(); }, 1500); /* lista vencida ou apagada: oferece pagar */
     }
   }
   /* "Apagar esta lista e mostrar o QR": apaga no servidor (como em Ajustes) e volta ao QR */
@@ -1355,7 +1358,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.25.5";
+  var APPV = "1.25.6";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {

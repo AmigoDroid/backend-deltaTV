@@ -109,7 +109,7 @@ const P = `http://127.0.0.1:${panel.address().port}`; process.env.MP_API_BASE = 
 const { createApp } = await import("../../src/app.js");
 const db = await import("../../src/db/models/index.js");
 const { sequelize } = await import("../../src/db/sequelize.js");
-const { hashPassword, encryptSecret } = await import("../../src/shared/crypto.js");
+const { hashPassword, encryptSecret, decryptSecret } = await import("../../src/shared/crypto.js");
 const sql = async (t, r = {}) => (await sequelize.query(t, { replacements: r }))[0];
 const sfx = randomUUID().slice(0, 8); const password = "Only-for-local-tests-2026!";
 let server, base, token, partnerId, providerId, clientId, panelId = null;
@@ -489,6 +489,23 @@ test("falhou no pagamento: Tentar de novo renova; se já renovou no painel, não
   const r = await call(`/revenda-pro/whatsapp/renewals/${p.id}/line-retry`, "POST", {}); assert.equal(r.body.status, "renewed", JSON.stringify(r.body)); assert.equal(calls.length, 0);
   assert.equal((await call(`/revenda-pro/whatsapp/renewals/${randomUUID()}/line-retry`, "POST", {})).status, 404);
 });
+const relist = async (cfg, prepare, pass = "s-ana1") => { // cliente apagado do painel e do servidor, e depois pago
+  const enc = encryptSecret(JSON.stringify({ username: "ana1", password: pass })); await sql(`UPDATE activations SET credentials_enc = :e WHERE partner_id = :p`, { e: enc, p: partnerId });
+  reset(); await setup(cfg); prepare(); lines.delete("ana1"); calls.length = 0; const l = await (await pay()).line();
+  const [a] = await sql(`SELECT credentials_enc AS e FROM activations WHERE partner_id = :p`, { p: partnerId }); return { ...l, user: JSON.parse(decryptSecret(a.e)).username };
+};
+test("linha apagada do painel: cria outra em cada sistema e troca o acesso da TV", async () => {
+  let r = await relist({ ...NEEY, newPackage: "" }, () => { neeyRow(5); neey.trash = [neey.rows.pop()]; }); assert.equal(r.s, "renewed", r.e); // na lixeira: mesmo pacote e telas de antes
+  let row = neey.rows.at(-1); assert.deepEqual([row.username, row.package, row.connections, row.name], [r.user, "COMPLETO S/ ADULTOS", 3, "Ana"]);
+  const gone = () => { neeyRow(5); neey.rows.pop(); };
+  r = await relist(NEEY, gone); assert.equal(r.s, "manual"); assert.match(r.e, /não sei em qual pacote/); assert.equal(news().length, 0); assert.equal(r.user, "ana1");
+  r = await relist({ ...NEEY, newPackage: "COMPLETO C/ ADULTOS" }, gone); assert.equal(r.s, "renewed", r.e); row = neey.rows.at(-1); assert.deepEqual([row.username, row.package], [r.user, "COMPLETO C/ ADULTOS"]);
+  for (const path of ["CODE", "ADM"]) { r = await relist({ type: "xui", url: `${P}/${path}/`, apiKey: "XUIKEY", packages: { 1: "P1" } }, () => { xui.rows = []; }); assert.equal(r.s, "renewed", r.e); assert.equal(xui.rows[0].username, r.user); }
+  r = await relist({ type: "xtream", url: P, bouquets: "1,2" }, () => {}, "outra"); assert.equal(r.s, "renewed", r.e); assert.ok(lines.has(r.user) && r.user !== "ana1");
+  r = await relist({ type: "xtream", url: P, bouquets: "" }, () => {}, "outra"); assert.match(r.e, /bouquets/); assert.equal(r.user, "ana1");
+  await relist(NEEY, () => {}); // volta ao acesso de sempre
+});
+
 test("removida a renovação, o pagamento segue valendo e avisa para renovar à mão", async () => {
   reset(); assert.equal((await call(pn(), "DELETE")).status, 200); panelId = null; const p = await pay(); const l = await p.line(); assert.equal(l.s, "manual"); assert.match(l.e, /não está configurada/);
 });

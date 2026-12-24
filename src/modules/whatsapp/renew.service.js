@@ -23,6 +23,7 @@ import { alertPartner } from "../notifications/alerts.service.js";
 import { createMercadoPago } from "../pix/providers/mercadopago.js";
 import { broadcastExpiryForClient } from "../clients/expiry-notice.service.js";
 import { renewLine } from "../revenda-pro/panel-renew.service.js";
+import { MAYBE_MADE, recreateLine } from "../revenda-pro/panel-recreate.service.js";
 import { trialOfPhone, trialReady } from "./trial-buy.service.js";
 import * as ip from "./infinitepay.client.js";
 import * as evo from "./evolution.client.js";
@@ -33,6 +34,7 @@ const exec = (sql, replacements = {}) => sequelize.query(sql, { replacements });
 const TZ = "America/Fortaleza";
 export const PERIODS = [1, 3, 6, 12];
 const FLOW_MINUTES = 30;
+const dayOf = (v) => (!v ? null : typeof v === "string" ? v.slice(0, 10) : new Date(v).toISOString().slice(0, 10));
 // O Mercado Pago recusa Pix com validade menor que 30 minutos; a folga cobre o tempo de envio e diferença de relógio.
 export const PIX_MINUTES = 35;
 // Só para testes automáticos: MP_API_BASE aponta para um Mercado Pago falso. Em produção fica vazio.
@@ -283,7 +285,7 @@ async function createInfiniteLink(bot, chat, jid, s, client, opt) {
 /* ------------------------------------------------------------------ pagamento confirmado */
 
 async function renewalRow(id) {
-  const [r] = await q(`SELECT r.*, b.instance_name AS "instanceName", b.settings AS "botSettings", p.name AS "partnerName" FROM whatsapp_renewals r
+  const [r] = await q(`SELECT r.*, b.instance_name AS "instanceName", b.settings AS "botSettings", (b.enabled AND b.status = 'connected') AS "botOn", p.name AS "partnerName" FROM whatsapp_renewals r
     LEFT JOIN whatsapp_bots b ON b.id = r.bot_id JOIN partners p ON p.id = r.partner_id WHERE r.id = :id`, { id });
   return r || null;
 }
@@ -339,14 +341,17 @@ async function renewPanelLine(r, until, only = null, retry = false) {
     else {
       const results = [];
       for (const l of lines.values()) {
-        const res = await renewLine(r.partner_id, l.providerId, { username: l.username, password: l.password, months: r.months, until, mac: l.mac, phone: r.phone || "", name: r.client_name || "", retry })
+        let res = await renewLine(r.partner_id, l.providerId, { username: l.username, password: l.password, months: r.months, until, mac: l.mac, phone: r.phone || "", name: r.client_name || "", retry })
           .catch((e) => ({ status: "failed", reason: e.message }));
+        // A linha foi apagada do painel: cria outra e põe na TV.
+        if (res.gone) res = await recreateLine(r.partner_id, l.providerId, { username: l.username, password: l.password, months: r.months, until, phone: r.phone || "", name: r.client_name || "", was: res.was, allowed: !(retry && MAYBE_MADE.test(r.line_error || "")) });
         results.push({ ...res, username: l.username });
       }
       const bad = results.filter((x) => x.status !== "renewed");
       username = (bad.length ? bad : results).map((x) => x.username).join(", ");
-      line = !bad.length ? { status: "renewed" }
-        : { status: bad.some((x) => x.status === "failed") ? "failed" : "manual",
+      const made = results.filter((x) => x.created && x.status === "renewed");
+      line = !bad.length ? { status: "renewed", created: made.map((x) => `${x.username} → ${x.created}`).join(", "), warning: made.map((x) => x.warning).filter(Boolean).join(" ") }
+        : { status: bad.some((x) => x.status === "failed") ? "failed" : "manual", gone: bad.some((x) => x.gone),
           reason: (results.length > 1 ? `${results.length - bad.length} de ${results.length} linhas renovadas. ` : "") + bad.map((x) => `${x.username}: ${x.reason || x.status}`).join("; ") };
     }
   }
@@ -361,13 +366,47 @@ export async function retryPanelLine(id) {
   if (!r) throw new AppError(404, "NOT_FOUND", "Renovação não encontrada.");
   if (r.status !== "paid") throw new AppError(409, "RENEW_NOT_PAID", "Esta renovação ainda não foi paga.");
   if (r.line_status === "renewed") return { status: "renewed", already: true };
-  const until = !r.renewed_until ? null : typeof r.renewed_until === "string" ? r.renewed_until.slice(0, 10) : new Date(r.renewed_until).toISOString().slice(0, 10);
+  const until = dayOf(r.renewed_until);
   // Várias linhas: tenta só as que falharam (o link pode somar meses; repetir uma já renovada daria meses a mais).
   const failed = String(r.line_error || "").replace(/^\d+ de \d+ linhas renovadas\. /, "").split("; ").map((x) => x.split(": ")[0]).filter(Boolean);
   const multi = /^\d+ de \d+ linhas renovadas\. /.test(String(r.line_error || ""));
   const { line } = await renewPanelLine(r, until, multi && failed.length ? new Set(failed) : null, true);
   return line;
 }
+
+/** Conta o resultado para o cliente e para a revenda. Linha que não renovou sozinha: o cliente sabe que o atendente vai finalizar. */
+async function tellPaid(r, { until, converted, line, username }) {
+  const ok = line.status === "renewed";
+  // Pagou na TV: ela mostra o resultado; o WhatsApp só entra quando falta o atendente.
+  const jid = r.jid || (!ok && r.botOn ? jidOf(r.phone) : null);
+  if (r.instanceName && jid) {
+    await say({ instanceName: r.instanceName }, jid, ok && until
+      ? fillText(textOf({ settings: r.botSettings }, "renewPaid"), { periodo: plural(r.months), vencimento: brDate(until), valor: money(r.amount_cents) })
+      : `✅ *Pagamento recebido!* Obrigado! 😊\n\n👨‍💻 Já chamei o atendente para finalizar a liberação do seu acesso. Ele fala com você por aqui em breve.`);
+    if (!ok) await exec(`UPDATE whatsapp_chats SET wants_attendant_at = now(), paused_until = now() + (:h * interval '1 hour') WHERE bot_id = :bot AND (id = :chat OR jid = :jid)`,
+      { bot: r.bot_id, chat: r.chat_id || null, jid, h: Math.max(1, Math.min(72, Number(r.botSettings?.pauseHours) || 12)) });
+  }
+  const lineText = line.created ? `A linha antiga não existia mais no painel IPTV: criei uma nova e ela já está na TV (${line.created}).${line.warning ? ` ${line.warning}` : ""}`
+    : ok ? "A linha no painel IPTV foi renovada automaticamente."
+      : line.gone ? `Ele está sem lista e já foi avisado de que você vai finalizar. ${line.reason}`
+        : `Renove a linha${username ? ` ${username}` : ""} por ${plural(r.months)} no painel IPTV${line.reason ? ` (${line.reason})` : ""}.`;
+  await alertPartner(r.partner_id, { kind: "whatsapp", severity: ok ? "info" : "important",
+    title: ok ? (converted ? "Teste virou cliente pagante!" : line.created ? "Renovação paga: lista nova criada" : "Renovação paga pelo WhatsApp")
+      : line.gone ? "Cliente pagou e está sem lista" : converted ? "Teste pago — oficialize no painel" : "Renovação paga — renove a linha no painel",
+    message: `${r.client_name || "Cliente"} (${formatPhone(r.phone)}) pagou ${money(r.amount_cents)} por ${plural(r.months)}${until ? `; vencimento novo ${brDate(until)}` : ""}. ${lineText}`.slice(0, 900),
+    link: "#/whatsapp", key: `wa-renew-paid:${r.id}` });
+}
+
+/** O servidor parou no meio de um pagamento: não repete nada no painel (pode já ter renovado), chama a revenda. */
+async function finishStuck() {
+  const rows = await q(`UPDATE whatsapp_renewals SET line_status = 'manual', line_error = :e, updated_at = now() WHERE status = 'paid' AND line_status IS NULL
+      AND paid_at < now() - interval '10 minutes' AND paid_at > now() - interval '1 day' RETURNING id`, { e: STUCK });
+  for (const { id } of rows) {
+    const r = await renewalRow(id);
+    await tellPaid(r, { until: dayOf(r.renewed_until), converted: false, line: { status: "manual", reason: STUCK }, username: "" }).catch((e) => console.warn("[whatsapp] pagamento parado:", e.message));
+  }
+}
+const STUCK = "A lista nova já pode ter sido criada ou renovada: o servidor reiniciou no meio. Confira no painel.";
 
 async function applyPaid(r) {
   // Só uma vez: quem conseguir trocar pending -> paid aplica a renovação.
@@ -390,17 +429,7 @@ async function applyPaid(r) {
   // Linha no painel IPTV.
   const { line, username } = await renewPanelLine(r, until);
 
-  if (r.instanceName && r.jid) {
-    await say({ instanceName: r.instanceName }, r.jid, until
-      ? fillText(textOf({ settings: r.botSettings }, "renewPaid"), { periodo: plural(r.months), vencimento: brDate(until), valor: money(r.amount_cents) })
-      : `✅ *Pagamento recebido!* Obrigado! 😊\nO atendente vai concluir a sua renovação e te avisa por aqui.`);
-  }
-  const lineText = line.status === "renewed" ? "A linha no painel IPTV foi renovada automaticamente."
-    : `Renove a linha${username ? ` ${username}` : ""} por ${plural(r.months)} no painel IPTV${line.reason ? ` (${line.reason})` : ""}.`;
-  await alertPartner(r.partner_id, { kind: "whatsapp", severity: line.status === "renewed" ? "info" : "important",
-    title: line.status === "renewed" ? (converted ? "Teste virou cliente pagante!" : "Renovação paga pelo WhatsApp") : converted ? "Teste pago — oficialize no painel" : "Renovação paga — renove a linha no painel",
-    message: `${r.client_name || "Cliente"} (${formatPhone(r.phone)}) pagou ${money(r.amount_cents)} por ${plural(r.months)}${until ? `; vencimento novo ${brDate(until)}` : ""}. ${lineText}`.slice(0, 600),
-    link: "#/whatsapp", key: `wa-renew-paid:${r.id}` });
+  await tellPaid(r, { until, converted, line, username });
   return "paid";
 }
 
@@ -427,6 +456,7 @@ export async function pollPending() {
       OR (provider = 'infinitepay' AND ip_transaction_nsu IS NOT NULL AND created_at > now() - interval '25 hours'))
     ORDER BY created_at LIMIT 60`);
   for (const r of rows) await checkRenewal(r.id).catch((e) => console.warn("[whatsapp] renovação pendente:", e.message));
+  await finishStuck().catch((e) => console.warn("[whatsapp] pagamento parado:", e.message));
   await exec(`UPDATE whatsapp_renewals SET status = 'expired', updated_at = now() WHERE status = 'pending'
     AND created_at <= now() - CASE WHEN provider = 'infinitepay' THEN interval '25 hours' ELSE interval '3 hours' END`);
 }

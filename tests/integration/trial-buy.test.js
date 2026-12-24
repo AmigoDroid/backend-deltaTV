@@ -61,7 +61,13 @@ test("TV: oferece assinar durante o teste e cobra pelo QR", async () => {
   const q = await call("/client/renew", "POST", { option: 0 }, d.token); assert.equal(q.status, 200, JSON.stringify(q.body)); assert.equal((await pay()).line, "renewed"); assert.equal(c.is_trial, "NO");
 });
 
-test("painel não consegue oficializar: não cobra e chama a revenda", async () => {
+test("painel já apagou o teste: cobra, cria a lista oficial e ela entra na TV", async () => {
+  await say("1"); const c = S.customers.at(-1); const d = await tv(c); c.deleted_at = new Date().toISOString(); c.password = "apagada";
+  await say("5"); assert.match(await say("1"), /PIXCOPIA/); assert.equal((await pay()).line, "renewed"); const nova = S.customers.at(-1); assert.notEqual(nova.username, c.username); assert.equal(nova.is_trial, "NO"); assert.equal((await card(d.mac)).trial, false);
+});
+
+test("painel não consegue oficializar nem criar outra: não cobra e chama a revenda", async (t0) => {
+  const [{ id }] = (await call("/revenda-pro/panels")).body.panels; const packs = (p) => call(`/revenda-pro/panels/${id}`, "PATCH", { config: { type: "sigma", packages: { 1: p } } }); assert.equal((await packs("SUMIU")).status, 200); t0.after(() => packs("Pk1A"));
   await say("1"); const c = S.customers.at(-1); const d = await tv(c); c.deleted_at = new Date().toISOString(); // o painel já apagou o teste
   await say("5"); const t = await say("1"); assert.match(t, /Chamei o atendente/); assert.equal(pays.length, 0);
   assert.match((await alerts())[0].message, new RegExp(`Usuário do teste: ${c.username}.*não encontrou`));

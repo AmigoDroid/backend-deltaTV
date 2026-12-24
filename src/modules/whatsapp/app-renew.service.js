@@ -5,7 +5,7 @@
  * Cada conta da árvore cobra na PRÓPRIA conta (Mercado Pago ou InfinitePay configurados em Recebimentos), com a
  * tabela de preços dela. A TV só vê a oferta da revenda dona da TV (pela ativação da sessão; nunca por MAC enviado pelo app).
  *
- * Quando aparece: a mesma janela do aviso de vencimento da revenda ("dias antes", padrão 3), no dia e depois de vencido.
+ * Quando aparece: a mesma janela do aviso de vencimento da revenda ("dias antes", padrão 3), no dia e, depois de vencido, em toda abertura do app.
  * Planos: 1º o plano atual do cadastro do cliente (valor mensal da ficha, 1 mês); depois os da tabela (3, 6 e 12 meses).
  * Pagamento: QR na tela da TV (Pix copia e cola do Mercado Pago, ou o link da InfinitePay). O PNG do QR é servido numa URL
  * com chave aleatória (a TV não manda cabeçalho de login para imagens). A confirmação e a renovação são as mesmas do WhatsApp.
@@ -25,6 +25,9 @@ import { daysUntil } from "../clients/client.rules.js";
 import * as evo from "./evolution.client.js";
 import * as ip from "./infinitepay.client.js";
 import { broadcastDeviceHint, transportForActivation } from "../../realtime/device-channel.js";
+import { decryptSecret } from "../../shared/crypto.js";
+import * as clientSvc from "../clients/client.service.js";
+import { lineExpiry, providerUrl } from "../revenda-pro/panel-renew.service.js";
 import { alertPartner } from "../notifications/alerts.service.js";
 import { trialReady } from "./trial-buy.service.js";
 import { renewSettings, planOptions, mpOf, ipOf, checkRenewal, money, brDate, plural, digitsOf, PIX_MINUTES, noDueRenewal, todayIso } from "./renew.service.js";
@@ -106,7 +109,7 @@ export async function appRenewStatusFor(partnerId) {
 async function contextOf(activationId) {
   const [row] = await q(`SELECT a.id AS "activationId", a.partner_id AS "partnerId", upper(trim(a.mac)) AS mac,
       c.id AS "clientId", c.name, c.phone, c.price_cents AS "priceCents", to_char(c.due_date, 'YYYY-MM-DD') AS "dueDate", c.is_trial AS "isTrial", c.trial_ends_at AS "trialEndsAt",
-      s.days_before AS "daysBefore", s.delivery_mode AS "deliveryMode",
+      s.days_before AS "daysBefore", s.delivery_mode AS "deliveryMode", a.provider_id AS "providerId", a.credentials_enc AS enc,
       b.id AS "botId", b.settings, b.mp_token_enc IS NOT NULL AS "hasMp", p.name AS "partnerName"
     FROM activations a
     JOIN partners p ON p.id = a.partner_id
@@ -115,6 +118,33 @@ async function contextOf(activationId) {
     LEFT JOIN whatsapp_bots b ON b.partner_id = a.partner_id
     WHERE a.id = :activationId AND a.status = 'active' LIMIT 1`, { activationId });
   return row || null;
+}
+
+/**
+ * TV sem vencimento na ficha (ou sem ficha): vale o que o servidor IPTV informa, e só quando a lista já venceu.
+ * Lido no máximo a cada 10 minutos por TV; servidor fora do ar não atrasa nem mostra nada.
+ */
+const lineRead = new Map();
+async function expiredOnServer(ctx) {
+  const hit = lineRead.get(ctx.activationId);
+  if (hit && Date.now() - hit.at < LINE_TTL()) return hit.day;
+  let day = null;
+  try {
+    const c = JSON.parse(decryptSecret(ctx.enc));
+    const until = await lineExpiry(await providerUrl(ctx.partnerId, ctx.providerId), c.username, c.password);
+    if (until && until * 1000 < Date.now()) day = new Date(until * 1000).toLocaleDateString("en-CA", { timeZone: "America/Fortaleza" });
+  } catch { /* lista por link ou acesso ilegível */ }
+  if (lineRead.size > 5000) lineRead.clear();
+  lineRead.set(ctx.activationId, { at: Date.now(), day });
+  return day;
+}
+const LINE_TTL = () => (process.env.NODE_ENV === "test" ? 0 : 600_000);
+
+/** Vai cobrar uma TV sem ficha ou sem vencimento: grava antes o vencimento lido no servidor, para a renovação ter onde contar. */
+async function cardForExpired(ctx, dueDate) {
+  if (ctx.clientId) await clientSvc.updateClient({ partnerId: ctx.partnerId, id: ctx.clientId, actor: null, input: { dueDate } });
+  else await clientSvc.createClient({ partnerId: ctx.partnerId, actor: null, input: { mac: ctx.mac, name: `TV ${ctx.mac}`, dueDate } });
+  return contextOf(ctx.activationId);
 }
 
 /** Recebe pela conta da revenda? Mercado Pago com token, ou InfinitePay com InfiniteTag. */
@@ -136,7 +166,7 @@ export function appPlanOptions(settings, client) {
 export async function offerFor(activationId, { launchId, window = true } = {}) {
   const none = { visible: false };
   const ctx = await contextOf(activationId);
-  if (!ctx || !ctx.clientId) return none;
+  if (!ctx) return none;
   const root = await rootOf(ctx.partnerId);
   if (!root?.enabled) return none;
   // Cobrança enviada pela revenda ("Cobrar na TV") ainda aberta: a TV abre direto no QR, fora da janela do vencimento.
@@ -149,25 +179,29 @@ export async function offerFor(activationId, { launchId, window = true } = {}) {
         key: `charge:${pc.id}`, provider: charge.provider, charge, options: [] };
     }
   }
-  if (!ctx.dueDate) return none;
   const provider = paymentReady(ctx);
   if (!provider) return none;
+  const lineDue = ctx.dueDate ? null : await expiredOnServer(ctx);
+  if (lineDue) ctx.dueDate = lineDue;
+  if (!ctx.dueDate) return none;
   const days = daysUntil(ctx.dueDate);
   const daysBefore = Number(ctx.daysBefore ?? DEFAULT_EXPIRY_SETTINGS.daysBefore);
   if (days === null || (window && days > daysBefore && !ctx.isTrial)) return none; // ainda longe do vencimento
   const options = appPlanOptions(renewSettings({ settings: ctx.settings }), ctx);
   if (!options.length) return none;
   const due = brDate(ctx.dueDate);
+  const expired = days < 0 || !!lineDue || trialOver(ctx);
   const message = ctx.isTrial ? trialText(ctx) : days > 1 ? `Seu pacote vence em ${days} dias (${due}).` : days === 1 ? `Seu pacote vence amanhã (${due}).`
-    : days === 0 ? "Seu pacote vence hoje." : `Seu pacote venceu em ${due}.`;
+    : days === 0 && !lineDue ? "Seu pacote vence hoje." : `Seu pacote venceu em ${due}.`;
   return {
-    visible: true, title: ctx.isTrial ? "Gostou do teste? Continue assistindo" : "Deseja renovar seu pacote hoje?", message, dueDate: ctx.dueDate, daysLeft: days, expired: days < 0, provider,
-    // Mesma regra do aviso de vencimento: 1 vez por dia, ou a cada abertura do app se a revenda escolheu assim.
-    key: makeExpiryNoticeKey({ activationId, dueDate: ctx.dueDate, daysLeft: days, deliveryMode: ctx.deliveryMode || "daily", launchId }),
+    visible: true, title: ctx.isTrial ? "Gostou do teste? Continue assistindo" : "Deseja renovar seu pacote hoje?", message, dueDate: ctx.dueDate, daysLeft: days, expired, provider,
+    // Vencida: em toda abertura do app. Antes de vencer: a regra do aviso (1 vez por dia, ou a cada abertura se a revenda escolheu assim).
+    key: makeExpiryNoticeKey({ activationId, dueDate: ctx.dueDate, daysLeft: days, deliveryMode: expired ? "every_open" : ctx.deliveryMode || "daily", launchId }),
     options: optionViews(options),
   };
 }
 
+const trialOver = (c) => !!(c.isTrial && c.trialEndsAt && new Date(c.trialEndsAt) <= new Date());
 function trialText({ trialEndsAt }) {
   const end = trialEndsAt ? new Date(trialEndsAt) : null;
   if (end && end <= new Date()) return "Seu teste grátis terminou. Assine e volte a assistir com o mesmo acesso.";
@@ -181,7 +215,7 @@ const optionViews = (options) => options.map((o, i) => ({ index: i, months: o.mo
 /* ------------------------------------------------------------------ cobrança */
 
 export async function createAppCharge(activationId, optionIndex, { channel = "app", custom = null, confirmNoDue = false } = {}) {
-  const ctx = await contextOf(activationId);
+  let ctx = await contextOf(activationId);
   // Pela TV: só na janela do vencimento. Pelo painel: a revenda cobra quando quiser, mesmo sem vencimento ou preço na ficha.
   const offer = channel === "panel" ? await panelOffer(ctx) : ctx ? await offerFor(activationId) : null;
   if (!offer?.visible || offer.charge) throw new AppError(422, "RENEW_UNAVAILABLE", "A renovação pelo app não está disponível agora. Fale com a sua revenda.");
@@ -196,6 +230,9 @@ export async function createAppCharge(activationId, optionIndex, { channel = "ap
         message: `${ctx.name || ctx.mac} tentou assinar ${plural(opt.months)} (${money(opt.amountCents)}) pela TV${ready.username ? `. Usuário do teste: ${ready.username}` : ""}. Não cobrei sozinho porque ${ready.reason}`.slice(0, 600) });
       throw new AppError(422, "TRIAL_NOT_READY", "Já avisamos a sua revenda que você quer assinar. Ela vai falar com você para liberar o plano.");
     }
+  }
+  if (channel === "app" && !(ctx.clientId && ctx.dueDate)) {
+    try { ctx = await cardForExpired(ctx, offer.dueDate); } catch (e) { console.warn("[renovação na TV] ficha:", e.message); throw new AppError(422, "RENEW_UNAVAILABLE", "A renovação pelo app não está disponível agora. Fale com a sua revenda."); }
   }
   // Sem vencimento no cadastro (só acontece pelo painel): a revenda confirma, e a renovação conta de hoje.
   const until = ctx.dueDate ? null : noDueRenewal(opt.months);
@@ -245,8 +282,10 @@ export async function createAppCharge(activationId, optionIndex, { channel = "ap
 
 async function chargeView(id) {
   const [r] = await q(`SELECT id, status, provider, months, amount_cents AS "amountCents", qr_code AS "qrCode", pay_url AS "payUrl", qr_key AS "qrKey",
-      expires_at AS "expiresAt", to_char(renewed_until, 'YYYY-MM-DD') AS "renewedUntil" FROM whatsapp_renewals WHERE id = :id`, { id });
+      expires_at AS "expiresAt", to_char(renewed_until, 'YYYY-MM-DD') AS "renewedUntil", line_status AS "lineStatus", paid_at > now() - interval '2 minutes' AS "justPaid" FROM whatsapp_renewals WHERE id = :id`, { id });
   if (!r) throw new AppError(404, "NOT_FOUND", "Pagamento não encontrado.");
+  // Pago, mas a linha ainda está sendo renovada ou criada: a TV espera mais um pouco para mostrar o resultado certo.
+  if (r.status === "paid" && !r.lineStatus && r.justPaid) r.status = "pending";
   return {
     id: r.id, status: r.status, provider: r.provider, months: r.months, amount: money(r.amountCents), amountCents: r.amountCents,
     period: plural(r.months), expiresAt: r.expiresAt,
@@ -255,7 +294,7 @@ async function chargeView(id) {
     // A TV carrega a imagem pela URL (sem cabeçalho de login): a chave aleatória faz o papel da senha.
     qrUrl: `${evo.webhookBase()}/api/v1/client/renew/${r.id}/qr.png?k=${r.qrKey}`,
     hint: r.provider === "infinitepay" ? "Aponte a câmera do celular para o QR e pague com Pix (ou cartão)." : "Abra o app do seu banco, escolha Pix › Ler QR code e aponte para a tela.",
-    ...(r.status === "paid" ? { renewedUntil: r.renewedUntil, message: r.renewedUntil ? `Renovado até ${brDate(r.renewedUntil)}. Obrigado!` : "Pagamento recebido! A revenda vai concluir a renovação." } : {}),
+    ...(r.status === "paid" ? { renewedUntil: r.renewedUntil, message: r.lineStatus !== "renewed" ? "Já chamamos o atendente para finalizar a liberação do seu acesso. Ele vai falar com você em breve. Obrigado!" : r.renewedUntil ? `Renovado até ${brDate(r.renewedUntil)}. Obrigado!` : "Pagamento recebido! A revenda vai concluir a renovação." } : {}),
   };
 }
 
@@ -350,7 +389,10 @@ export async function panelChargeStatus(partnerId, clientId, id) {
       WHERE r.id = :id AND r.partner_id = :partnerId AND r.client_id IN (SELECT x.id FROM (${SAME_CLIENT}) x) AND r.channel = 'panel'`, { id, partnerId, clientId });
   if (!r) throw new AppError(404, "NOT_FOUND", "Pagamento não encontrado.");
   if (r.status === "pending") await checkRenewal(id).catch(() => null);
-  return chargeView(id);
+  const view = await chargeView(id);
+  const [l] = view.status === "paid" ? await q(`SELECT line_status AS status, line_error AS error FROM whatsapp_renewals WHERE id = :id`, { id }) : [];
+  // Quem lê aqui é a revenda: diz o que falta fazer no painel IPTV.
+  return l && l.status !== "renewed" ? { ...view, message: `Pagamento recebido, mas a linha não foi renovada sozinha. ${l.error || "Renove no painel IPTV."}` } : view;
 }
 
 /** Revenda cancela a cobrança aberta: a TV fecha a tela no próximo aviso/consulta. */

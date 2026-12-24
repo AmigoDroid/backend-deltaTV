@@ -12,4 +12,6 @@ export function addMonthsSec(sec, months) {
 export const bySigma = (cfg) => cfg?.type === "sigma" && !cfg.userId;
 
 /** Tipos em que o DeltaTV entra com o usuário e a senha do painel: Neey Imports e outros painéis com o mesmo sistema. */
+/** O painel respondeu que o usuário não existe (ou está na lixeira, com o pacote que tinha). */
+export const lineGone = (e) => (e?.code === "RENEW_LINE_NOT_FOUND" ? { gone: true } : e?.code === "RENEW_LINE_IN_TRASH" ? { gone: true, was: e.was || {} } : {});
 export const byLogin = (cfg) => cfg?.type === "neey" || cfg?.type === "login";
