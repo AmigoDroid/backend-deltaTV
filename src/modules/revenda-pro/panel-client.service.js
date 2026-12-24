@@ -13,7 +13,7 @@ import { normalizeMac } from "../../shared/mac.js";
 import * as clientSvc from "../clients/client.service.js";
 import * as reseller from "../devices/reseller-devices.service.js";
 import { panelById, panelOfDns } from "./iptv-panel.service.js";
-import { accessOn, blockOn, capsOf, clientsOf, createOn, need, packagesOf, removeFrom, updateOn } from "./panel-adapters.js";
+import { accessOn, blockOn, capsOf, clientOn, clientsOf, courtesyOn, createOn, need, packagesOf, removeFrom, resyncOn, updateOn } from "./panel-adapters.js";
 import { neeyEmptyTrash } from "./panel-neey.js";
 import { sleep } from "./panel-renew.util.js";
 import { lineExpiry, lineInfo, providerUrl, renewOnPanel } from "./panel-renew.service.js";
@@ -189,7 +189,7 @@ export async function activatePanelClient(partnerId, { mac: macInput, panelId, p
     const a = await localAccount(partnerId, dns, panelClientId);
     const i = await lineInfo(await providerUrl(partnerId, a.providerId), a.username, a.password);
     c = { id: a.username, username: a.username, password: a.password, name: a.name, phone: a.phone, price: (a.priceCents || 0) / 100, until: i ? i.until : null };
-  } else c = (await clientsOf(cfg)).clients.find((x) => x.id === panelClientId);
+  } else c = await clientOn(cfg, panelClientId);
   if (!c) throw new AppError(404, "PANEL_CLIENT_NOT_FOUND", "Este cliente não está mais na lista do painel. Atualize a lista.");
   if (c.until && c.until <= Date.now() / 1000) throw new AppError(409, "PANEL_CLIENT_EXPIRED", "Este cliente está vencido no painel. Renove antes de ativar a TV.");
   const tvError = await turnOn({ partner, actor, mac, code }, c, [0]);
@@ -257,5 +257,22 @@ export async function blockPanelClient(partnerId, panelId, { panelClientId, user
   const { cfg } = await configOf(partnerId, panelId);
   const out = await blockOn(cfg, { id: panelClientId, username, on });
   await audit({ actor, action: on ? "panel_client.block" : "panel_client.unblock", entityType: "iptv_panel", entityId: panelId, metadata: { panelClientId, username } });
+  return out;
+}
+
+/** Dias de cortesia no painel. Com `syncCard`, a ficha do DeltaTV recebe o mesmo vencimento. */
+export async function courtesyPanelClient(partnerId, panelId, { panelClientId, username, days, syncCard }, actor) {
+  const { cfg, dns } = await configOf(partnerId, panelId);
+  const out = await courtesyOn(cfg, { id: panelClientId, username, days, waits: WAITS() });
+  await audit({ actor, action: "panel_client.courtesy", entityType: "iptv_panel", entityId: panelId, metadata: { username, days } });
+  const until = out.until ? isoDay(out.until) : null;
+  return { ok: true, until, cards: syncCard && until ? await syncCards(partnerId, dns, username, until, actor) : 0 };
+}
+
+/** Manda o cadastro do painel de novo para o servidor IPTV. */
+export async function resyncPanelClient(partnerId, panelId, { panelClientId, username }, actor) {
+  const { cfg } = await configOf(partnerId, panelId);
+  const out = await resyncOn(cfg, { id: panelClientId, username });
+  await audit({ actor, action: "panel_client.resync", entityType: "iptv_panel", entityId: panelId, metadata: { username } });
   return out;
 }

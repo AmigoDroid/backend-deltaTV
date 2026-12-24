@@ -483,6 +483,10 @@ router.post("/panels/:panelId/clients/renew", macWriteLimiter, noImpersonation, 
   noStore(res).json(await panelClient.renewPanelClient(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 router.post("/panels/:panelId/clients/block", macWriteLimiter, noImpersonation, validate({ params: panelParams, body: z.object({ ...panelRef, on: z.boolean(), confirm: z.literal(true) }).strict() }), async (req, res) =>
   noStore(res).json(await panelClient.blockPanelClient(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
+router.post("/panels/:panelId/clients/courtesy", macWriteLimiter, noImpersonation, validate({ params: panelParams, body: z.object({ ...panelRef, days: z.number().int().min(1).max(365), syncCard: z.boolean().default(false), confirm: z.literal(true) }).strict() }), async (req, res) =>
+  noStore(res).json(await panelClient.courtesyPanelClient(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
+router.post("/panels/:panelId/clients/resync", macWriteLimiter, noImpersonation, validate({ params: panelParams, body: z.object(panelRef).strict() }), async (req, res) =>
+  noStore(res).json(await panelClient.resyncPanelClient(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 router.post("/panels/:panelId/clients/access", macWriteLimiter, noImpersonation, validate({ params: panelParams, body: z.object(panelRef).strict() }), async (req, res) =>
   noStore(res).json(await panelClient.panelClientAccess(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 router.post("/mac/panel-activate", macWriteLimiter, noImpersonation, validate({ body: z.object({

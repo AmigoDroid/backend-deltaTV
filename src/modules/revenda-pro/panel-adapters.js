@@ -6,23 +6,26 @@
 import crypto from "node:crypto";
 import { AppError } from "../../shared/errors.js";
 import { neeyAccess, neeyDomains, neeyCheck, neeyClients, neeyCreate, neeyDelete, neeyEndSession, neeyPackages, neeyUpdate } from "./panel-neey.js";
-import { addMonthsSec, byLogin, sleep } from "./panel-renew.util.js";
+import { sigmaAccess, sigmaCheck, sigmaClient, sigmaClients, sigmaCourtesy, sigmaCreate, sigmaDelete, sigmaDomains, sigmaPackages, sigmaResync, sigmaUpdate } from "./panel-sigma.js";
+import { addMonthsSec, byLogin, bySigma, sleep } from "./panel-renew.util.js";
 import { xuiAccess, xuiBlock, xuiCheck, xuiClients, xuiCreate, xuiDelete, xuiPackages, xuiUpdate } from "./panel-xui.js";
 import { form, mask, panelSays, parseCredentials, request } from "./trial-generator.service.js";
 
-const NONE = { source: "local", create: false, packages: false, screens: false, period: "months", months: [1, 2, 3, 6, 12], edit: [], trash: false, purge: false, block: false, check: false, domains: false };
+const NONE = { source: "local", create: false, packages: false, screens: false, period: "months", months: [1, 2, 3, 6, 12], edit: [], trash: false, purge: false, block: false, check: false, domains: false, courtesy: false, resync: false };
 export const CAPS = {
   neey: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["name", "phone", "packageName", "connections", "until", "priceCents", "notes", "vodPackage"], trash: true, check: true, domains: true },
   get login() { return this.neey; }, // mesmo sistema do Neey, em outro endereço
   xui: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["notes", "connections", "until"], purge: true, block: true, check: true },
   xtream: { ...NONE, create: true, screens: true, edit: ["connections", "until"] },
   activation: { ...NONE, create: true, packages: true, months: [1, 3, 6, 12], check: true },
-  sigma: { ...NONE, months: [1, 3, 6, 12] }, client_api: NONE, chatbot: NONE, custom: NONE,
+  // `spends`: o painel pode descontar crédito nessas mudanças.
+  sigma: { ...NONE, source: "panel", create: true, packages: true, screens: true, period: "package", edit: ["name", "phone", "packageName", "connections", "notes"], spends: true, purge: true, check: true, domains: true, courtesy: true, resync: true },
+  client_api: NONE, chatbot: NONE, custom: NONE,
 };
 export const capsOf = (cfg) => {
   const c = CAPS[cfg?.type] || NONE;
   // Tipos em que o período só vale com o pacote dele configurado.
-  if (cfg?.type === "sigma") return { ...c, months: c.months.filter((m) => cfg.packages?.[m]) };
+  if (cfg?.type === "sigma" && !bySigma(cfg)) return { ...NONE, months: [1, 3, 6, 12].filter((m) => cfg.packages?.[m]) };
   return c;
 };
 export const need = (ok, what) => { if (!ok) throw new AppError(409, "PANEL_UNSUPPORTED", `Este tipo de painel não permite ${what} pelo DeltaTV.`); };
@@ -59,6 +62,7 @@ export async function createOn(cfg, input, { verify, waits }) {
   if (capsOf(cfg).packages && !input.packageName) throw new AppError(422, "PANEL_BAD_PACKAGE", "Escolha o pacote.");
   if (byLogin(cfg)) return neeyCreate(cfg, { ...input, ...(waits ? { waits } : {}) });
   if (cfg.type === "xui") return xuiCreate(cfg, { ...input, ...(waits ? { waits } : {}) });
+  if (bySigma(cfg)) return sigmaCreate(cfg, { ...input, ...(waits ? { waits } : {}) });
   const until = addMonthsSec(now(), input.months);
   if (cfg.type === "xtream") {
     const bouquet = bouquetsOf(cfg);
@@ -90,6 +94,7 @@ async function settle(read, waits = [0, 2_000]) {
 export async function packagesOf(cfg) {
   if (byLogin(cfg)) { const o = await neeyPackages(cfg); return { period: "months", ...o, packages: o.packages.map((name) => ({ id: name, name })) }; }
   if (cfg.type === "xui") return xuiPackages(cfg);
+  if (bySigma(cfg)) return sigmaPackages(cfg);
   if (cfg.type === "activation") {
     const { rows } = await activation(cfg, { action: "bouquet" });
     return { period: "months", packages: [{ id: "all", name: "Todos os pacotes" }, ...rows.filter((x) => x?.id && x?.name).map((x) => ({ id: String(x.id), name: String(x.name) }))] };
@@ -100,9 +105,16 @@ export async function packagesOf(cfg) {
 /** Lista do próprio painel: { clients, trash, caps }. */
 export async function clientsOf(cfg) {
   if (byLogin(cfg)) return { ...(await neeyClients(cfg)), caps: capsOf(cfg) };
+  if (bySigma(cfg)) return { ...(await sigmaClients(cfg)), caps: capsOf(cfg) };
   const { reseller, clients, account } = await xuiClients(cfg);
   // Conta de revenda do XUI: telas e vencimento vêm do pacote.
   return { clients, account, trash: null, caps: reseller ? { ...capsOf(cfg), screens: false, period: "package", edit: ["notes"] } : capsOf(cfg) };
+}
+
+/** Um cliente do painel pelo id, com a senha (uso interno do servidor). */
+export async function clientOn(cfg, id) {
+  if (bySigma(cfg)) return sigmaClient(cfg, id); // o Sigma busca um só: não precisa ler a lista inteira
+  return (await clientsOf(cfg)).clients.find((x) => x.id === id) || null;
 }
 
 /** `account`: { password } do cliente, nos painéis sem lista. */
@@ -112,6 +124,7 @@ export async function updateOn(cfg, { id, username, patch, account, verify, wait
   const more = waits ? { waits } : {};
   if (byLogin(cfg)) return neeyUpdate(cfg, { id, username, patch, ...more });
   if (cfg.type === "xui") return xuiUpdate(cfg, { id, username, patch, ...more });
+  if (bySigma(cfg)) return sigmaUpdate(cfg, { id, username, patch, ...more });
   const sec = patch.until ? Math.floor(Date.parse(`${patch.until}T23:59:59-03:00`) / 1000) : null;
   await xtream(cfg, "edit", { username, password: account.password, ...(sec ? { "user_data[exp_date]": sec } : {}), ...(patch.connections !== undefined ? { "user_data[max_connections]": patch.connections } : {}) });
   const seen = await settle(async () => { const v = await verify(username, account.password); return !sec || Math.abs((v || 0) - sec) < 86_400 ? v : null; }, waits);
@@ -122,21 +135,25 @@ export async function removeFrom(cfg, { id, username, purge }) {
   const caps = capsOf(cfg);
   if (byLogin(cfg)) return neeyDelete(cfg, { id, username, purge });
   need(purge ? caps.purge : caps.trash, purge ? "apagar clientes" : "mover para a lixeira");
-  return xuiDelete(cfg, { id, username });
+  return bySigma(cfg) ? sigmaDelete(cfg, { id, username }) : xuiDelete(cfg, { id, username });
 }
+export async function courtesyOn(cfg, { waits, ...ref }) { need(capsOf(cfg).courtesy, "dar dias de cortesia"); return sigmaCourtesy(cfg, { ...ref, ...(waits ? { waits } : {}) }); }
+export async function resyncOn(cfg, ref) { need(capsOf(cfg).resync, "sincronizar o cliente"); return sigmaResync(cfg, ref); }
 export async function blockOn(cfg, ref) { need(capsOf(cfg).block, "bloquear clientes"); return xuiBlock(cfg, ref); }
 export async function accessOn(cfg, { id, username }) {
   if (cfg.type === "xui") return xuiAccess(cfg, { id, username });
+  if (bySigma(cfg)) return sigmaAccess(cfg, { id, username });
   return neeyAccess(cfg, { id, username });
 }
 /** DNS que o painel informa. */
-export async function domainsOf(cfg) { need(capsOf(cfg).domains, "buscar os DNS"); return neeyDomains(cfg); }
+export async function domainsOf(cfg) { need(capsOf(cfg).domains, "buscar os DNS"); return bySigma(cfg) ? sigmaDomains(cfg) : neeyDomains(cfg); }
 /** Encerra a sessão guardada do painel, nos tipos por usuário e senha. */
 export const endSession = async (cfg) => { if (byLogin(cfg)) await neeyEndSession(cfg).catch(() => {}); };
 /** Confere o acesso sem mudar nada. */
 export async function checkOn(cfg) {
   if (byLogin(cfg)) return neeyCheck(cfg);
   if (cfg.type === "xui") return xuiCheck(cfg);
+  if (bySigma(cfg)) return sigmaCheck(cfg);
   need(cfg.type === "activation", "conferir o acesso; teste com um cliente seu");
   let r = await activation(cfg, { action: "reseller" });
   if (!okRow(r.rows[0]) && r.rows[0]?.credits === undefined) r = await activation(cfg, { action: "reseller_info" });

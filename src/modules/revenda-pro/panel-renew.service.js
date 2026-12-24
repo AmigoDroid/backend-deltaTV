@@ -17,7 +17,8 @@ import { xtreamApiUrl } from "../provider-monitor/url-utils.js";
 import { chatbotIdentity, fill, form, mask, request, withIdentity } from "./trial-generator.service.js";
 import { neeyLookup, neeyRenew } from "./panel-neey.js";
 import { xuiLookup, xuiRenew } from "./panel-xui.js";
-import { addMonthsSec, byLogin, sleep } from "./panel-renew.util.js";
+import { sigmaLookup, sigmaRenew } from "./panel-sigma.js";
+import { addMonthsSec, byLogin, bySigma, sleep } from "./panel-renew.util.js";
 import { panelById, panelOfDns } from "./iptv-panel.service.js";
 import { readRenewAnswer } from "./panel-renew.types.js";
 
@@ -119,8 +120,8 @@ export async function renewOnPanel(partnerId, { id: panelId, cfg }, providerId, 
   if (running.has(key)) return manual("Já havia uma renovação desta linha em andamento. Confira no painel IPTV.");
   running.add(key);
   try {
-    if (byLogin(cfg) || cfg.type === "xui") { // informam a lista e o vencimento: a conferência é feita no próprio painel
-      const r = await (byLogin(cfg) ? neeyRenew : xuiRenew)(cfg, { username, months, retry, packageId, paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
+    if (byLogin(cfg) || cfg.type === "xui" || bySigma(cfg)) { // informam a lista e o vencimento: a conferência é feita no próprio painel
+      const r = await (byLogin(cfg) ? neeyRenew : bySigma(cfg) ? sigmaRenew : xuiRenew)(cfg, { username, months, retry, packageId, paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
       if (r.status === "renewed") return { status: "renewed", panelUntil: isoDay(r.until), verified: true, ...(r.already ? { already: true } : {}) };
       return { status: r.status, reason: mask(r.reason, [password, cfg.apiKey]) };
     }
@@ -178,8 +179,8 @@ export async function previewRenewal(partnerId, panelId, { username, months }) {
     const c = await neeyLookup(cfg, username);
     return { method: "POST", host: new URL(cfg.url).host, body: "", known: !!acc, currentUntil: c.until ? isoDay(c.until) : null, login: true, trial: c.trial, monthly: c.monthly, credits: c.credits };
   }
-  if (cfg.type === "xui") {
-    const c = await xuiLookup(cfg, { username, months });
+  if (cfg.type === "xui" || bySigma(cfg)) {
+    const c = await (bySigma(cfg) ? sigmaLookup : xuiLookup)(cfg, { username, months });
     return { method: "POST", host: new URL(cfg.url).host, body: c.plan, known: !!acc, currentUntil: c.until ? isoDay(c.until) : null, login: true, trial: c.trial };
   }
   const current = acc ? await lineExpiry(await providerUrl(partnerId, acc.providerId), acc.username, acc.password) : null;

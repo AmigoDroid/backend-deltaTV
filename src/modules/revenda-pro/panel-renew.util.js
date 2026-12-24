@@ -8,5 +8,8 @@ export function addMonthsSec(sec, months) {
   return Math.floor(d.getTime() / 1000);
 }
 
+/** Sigma pela API de Revenda. Quem ainda tem o token de integração antigo (com o ID do usuário) segue pelo jeito antigo. */
+export const bySigma = (cfg) => cfg?.type === "sigma" && !cfg.userId;
+
 /** Tipos em que o DeltaTV entra com o usuário e a senha do painel: Neey Imports e outros painéis com o mesmo sistema. */
 export const byLogin = (cfg) => cfg?.type === "neey" || cfg?.type === "login";

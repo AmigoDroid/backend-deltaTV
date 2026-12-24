@@ -9,6 +9,7 @@ import { audit } from "../../shared/audit.js";
 import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
 import { assertPublicUrl } from "../../shared/ssrf.js";
 import { capsOf, checkOn, domainsOf, endSession } from "./panel-adapters.js";
+import { bySigma } from "./panel-renew.util.js";
 import { mergeRenewConfig, RENEW_TYPES, renewConfigOf, renewTypesView, renewView, sameLink } from "./panel-renew.types.js";
 
 const MAX_PANELS = 50;
@@ -93,11 +94,11 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
   await adoptLegacy(partnerId);
   // Painel por usuário e senha: só guarda se o endereço for compatível e o login entrar. Mudar só o nome ou os DNS não depende disso.
   let check = null;
-  if (config?.type === "login") {
+  if (config?.type === "login" || config?.type === "sigma") {
     const old = id ? (await load(partnerId, id)).cfg : null;
     const out = mergeRenewConfig(config, old);
     if (out.error) throw new AppError(422, "RENEW_CONFIG_INVALID", out.error);
-    if (!old || !sameAccess(old, out.cfg)) { await assertPublicUrl(out.cfg.url); check = await checkOn(out.cfg); }
+    if ((out.cfg.type === "login" || bySigma(out.cfg)) && (!old || !sameAccess(old, out.cfg))) { await assertPublicUrl(out.cfg.url); check = await checkOn(out.cfg); }
   }
   const saved = await sequelize.transaction(async (t) => {
     await lock(partnerId, t);
@@ -192,6 +193,6 @@ export async function panelDomains(partnerId, id, { join = false } = {}, actor) 
   const suggest = (host) => { if (!model) return `http://${host}`; const u = new URL(model); u.hostname = host; return u.href.replace(/\/+$/, ""); };
   return { joined: joined.length, domains: domains.map((d) => {
     const own = matches(rows, d.host);
-    return { ...d, dns: own.map((r) => ({ id: r.id, name: r.name, here: r.panelId === id, panel: r.panelId && r.panelId !== id ? r.panelName : null })), suggested: own.length ? null : suggest(d.host) };
+    return { ...d, dns: own.map((r) => ({ id: r.id, name: r.name, here: r.panelId === id, panel: r.panelId && r.panelId !== id ? r.panelName : null })), suggested: own.length ? null : d.url || suggest(d.host) };
   }) };
 }
