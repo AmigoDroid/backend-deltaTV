@@ -93,6 +93,14 @@ test("nome do aparelho escrito pelo cliente", () => {
   for (const [t, id] of [["Samsung", "samsung"], ["minha tv é LG", "lg"], ["fire stick", "firetv"], ["TCL roku", "roku"], ["tcl google tv", "androidtv"], ["tv box", "androidtv"], ["notebook", "computer"], ["não sei", "unknown"], ["9", undefined], ["tcl", undefined], ["bom dia", undefined]]) assert.equal(systemOf(t)?.id, id, t);
 });
 
+test("celular e computador recebem a página da loja, nunca o link da API", async () => {
+  const { stepsFor, systemOf } = await import("../../src/modules/whatsapp/tv-guide.js"); const { env } = await import("../../src/config/env.js"); const ids = ["android", "windows", "androidtv"].map((p) => [p, `t-${p}-${randomUUID().slice(0, 6)}`]);
+  const rest = async () => { const o = {}; for (const id of ["androidtv", "firetv", "samsung", "lg", "roku", "android", "computer"]) o[id] = (await stepsFor(id)).join("\n"); for (const [k, v] of Object.entries(o)) assert.ok(!v.includes(new URL(env.publicBaseUrl).host) && !/loja-dl|\/dl\//.test(v), `${k}: ${v}`); return o; };
+  for (const [platform, slug] of ids) await db.StoreApp.create({ slug, name: "Delta TV", platform, published: true, featured: true, sortOrder: -9, fileName: `${randomUUID().replace(/-/g, "").slice(0, 24)}.apk`, fileExt: "apk" });
+  try { const o = await rest(); assert.match(o.android, new RegExp(`https://loja.deltatv.com.br/app/${ids[0][1]}`)); assert.match(o.computer, new RegExp(`Windows:\\* https://loja.deltatv.com.br/app/${ids[1][1]}`)); assert.match(o.androidtv, /digite \*loja.deltatv.com.br\*/); }
+  finally { await db.StoreApp.destroy({ where: { slug: ids.map((x) => x[1]) } }); }
+  await rest(); assert.equal(systemOf("6").id, "android"); assert.equal(systemOf("7").id, "computer"); assert.equal(systemOf("é no notebook").id, "computer"); assert.equal(systemOf("smartphone").id, "android");
+});
 test("o código do Downloader publicado na Loja entra no passo a passo da TV Box e do Fire TV", async () => {
   const { stepsFor } = await import("../../src/modules/whatsapp/tv-guide.js"); const slug = `t-${randomUUID().slice(0, 8)}`;
   await db.StoreApp.create({ slug, name: "Delta TV", platform: "androidtv", published: true, featured: true, downloaderCode: "5551234", externalUrl: "https://loja.example.test/tv.apk" });

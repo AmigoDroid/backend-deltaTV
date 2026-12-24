@@ -164,6 +164,8 @@ export const env = Object.freeze({
   // Origem do portal público que recebe os convites de pré-cadastro.
   // Loja Delta TV (site público, sem login). Só essas origens leem /api/v1/store pelo navegador.
   storeOrigins: (e.STORE_URL || "https://loja.deltatv.com.br,http://localhost:5180").split(",").map((v) => v.trim().replace(/\/+$/, "")).filter(Boolean),
+  // Endereço da loja que o cliente recebe no WhatsApp (o primeiro de STORE_URL).
+  storeUrl: (e.STORE_URL || "https://loja.deltatv.com.br").split(",").map((v) => v.trim().replace(/\/+$/, "")).find((v) => /^https:\/\//.test(v)) || "https://loja.deltatv.com.br",
   partnerPortalUrl: (() => {
     const raw = (e.PARTNER_PORTAL_URL || (isProd ? "https://parceiro.deltatv.com.br" : "http://localhost:5176")).replace(/\/+$/, "");
     const url = new URL(raw);
