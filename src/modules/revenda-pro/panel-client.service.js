@@ -114,12 +114,12 @@ async function createWithoutTv(partnerId, { panelId, providerId, name, phone, pa
 
 /* ------------------------------------------------------------------ clientes que já existem no painel */
 
-/** TVs ativas desta revenda nos DNS do painel, agrupadas pelo usuário da lista, com a ficha de cada uma. */
+/** TVs desta revenda nos DNS do painel (as bloqueadas também), agrupadas pelo usuário da lista, com a ficha de cada uma. */
 async function linkedTvs(partnerId, dns, accounts = null) {
   if (!dns.length) return new Map();
   const rows = await q(`SELECT a.credentials_enc AS enc, trim(a.mac) AS mac, a.provider_id AS "providerId", c.id AS "clientId", c.name, c.phone, c.price_cents AS "priceCents", c.due_date::text AS "dueDate" FROM activations a
     LEFT JOIN reseller_clients c ON c.partner_id = a.partner_id AND c.mac = a.mac
-    WHERE a.partner_id = :partnerId AND a.provider_id IN (:ids) AND a.status = 'active' AND a.credentials_enc IS NOT NULL`, { partnerId, ids: dns.map((d) => d.id) });
+    WHERE a.partner_id = :partnerId AND a.provider_id IN (:ids) AND a.status <> 'revoked' AND a.credentials_enc IS NOT NULL ORDER BY a.activated_at`, { partnerId, ids: dns.map((d) => d.id) });
   const tvs = new Map();
   for (const r of rows) {
     try { const c = JSON.parse(decryptSecret(r.enc)); const u = String(c.username); if (accounts && !accounts.has(u)) accounts.set(u, { username: u, password: String(c.password || ""), providerId: r.providerId, name: r.name || "", phone: r.phone || "", priceCents: r.priceCents, dueDate: r.dueDate }); tvs.set(u, [...(tvs.get(u) || []), { mac: r.mac, clientId: r.clientId, client: r.name, dueDate: r.dueDate }]); } catch { /* acesso ilegível: conta como sem TV */ }
@@ -172,6 +172,12 @@ export async function panelClients(partnerId, panelId) {
   // Painel que não guarda o nome do cliente: usa o da ficha, ou a observação.
   const named = (c) => ({ ...c, name: c.name || c.tvs.find((t) => t.client)?.client || c.notes?.split("\n")[0].slice(0, 80) || "" });
   return { caps, account, options, clients: clients.map((c) => named({ ...view(c), tvs: tvs.get(c.username) || [] })).sort((a, b) => (a.until || "9").localeCompare(b.until || "9")), trash: trash && trash.map(view) };
+}
+
+/** Usuário da lista de cada TV deste painel: Map mac -> usuário. Não consulta o painel IPTV. */
+export async function panelTvUsers(partnerId, panelId) {
+  const { dns } = await configOf(partnerId, panelId);
+  return new Map([...(await linkedTvs(partnerId, dns))].flatMap(([username, tvs]) => tvs.map((t) => [t.mac, username])));
 }
 
 /** Põe numa TV um cliente que já existe no painel. O navegador manda só o id; a senha é lida do painel aqui no servidor. */

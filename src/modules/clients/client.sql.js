@@ -110,3 +110,20 @@ export function membersSql() {
      WHERE c.partner_id = :p AND c.group_id IN (:groups)
      ORDER BY c.group_id, (c.id = c.group_id) DESC, c.created_at ASC`;
 }
+
+/** Linhas de MACs escolhidos: a TV com a ficha dela, ou só um dos dois. Mesmo formato das linhas da lista. */
+export function byMacSql() {
+  return `WITH mine AS (${ownActivations(false)}), act AS (
+      SELECT DISTINCT ON (mac) id, mac, device_id, status, activated_at, license_ref
+        FROM mine WHERE mac IN (:macs) ORDER BY mac, (status = 'revoked'), activated_at DESC), k AS (
+      SELECT mac FROM act UNION SELECT mac FROM reseller_clients WHERE partner_id = :p AND mac IN (:macs))
+    SELECT k.mac, c.id AS client_id, c.group_id, c.device_id AS linked_device_id, act.device_id AS activation_device_id, c.name, c.phone, c.address,
+           c.price_cents, c.notes, to_char(c.due_date, 'YYYY-MM-DD') AS due_date, (c.due_date - ${TODAY}) AS days_left,
+           COALESCE(c.is_trial, false) AS is_trial, c.trial_ends_at, c.trial_converted_at, c.created_at AS client_since,
+           act.id AS activation_id, act.status AS activation_status, act.activated_at, l.status AS license_status, l.expires_at AS license_expires_at
+      FROM k
+      LEFT JOIN reseller_clients c ON c.partner_id = :p AND c.mac = k.mac
+      LEFT JOIN act ON act.mac = k.mac
+      LEFT JOIN licenses l ON l.id = act.license_ref
+     ORDER BY c.created_at ASC NULLS LAST, k.mac`;
+}

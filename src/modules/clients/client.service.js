@@ -6,7 +6,7 @@ import { audit } from "../../shared/audit.js";
 import { normalizeMac } from "../../shared/mac.js";
 import { paged } from "../../shared/pagination.js";
 import { sql } from "../stock/stock-ledger.js";
-import { buildListSql, membersSql, TODAY } from "./client.sql.js";
+import { buildListSql, byMacSql, membersSql, TODAY } from "./client.sql.js";
 import { DUE_SOON_DAYS, cleanText, parseDueDate, parsePhone } from "./client.rules.js";
 import { broadcastExpiryForClient } from './expiry-notice.service.js';
 import { resolveCommercialDeviceId } from "./device-link.service.js";
@@ -51,6 +51,9 @@ export async function groupMembers(partnerId, groupIds) {
   }
   return out;
 }
+
+/** TVs e fichas dos MACs informados. */
+export const clientsByMac = async (partnerId, macs) => (macs.length ? (await sql(byMacSql(), { p: partnerId, macs })).map(rowView) : []);
 
 /** Cartões do topo: só fichas cadastradas (a receita prevista soma o valor mensal cobrado de cada cliente). */
 export async function summary(partnerId) {

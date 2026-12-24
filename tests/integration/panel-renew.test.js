@@ -365,6 +365,17 @@ test("neey: sessão reaproveitada por minutos; se cair, entra de novo sem repeti
     await new Promise((ok) => setTimeout(ok, 300));
   } finally { delete process.env.PANEL_SESSION_MINUTES; neey.dropOn = null; neey.mute = false; neey.open = 0; neey.live.clear(); }
 });
+test("TVs do painel: usuário, aparelho e ficha de cada uma, sem entrar no painel; bloqueada continua na lista", async () => {
+  neeyRow(10); await setup(NEEY); neey.logins = 0; const get = async () => (await call(`${pn()}/tvs`));
+  let r = await get(); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(neey.logins, 0); assert.doesNotMatch(JSON.stringify(r.body), /s-ana1/);
+  const t = r.body.tvs.find((x) => x.clientId === clientId); assert.equal(t.username, "ana1"); assert.equal(t.name, "Ana"); assert.equal(t.device.status, "active"); assert.equal(t.device.provider, "DNS 1"); assert.equal(t.device.username, "ana1");
+  // A mesma linha de Clientes e TVs, para os menus servirem nas duas telas.
+  const same = (await call(`/revenda-pro/clients?q=${encodeURIComponent(t.mac)}`)).body.data.find((x) => x.mac === t.mac); const { username: _u, ...row } = t; assert.deepEqual(row, same);
+  assert.equal((await call(`/revenda-pro/devices/${t.device.id}/block`, "POST", { reason: "teste do bloqueio" })).status, 200);
+  assert.equal((await get()).body.tvs.find((x) => x.mac === t.mac).device.status, "blocked"); assert.ok((await cl("", undefined, "GET")).body.clients.find((c) => c.username === "ana1").tvs.some((x) => x.mac === t.mac));
+  assert.equal((await call(`/revenda-pro/devices/${t.device.id}/unblock`, "POST", { reason: "teste do bloqueio" })).status, 200);
+  assert.equal((await call(`/revenda-pro/panels/${crypto.randomUUID()}/tvs`)).status, 404);
+});
 test("excluir DNS: sem TV leva o código junto; com TV exige destino, move as TVs e não troca o código do destino", async () => {
   const mk = async (name) => { const { id } = await db.PartnerProvider.create({ partnerId, name, baseUrl: `http://${name}.exemplo.com:8080`, playlistTemplate: "{base}/x", status: "active" }); const c = await call("/revenda-pro/codes", "POST", { providerId: id }); assert.equal(c.status, 201, JSON.stringify(c.body)); return { id, code: c.body }; };
   const codesOf = async (id) => (await call("/revenda-pro/codes")).body.data.filter((c) => c.providerId === id).map((c) => c.id).sort();

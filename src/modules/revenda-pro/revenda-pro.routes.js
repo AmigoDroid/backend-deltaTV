@@ -144,6 +144,19 @@ async function enrichTvs(partnerId, list) {
   }
 }
 
+/** Completa as linhas e, no cliente com vários aparelhos, põe todos eles (cada um com online, app, DNS e usuário) em `devices`. */
+async function fillTvs(partnerId, list) {
+  await enrichTvs(partnerId, list);
+  const groupIds = [...new Set(list.map((r) => r.groupId).filter(Boolean))];
+  if (!groupIds.length) return;
+  const members = await clientSvc.groupMembers(partnerId, groupIds);
+  await enrichTvs(partnerId, [...members.values()].flat());
+  for (const r of list) {
+    const all = r.groupId ? members.get(r.groupId) : null;
+    if (all && all.length > 1) r.devices = all.map((m) => ({ clientId: m.clientId, mac: m.mac, deviceId: m.deviceId, device: m.device, tv: m.tv ?? null }));
+  }
+}
+
 /* Lista única de clientes e TVs: o cadastro do cliente e o aparelho (online, assistindo, tipo) na mesma linha. */
 router.get("/clients", validate({ query: z.object({ ...pageQuery, q: z.string().max(60).optional(), filter: z.enum(FILTERS).optional(),
   online: z.enum(["true", "false"]).optional(), showRemoved: z.enum(["true", "false"]).transform((v) => v === "true").optional() }) }),
@@ -152,17 +165,7 @@ async (req, res) => {
   const { showRemoved, ...query } = req.valid.query;
   if (query.online) await flushPresence();
   const out = await clientSvc.listClients({ partnerId: req.user.partnerId, ...query, removed: !!showRemoved, windowSeconds: env.presenceWindowSeconds });
-  await enrichTvs(req.user.partnerId, out.data);
-  // Cliente com vários aparelhos: os aparelhos (cada um com online, app, DNS e usuário) vão dentro do cartão.
-  const groupIds = [...new Set(out.data.map((r) => r.groupId).filter(Boolean))];
-  if (groupIds.length) {
-    const members = await clientSvc.groupMembers(req.user.partnerId, groupIds);
-    await enrichTvs(req.user.partnerId, [...members.values()].flat());
-    for (const r of out.data) {
-      const list = r.groupId ? members.get(r.groupId) : null;
-      if (list && list.length > 1) r.devices = list.map((m) => ({ clientId: m.clientId, mac: m.mac, deviceId: m.deviceId, device: m.device, tv: m.tv ?? null }));
-    }
-  }
+  await fillTvs(req.user.partnerId, out.data);
   // Versão mais nova de cada app na Loja: o painel marca as TVs com o app desatualizado.
   noStore(res).json({ ...out, latestVersions: await latestVersions().catch(() => ({})) });
 });
@@ -441,6 +444,13 @@ router.post("/mac/panel-client", macWriteLimiter, noImpersonation, validate({ bo
   priceCents: z.number().int().min(0).max(10_000_000).nullable().default(null),
 }).strict() }), async (req, res) => noStore(res).json(await panelClient.createPanelClient(req.user.partnerId, req.valid.body, actorOf(req))));
 /* Clientes que já existem no painel IPTV: ver, editar, renovar, mostrar o acesso, apagar e pôr numa TV. */
+// TVs do DeltaTV nos DNS do painel, com o usuário da lista de cada uma. Só dados daqui: pode atualizar em tempo real sem entrar no painel IPTV.
+router.get("/panels/:panelId/tvs", validate({ params: panelParams }), async (req, res) => {
+  const users = await panelClient.panelTvUsers(req.user.partnerId, req.valid.params.panelId);
+  const rows = (await clientSvc.clientsByMac(req.user.partnerId, [...users.keys()])).filter((r) => r.device);
+  await fillTvs(req.user.partnerId, rows);
+  noStore(res).json({ tvs: rows.map((r) => ({ ...r, username: users.get(r.mac) })), latestVersions: await latestVersions().catch(() => ({})) });
+});
 router.get("/panels/:panelId/clients", panelReadLimiter, noImpersonation, validate({ params: panelParams }), async (req, res) =>
   noStore(res).json(await panelClient.panelClients(req.user.partnerId, req.valid.params.panelId)));
 // Apagar no painel: "trash" vai para a lixeira; "purge" é definitivo. A tela pede confirmação nos dois.
