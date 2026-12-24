@@ -322,7 +322,7 @@ async function onMessage(bot, data) {
   // "obrigado", "ok", "👍"… depois de ser atendido: agradece uma vez e encerra, sem mandar o menu de novo.
   if (THANKS.test(t) && chat.messages > 1) { await quiet(closedHours); return say(bot, jid, s.thanks); }
 
-  if (t === "5" || /\brenov|\bpagar\b|\bpagamento\b|\bpix\b|mensalidade|assinatura/.test(t)) return renew.startRenew(bot, chat, jid, s);
+  if (t === "5" || /\brenov|\bpagar\b|\bpagamento\b|\bpix\b|mensalidade|assinatura|\bassinar\b|\bcontratar\b/.test(t)) return renew.startRenew(bot, chat, jid, s);
   if (t === "1" || /\bteste\b|\btestar\b|\bgratis\b/.test(t)) return trialFor(bot, chat, jid, s);
   if (t === "2" || /instal|baixar|\bapp\b|aplicativo|download/.test(t)) return say(bot, jid, s.install);
   if (t === "3" || /atendente|humano|pessoa|falar com|suporte|ajuda/.test(t)) {
@@ -339,7 +339,7 @@ async function onMessage(bot, data) {
   await exec(`UPDATE whatsapp_chats SET last_menu_at = now() WHERE id = :id`, { id: chat.id });
   const intro = chat.messages <= 1 || !chat.lastMenuAt || Date.now() - new Date(chat.lastMenuAt).getTime() > 6 * 3600e3 ? `${fill(s.welcome, vars)}\n\n` : "";
   // Menu padrão ganha a opção 5 quando a renovação pelo WhatsApp está ligada (menu personalizado fica como a revenda escreveu).
-  const menu = s.menu === DEFAULTS.menu && renew.renewSettings(bot).enabled ? `${s.menu}\n5️⃣ Renovar minha assinatura` : s.menu;
+  const menu = s.menu === DEFAULTS.menu && renew.renewSettings(bot).enabled ? `${s.menu}\n5️⃣ Assinar ou renovar` : s.menu;
   await say(bot, jid, `${intro}${menu}`);
 }
 
@@ -355,7 +355,7 @@ async function trialFor(bot, chat, jid, s) {
   if (phone) {
     const [prev] = await q(`SELECT created_at AS "createdAt" FROM trial_generations WHERE partner_id = :partnerId AND phone = :phone AND status = 'ok'
       AND created_at > now() - (:days * interval '1 day') ORDER BY created_at DESC LIMIT 1`, { partnerId, phone, days: g.cooldownDays });
-    if (prev) return say(bot, jid, `Você já fez um teste em ${new Date(prev.createdAt).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" })} 🙂\nPara assinar ou tirar dúvidas, digite *3* e fale com o atendente.`);
+    if (prev) return say(bot, jid, `Você já fez um teste em ${new Date(prev.createdAt).toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" })} 🙂\n${renew.renewSettings(bot).enabled ? "Para assinar e continuar com o mesmo acesso, digite *5*. Para tirar dúvidas, digite *3*." : "Para assinar ou tirar dúvidas, digite *3* e fale com o atendente."}`);
   }
   const [{ n }] = await q(`SELECT count(*)::int AS n FROM trial_generations WHERE partner_id = :partnerId AND status = 'ok' AND NOT is_check
     AND created_at > now() - interval '24 hours'`, { partnerId });
@@ -387,6 +387,7 @@ async function trialFor(bot, chat, jid, s) {
   // Mensagem personalizada sem os dados de acesso: o cliente receberia o teste sem conseguir entrar.
   let trialText = s.trial;
   for (const [k, label] of [["codigo", "🔑 Código"], ["usuario", "👤 Usuário"], ["senha", "🔒 Senha"]]) if (!trialText.includes(`{${k}}`)) trialText += `\n${label}: {${k}}`;
+  if (renew.renewSettings(bot).enabled && !/\b5\b/.test(trialText)) trialText += "\n\n💳 *Gostou?* Para assinar e continuar com o mesmo acesso, sem trocar nada na TV, digite *5*.";
   await say(bot, jid, fill(trialText, { horas: String(g.hours), codigo: code.code, usuario: creds.username, senha: creds.password, fim }));
   await alertPartner(partnerId, { kind: "whatsapp", severity: "info", title: "Novo teste pelo WhatsApp",
     message: `${chat.name || "Cliente"} (${formatPhone(phone)}) pegou um teste de ${g.hours} h. Usuário ${creds.username}.`, link: "#/whatsapp" });

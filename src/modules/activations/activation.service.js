@@ -329,7 +329,7 @@ export async function preparePartnerActivation({ code, username, password, web =
     throw new AppError(502, "PROVIDER_UNREACHABLE", "Não foi possível validar com o servidor do provedor. Tente novamente.");
   }
 
-  return { pc, partner, provider: chosen, credentialsEnc: encryptSecret(JSON.stringify({ username, password })) };
+  return { pc, partner, provider: chosen, username, credentialsEnc: encryptSecret(JSON.stringify({ username, password })) };
 }
 
 /** Fase 2 com credenciais já validadas por preparePartnerActivation (evita validar duas vezes no provedor). */
@@ -347,11 +347,17 @@ export async function partnerCodeForBinding(binding) {
   return code.code;
 }
 
+/** O próprio cliente entrou com um teste do WhatsApp? Cria a ficha, para ele poder pagar e continuar. Nunca impede a TV de entrar. */
+export const noteTrial = (prepared, mac) => import("../whatsapp/trial-buy.service.js")
+  .then((m) => m.onTvActivated({ partnerId: prepared.partner.id, mac, username: prepared.username })).catch((e) => console.warn("[teste] ficha:", e.message));
+
 export async function activatePartner({ code, username, password, mac: rawMac, installationId, idempotencyKey, meta }) {
   const mac = needMac(rawMac);
   const prepared = await preparePartnerActivation({ code, username, password });
   // ---- Fase 2 (transação curta, com travas) ----
-  return activatePrepared({ prepared, mac, installationId, idempotencyKey, meta });
+  const out = await activatePrepared({ prepared, mac, installationId, idempotencyKey, meta });
+  await noteTrial(prepared, mac);
+  return out;
 }
 
 /* ============ Outras listas do mesmo dispositivo ============ */

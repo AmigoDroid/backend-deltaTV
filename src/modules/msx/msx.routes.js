@@ -63,6 +63,7 @@ router.post("/login", activationIpLimiter, partnerCodeIpLimiter, partnerCredLimi
     web: false, // MSX não usa a política HTTPS do PlayerWeb
   });
   const result = await activationService.activatePrepared({ prepared, mac, installationId, meta: meta(req) });
+  await activationService.noteTrial(prepared, mac);
   const device = await Device.findByPk(result.activation.deviceId);
   if (device) await device.update({ ...msxDeviceFields(tv), identifierType: "install_uuid", deviceKey: `web:delta-tv-msx:${req.valid.body.deviceId}` });
   res.status(result.reused ? 200 : 201).json({ ...activationJson(result, installationId), mac });

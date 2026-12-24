@@ -23,6 +23,7 @@ import { alertPartner } from "../notifications/alerts.service.js";
 import { createMercadoPago } from "../pix/providers/mercadopago.js";
 import { broadcastExpiryForClient } from "../clients/expiry-notice.service.js";
 import { renewLine } from "../revenda-pro/panel-renew.service.js";
+import { trialOfPhone, trialReady } from "./trial-buy.service.js";
 import * as ip from "./infinitepay.client.js";
 import * as evo from "./evolution.client.js";
 import { say, jidOf, formatPhone } from "./send.js";
@@ -132,6 +133,11 @@ export async function startRenew(bot, chat, jid, s) {
     const list = clients.map((c, i) => `${i + 1}️⃣ ${c.name || "TV"} — final ${c.mac.slice(-5)}${c.dueDate ? ` · vence ${brDate(c.dueDate)}` : ""}`).join("\n");
     return say(bot, jid, `Achei ${clients.length} assinaturas no seu número. Qual você quer renovar?\n\n${list}\n\nMande só o número. Para voltar, digite *menu*.`);
   }
+  // Fez teste por este número: paga e continua com o mesmo usuário.
+  const trial = await trialOfPhone(bot.partnerId, chat.phone || jid.slice(0, 30));
+  if (trial?.waiting) return say(bot, jid, "Você tem um teste liberado, mas ele ainda não foi aberto na TV 📺\n\nAbra o app *DeltaTV*, escolha *Código de parceiro* e digite o código, o usuário e a senha que te mandei. Depois é só mandar *5* de novo para assinar com o mesmo acesso.\n\nPrefere ajuda? Digite *3*.");
+  const tested = trial?.clientId && await clientById(bot.partnerId, trial.clientId);
+  if (tested) return showPlans(bot, chat, jid, s, tested);
   await setFlow(chat.id, "renew_mac");
   return say(bot, jid, "Não encontrei sua assinatura por este número 🤔\n\nMe mande o *MAC* da sua TV (aparece na tela do app DeltaTV, ex.: AA:BB:CC:11:22:33).\n\nSe preferir falar com o atendente, digite *3*.");
 }
@@ -142,7 +148,7 @@ async function showPlans(bot, chat, jid, s, client) {
     "Cliente quer renovar", `quer renovar (${client.name || client.mac}), mas a tabela de preços da renovação está vazia.`);
   await setFlow(chat.id, "renew_plan", { clientId: client.id, options: opts });
   const today = new Date().toISOString().slice(0, 10);
-  const due = client.dueDate ? (client.dueDate < today ? `venceu em *${brDate(client.dueDate)}*` : `vence em *${brDate(client.dueDate)}*`) : "sem vencimento cadastrado";
+  const due = client.isTrial ? "está em *teste grátis*" : client.dueDate ? (client.dueDate < today ? `venceu em *${brDate(client.dueDate)}*` : `vence em *${brDate(client.dueDate)}*`) : "sem vencimento cadastrado";
   const list = opts.map((o, i) => `${i + 1}️⃣ ${plural(o.months)} — *${money(o.cents)}*`).join("\n");
   let tpl = textOf(bot, "renewPlans");
   if (!tpl.includes("{planos}")) tpl += "\n\n{planos}"; // sem a lista o cliente não tem o que escolher
@@ -181,6 +187,14 @@ export async function onFlowMessage(bot, chat, jid, s, t, raw) {
     const c = await clientById(bot.partnerId, data.clientId);
     if (!c) { await clearFlow(chat.id); await say(bot, jid, "Essa assinatura não está mais disponível. Digite *3* para falar com o atendente."); return true; }
     await clearFlow(chat.id);
+    if (c.isTrial) { // só cobra se o painel conseguir oficializar o teste: ninguém paga e fica sem sinal
+      const ready = await trialReady(bot.partnerId, c.mac, opt.months);
+      if (!ready.ok) {
+        await handoff(bot, chat, jid, s, `Ótimo! 🎉 Já anotei: *${plural(opt.months)}* por *${money(opt.cents)}*. Chamei o atendente para liberar a sua assinatura, ele te responde por aqui.`,
+          "Cliente em teste quer assinar", `quer assinar ${plural(opt.months)} (${money(opt.cents)})${ready.username ? `. Usuário do teste: ${ready.username}` : ""}. Não cobrei sozinho porque ${ready.reason}`);
+        return true;
+      }
+    }
     await createPix(bot, chat, jid, s, c, opt);
     return true;
   }
@@ -359,15 +373,15 @@ async function applyPaid(r) {
   // Só uma vez: quem conseguir trocar pending -> paid aplica a renovação.
   const won = await q(`UPDATE whatsapp_renewals SET status = 'paid', paid_at = now(), updated_at = now() WHERE id = :id AND status = 'pending' RETURNING id`, { id: r.id });
   if (!won.length) return "paid";
-  let until = null;
+  let until = null; let converted = false;
   if (r.client_id) {
     const [c] = await q(`UPDATE reseller_clients SET
         due_date = CASE WHEN due_date IS NULL AND CAST(:planned AS date) IS NOT NULL THEN CAST(:planned AS date) ELSE (GREATEST(COALESCE(due_date, (now() AT TIME ZONE :tz)::date), (now() AT TIME ZONE :tz)::date) + (:months * interval '1 month'))::date END,
         is_trial = false, trial_converted_at = CASE WHEN is_trial THEN now() ELSE trial_converted_at END, updated_at = now()
-      WHERE id = :id AND partner_id = :partnerId RETURNING trim(mac) AS mac, to_char(due_date, 'YYYY-MM-DD') AS due`,
+      WHERE id = :id AND partner_id = :partnerId RETURNING trim(mac) AS mac, to_char(due_date, 'YYYY-MM-DD') AS due, COALESCE(trial_converted_at = now(), false) AS converted`,
     // Cobrança feita sem vencimento no cadastro: a data combinada ao cobrar já veio gravada em renewed_until.
     { id: r.client_id, partnerId: r.partner_id, months: r.months, tz: TZ, planned: r.renewed_until ?? null });
-    if (c) { until = c.due; broadcastExpiryForClient(r.partner_id, c.mac); }
+    if (c) { until = c.due; converted = c.converted; broadcastExpiryForClient(r.partner_id, c.mac); }
   }
   await exec(`UPDATE whatsapp_renewals SET renewed_until = :until, updated_at = now() WHERE id = :id`, { id: r.id, until });
   await audit({ actor: null, action: "whatsapp.renewal.paid", entityType: "reseller_client", entityId: r.client_id,
@@ -384,7 +398,7 @@ async function applyPaid(r) {
   const lineText = line.status === "renewed" ? "A linha no painel IPTV foi renovada automaticamente."
     : `Renove a linha${username ? ` ${username}` : ""} por ${plural(r.months)} no painel IPTV${line.reason ? ` (${line.reason})` : ""}.`;
   await alertPartner(r.partner_id, { kind: "whatsapp", severity: line.status === "renewed" ? "info" : "important",
-    title: line.status === "renewed" ? "Renovação paga pelo WhatsApp" : "Renovação paga — renove a linha no painel",
+    title: line.status === "renewed" ? (converted ? "Teste virou cliente pagante!" : "Renovação paga pelo WhatsApp") : converted ? "Teste pago — oficialize no painel" : "Renovação paga — renove a linha no painel",
     message: `${r.client_name || "Cliente"} (${formatPhone(r.phone)}) pagou ${money(r.amount_cents)} por ${plural(r.months)}${until ? `; vencimento novo ${brDate(until)}` : ""}. ${lineText}`.slice(0, 600),
     link: "#/whatsapp", key: `wa-renew-paid:${r.id}` });
   return "paid";

@@ -171,6 +171,19 @@ async function accountOf(partnerId, dns, username) {
   return null;
 }
 
+/** O painel consegue transformar este usuário de teste em oficial? Só consulta. { ok, reason? } */
+export async function canConvert(partnerId, providerId, { username, months }) {
+  try {
+    const panel = providerId ? await panelOfDns(partnerId, providerId) : null;
+    if (!panel) return { ok: false, reason: "o DNS dele não está em nenhum painel" };
+    const { cfg } = panel;
+    if (byLogin(cfg)) await neeyLookup(cfg, username);
+    else if (bySigma(cfg)) await sigmaLookup(cfg, { username, months });
+    else if (cfg.type === "xui") await xuiLookup(cfg, { username, months });
+    return { ok: true };
+  } catch (e) { return { ok: false, reason: e instanceof AppError ? e.message : "não consegui falar com o painel IPTV" }; }
+}
+
 /** Mostra o que seria enviado, sem chamar a renovação (não gasta crédito). */
 export async function previewRenewal(partnerId, panelId, { username, months }) {
   const { cfg, dns } = await panelById(partnerId, panelId);

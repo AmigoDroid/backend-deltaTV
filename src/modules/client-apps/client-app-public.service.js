@@ -5,7 +5,7 @@ import { audit } from '../../shared/audit.js';
 import { normalizeMac } from '../../shared/mac.js';
 import { sha256 } from '../../shared/crypto.js';
 import { appBindingByIdentifier, unavailable } from './client-app.service.js';
-import { preparePartnerActivation, activatePrepared, partnerCodeForBinding } from '../activations/activation.service.js';
+import { preparePartnerActivation, activatePrepared, noteTrial, partnerCodeForBinding } from '../activations/activation.service.js';
 
 const invalidQr = () => new AppError(404, 'INVALID_QR', 'Este QR expirou ou é inválido. Na TV, pressione CONECTAR para gerar outro.');
 
@@ -63,6 +63,7 @@ export async function linkFromPublicQr(identifier, { mac, token, username, passw
     const lockedForActivation = await validPairing(currentBinding.app.id, claimed.mac, token);
     if (!lockedForActivation || lockedForActivation.id !== claimed.pairingId) throw invalidQr();
     await activatePrepared({ prepared, mac: claimed.mac, installationId: claimed.installationId, meta });
+    await noteTrial(prepared, claimed.mac);
     await sequelize.transaction(async transaction => {
       const row = await DevicePairingToken.findByPk(claimed.pairingId, { transaction, lock: transaction.LOCK.UPDATE });
       if (!row || row.usedAt || !row.qrLinkInProgressAt) throw invalidQr();

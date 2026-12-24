@@ -25,6 +25,8 @@ import { daysUntil } from "../clients/client.rules.js";
 import * as evo from "./evolution.client.js";
 import * as ip from "./infinitepay.client.js";
 import { broadcastDeviceHint, transportForActivation } from "../../realtime/device-channel.js";
+import { alertPartner } from "../notifications/alerts.service.js";
+import { trialReady } from "./trial-buy.service.js";
 import { renewSettings, planOptions, mpOf, ipOf, checkRenewal, money, brDate, plural, digitsOf, PIX_MINUTES, noDueRenewal, todayIso } from "./renew.service.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
@@ -103,7 +105,7 @@ export async function appRenewStatusFor(partnerId) {
 
 async function contextOf(activationId) {
   const [row] = await q(`SELECT a.id AS "activationId", a.partner_id AS "partnerId", upper(trim(a.mac)) AS mac,
-      c.id AS "clientId", c.name, c.phone, c.price_cents AS "priceCents", to_char(c.due_date, 'YYYY-MM-DD') AS "dueDate", c.is_trial AS "isTrial",
+      c.id AS "clientId", c.name, c.phone, c.price_cents AS "priceCents", to_char(c.due_date, 'YYYY-MM-DD') AS "dueDate", c.is_trial AS "isTrial", c.trial_ends_at AS "trialEndsAt",
       s.days_before AS "daysBefore", s.delivery_mode AS "deliveryMode",
       b.id AS "botId", b.settings, b.mp_token_enc IS NOT NULL AS "hasMp", p.name AS "partnerName"
     FROM activations a
@@ -152,18 +154,25 @@ export async function offerFor(activationId, { launchId, window = true } = {}) {
   if (!provider) return none;
   const days = daysUntil(ctx.dueDate);
   const daysBefore = Number(ctx.daysBefore ?? DEFAULT_EXPIRY_SETTINGS.daysBefore);
-  if (days === null || (window && days > daysBefore)) return none; // ainda longe do vencimento
+  if (days === null || (window && days > daysBefore && !ctx.isTrial)) return none; // ainda longe do vencimento
   const options = appPlanOptions(renewSettings({ settings: ctx.settings }), ctx);
   if (!options.length) return none;
   const due = brDate(ctx.dueDate);
-  const message = days > 1 ? `Seu pacote vence em ${days} dias (${due}).` : days === 1 ? `Seu pacote vence amanhã (${due}).`
+  const message = ctx.isTrial ? trialText(ctx) : days > 1 ? `Seu pacote vence em ${days} dias (${due}).` : days === 1 ? `Seu pacote vence amanhã (${due}).`
     : days === 0 ? "Seu pacote vence hoje." : `Seu pacote venceu em ${due}.`;
   return {
-    visible: true, title: "Deseja renovar seu pacote hoje?", message, dueDate: ctx.dueDate, daysLeft: days, expired: days < 0, provider,
+    visible: true, title: ctx.isTrial ? "Gostou do teste? Continue assistindo" : "Deseja renovar seu pacote hoje?", message, dueDate: ctx.dueDate, daysLeft: days, expired: days < 0, provider,
     // Mesma regra do aviso de vencimento: 1 vez por dia, ou a cada abertura do app se a revenda escolheu assim.
     key: makeExpiryNoticeKey({ activationId, dueDate: ctx.dueDate, daysLeft: days, deliveryMode: ctx.deliveryMode || "daily", launchId }),
     options: optionViews(options),
   };
+}
+
+function trialText({ trialEndsAt }) {
+  const end = trialEndsAt ? new Date(trialEndsAt) : null;
+  if (end && end <= new Date()) return "Seu teste grátis terminou. Assine e volte a assistir com o mesmo acesso.";
+  const when = end ? end.toLocaleString("pt-BR", { timeZone: "America/Fortaleza", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", " às") : "";
+  return `Seu teste grátis ${when ? `vai até ${when}` : "está valendo"}. Assine agora e continue sem trocar nada.`;
 }
 
 const optionViews = (options) => options.map((o, i) => ({ index: i, months: o.months, amountCents: o.cents, amount: money(o.cents), current: o.current,
@@ -179,6 +188,15 @@ export async function createAppCharge(activationId, optionIndex, { channel = "ap
   // Valor digitado pela revenda (só pelo painel): quantos meses renova e quanto cobra.
   const opt = channel === "panel" && custom ? { months: custom.months, amountCents: custom.amountCents } : offer.options[optionIndex];
   if (!opt) throw new AppError(422, "RENEW_BAD_OPTION", "Escolha um dos planos da lista.");
+  // Cliente em teste, pela TV: só cobra se o painel conseguir oficializar o usuário dele. A revenda é avisada quando não dá.
+  if (channel === "app" && ctx.isTrial) {
+    const ready = await trialReady(ctx.partnerId, ctx.mac, opt.months);
+    if (!ready.ok) {
+      await alertPartner(ctx.partnerId, { kind: "whatsapp", severity: "important", title: "Cliente em teste quer assinar", key: `trial-buy:${ctx.clientId}:${todayIso()}`, link: "#/clientes",
+        message: `${ctx.name || ctx.mac} tentou assinar ${plural(opt.months)} (${money(opt.amountCents)}) pela TV${ready.username ? `. Usuário do teste: ${ready.username}` : ""}. Não cobrei sozinho porque ${ready.reason}`.slice(0, 600) });
+      throw new AppError(422, "TRIAL_NOT_READY", "Já avisamos a sua revenda que você quer assinar. Ela vai falar com você para liberar o plano.");
+    }
+  }
   // Sem vencimento no cadastro (só acontece pelo painel): a revenda confirma, e a renovação conta de hoje.
   const until = ctx.dueDate ? null : noDueRenewal(opt.months);
   if (until && !confirmNoDue) throw new AppError(409, "CLIENT_NO_DUE_DATE", `Este cliente está sem vencimento. Confirme para contar de hoje (${brDate(todayIso())}) e renovar até ${brDate(until)}, ou cadastre o vencimento.`);
