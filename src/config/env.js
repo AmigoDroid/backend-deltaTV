@@ -149,6 +149,15 @@ export const env = Object.freeze({
   xtreamCategoryTtlSeconds: int("XTREAM_CATEGORY_TTL_SECONDS", 3600),
   xtreamServerInfoTtlSeconds: int("XTREAM_SERVER_INFO_TTL_SECONDS", 3600),
   publicBaseUrl,
+  // Domínio próprio dos links "Ativar canais na TV" (ex.: https://ativar.deltatv.com.br). Vazio = {PUBLIC_BASE_URL}/ativar/…
+  tvLinkUrl: (() => {
+    const raw = (e.TV_LINK_URL || "").trim().replace(/\/+$/, "");
+    if (!raw) return "";
+    const url = new URL(raw);
+    if (!["http:", "https:"].includes(url.protocol) || (isProd && url.protocol !== "https:") || url.username || url.password || url.search || url.hash || url.pathname !== "/")
+      throw new Error("TV_LINK_URL deve ser só o endereço do site dos links, com https:// (ex.: https://ativar.deltatv.com.br).");
+    return url.origin;
+  })(),
   pairingTokenTtl: int("PAIRING_TOKEN_TTL_SECONDS", 900),
   // URL do painel do revendedor (opcional): a página do QR mostra um atalho "Abrir painel" se estiver definida (http/https).
   panelUrl: /^https?:\/\/[^\s"'<>]+$/.test(e.PANEL_URL || "") ? e.PANEL_URL : "",

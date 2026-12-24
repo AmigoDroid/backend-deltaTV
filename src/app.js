@@ -30,7 +30,7 @@ import { webhookRouter as pixWebhookRoutes } from "./modules/pix/pix.routes.js";
 import { webhookMasterPixRouter } from "./modules/distribution/master-pix.routes.js";
 import {portalSalesWebhook} from "./modules/partner-portal-sales/sales.routes.js";
 import { networkFinanceWebhooks } from "./modules/network-finance/finance.routes.js";
-import tvLinkRoutes from "./modules/whatsapp/tv-link.routes.js";
+import tvLinkRoutes, { tvLinkDomain } from "./modules/whatsapp/tv-link.routes.js";
 import pairingRoutes from "./modules/devices/pairing.routes.js";
 import clientAppPublicRouter from "./modules/client-apps/client-app-public.routes.js";
 import deviceAccessRoutes from "./modules/devices/device-access.routes.js";
@@ -45,6 +45,7 @@ export function createApp() {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", env.trustProxy);
+  app.use(tvLinkDomain);
   app.use(requestContext);
   // Escudo: bloqueia IPs que atacam a API (painel admin → Segurança). Rotas dos aparelhos nunca são bloqueadas.
   app.use(securityShield());

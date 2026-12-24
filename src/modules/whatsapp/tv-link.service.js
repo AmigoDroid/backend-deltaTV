@@ -32,7 +32,7 @@ const sha = (t) => crypto.createHash("sha256").update(t).digest("hex");
 const FIX = "(mac IS NULL OR used_at > now() - interval '1 hour')";
 const DAYS = 30; const MAX_MOVES = 5; const FRESH_MS = 3 * 60_000;
 const TOKEN = /^[A-Za-z0-9_-]{22}$/;
-const urlOf = (token) => `${env.publicBaseUrl}/ativar/${token}`;
+const urlOf = (token) => (env.tvLinkUrl ? `${env.tvLinkUrl}/${token}` : `${env.publicBaseUrl}/ativar/${token}`);
 const last8 = (p) => String(p || "").replace(/\D/g, "").slice(-8);
 
 /** Cria o link de um acesso. Devolve o endereço. */
