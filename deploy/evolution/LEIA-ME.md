@@ -15,6 +15,22 @@ curl -s http://127.0.0.1:8080 -H "apikey: SUA_CHAVE"   # deve responder com a ve
 
 Precisa do Docker instalado (`curl -fsSL https://get.docker.com | sh`).
 
+### Atualizar a versão
+
+```bash
+cd /var/www/backend-deltaTV && git pull
+cd deploy/evolution
+docker compose pull evolution-api
+docker compose up -d evolution-api
+cd ../.. && node scripts/whatsapp-check.mjs     # mostra a versão e o estado de cada número
+```
+
+Os números continuam conectados: a sessão fica guardada e não precisa ler o QR de novo.
+
+**Conectado, mas sem receber mensagens (até a 2.3.7):** desde setembro de 2026 o WhatsApp manda o Status dos contatos num formato que essas versões não
+confirmam. Ele então segura todas as mensagens seguintes e derruba a conexão a cada ~50 min. Reiniciar não resolve; só um QR novo resolvia, por algumas horas.
+A **2.3.8** corrige. Para conferir se era isso: `docker compose logs evolution-api | grep -c '"class":"status"'` (maior que zero = era).
+
 ## 2. Ligar no backend DeltaTV
 
 No `.env` do backend (`/var/www/backend-deltaTV/.env`):

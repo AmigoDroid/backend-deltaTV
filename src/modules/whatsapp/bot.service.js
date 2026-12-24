@@ -61,25 +61,41 @@ async function botOf(partnerId) {
  */
 export async function syncBot(bot, { checkSocket = false } = {}) {
   if (!bot || !evo.evolutionConfigured()) return bot?.status || null;
-  const state = await evo.connectionState(bot.instanceName).catch(() => null);
+  const read = () => evo.connectionState(bot.instanceName).catch(() => null);
+  let state = await read();
   if (!state) return bot.status; // Evolution fora do ar: não mexe
-  let status = state === "open" ? "connected" : state === "connecting" ? "connecting" : "disconnected";
-  // Vigia: "open" mas o socket morto (depois de "stream errored out") = número que não recebe nada. Reinicia só ele.
-  if (status === "connected" && checkSocket && !(await evo.socketAlive(bot.instanceName, bot.phone))) {
+  // Vigia: "open" mas a conexão morta = número que não recebe nada. Reinicia só ele.
+  if (state === "open" && checkSocket && !(await evo.socketAlive(bot.instanceName, bot.phone)) && mayHeal(bot.id)) {
     console.warn(`[whatsapp] conexão travada em ${bot.instanceName}: reiniciando a instância`);
     await evo.restartInstance(bot.instanceName).catch((e) => console.warn("[whatsapp] reinício falhou:", e.message));
-    await exec(`UPDATE whatsapp_bots SET updated_at = now() WHERE id = :id`, { id: bot.id });
-    const again = await evo.connectionState(bot.instanceName).catch(() => null);
-    status = again === "open" ? "connected" : again === "connecting" ? "connecting" : "disconnected";
+    state = (await read()) || state;
   }
+  // A Evolution desistiu de reconectar (ex.: a rede caiu bem na hora), mas a sessão salva continua valendo: conecta de novo, sem QR.
+  // Quando o celular desconectou o aparelho, ela mesma grava "close": aí só lendo o QR.
+  if (state === "close" && (await evo.fetchInstance(bot.instanceName))?.savedState === "open" && mayHeal(bot.id)) {
+    console.warn(`[whatsapp] ${bot.instanceName} parou de reconectar: conectando de novo com a sessão salva`);
+    await evo.connect(bot.instanceName).catch((e) => console.warn("[whatsapp] reconexão falhou:", e.message));
+    state = (await read()) || state;
+  }
+  const status = state === "open" ? "connected" : state === "connecting" ? "connecting" : "disconnected";
   if (status === "connected") await evo.setWebhook(bot.instanceName, `${evo.webhookBase()}/api/v1/whatsapp/webhook/${bot.id}/${bot.secret}`).catch(() => {});
   if (status !== bot.status) await exec(`UPDATE whatsapp_bots SET status = :status, updated_at = now() WHERE id = :id`, { id: bot.id, status });
+  if (status === "disconnected" && bot.status === "connected" && bot.partnerId) void alertDown(bot);
   return status;
 }
+const healed = new Map(); // no máximo um conserto por número a cada 10 min: reiniciar sem parar também derruba o atendimento
+function mayHeal(id) { if (Date.now() - (healed.get(id) || 0) < 10 * 60_000) return false; healed.set(id, Date.now()); return true; }
+const alertDown = (bot) => alertPartner(bot.partnerId, { kind: "whatsapp", severity: "warning", title: "WhatsApp desconectado", key: `wa-down:${bot.id}:${new Date().toISOString().slice(0, 13)}`,
+  message: "O WhatsApp do atendimento automático desconectou. Abra “WhatsApp” no painel e leia o QR code de novo.", link: "#/whatsapp" });
 
 /** A cada 5 min (scheduler): sincroniza todos os números com a Evolution. */
+let versionChecked = false;
 export async function syncAllBots() {
-  const bots = await q(`SELECT id, instance_name AS "instanceName", webhook_secret AS "secret", status, phone FROM whatsapp_bots WHERE enabled`);
+  const bots = await q(`SELECT id, partner_id AS "partnerId", instance_name AS "instanceName", webhook_secret AS "secret", status, phone FROM whatsapp_bots WHERE enabled`);
+  if (bots.length && !versionChecked) {
+    const v = await evo.version(); versionChecked = !!v;
+    if (evo.goesDeaf(v)) console.warn(`[whatsapp] Evolution API ${v}: nesta versão o número para de receber mensagens mesmo "conectado". Atualize para a 2.3.8 (deploy/evolution/LEIA-ME.md).`);
+  }
   for (const b of bots) await syncBot(b, { checkSocket: true }).catch((e) => console.warn("[whatsapp] sync:", e.message));
 }
 
@@ -94,11 +110,12 @@ export async function overview(partnerId) {
     bot ? q(`SELECT id, phone, name, wants_attendant_at AS "wantsAt", paused_until AS "pausedUntil" FROM whatsapp_chats
        WHERE bot_id = :botId AND wants_attendant_at IS NOT NULL AND paused_until > now() ORDER BY wants_attendant_at DESC LIMIT 30`, { botId: bot.id }) : [],
   ]);
+  const [{ last }] = bot ? await q(`SELECT max(last_in_at) AS last FROM whatsapp_chats WHERE bot_id = :botId`, { botId: bot.id }) : [{ last: null }];
   const [{ today }] = await q(`SELECT count(*)::int AS today FROM trial_generations WHERE partner_id = :partnerId AND source = 'whatsapp' AND status = 'ok'
     AND created_at > now() - interval '24 hours'`, { partnerId });
   return {
     configured: evo.evolutionConfigured(),
-    bot: bot ? { status: bot.status, phone: bot.phone, profileName: bot.profileName, enabled: bot.enabled, settings: settingsOf(bot), lastEventAt: bot.lastEventAt } : null,
+    bot: bot ? { status: bot.status, phone: bot.phone, profileName: bot.profileName, enabled: bot.enabled, settings: settingsOf(bot), lastEventAt: bot.lastEventAt, lastMessageAt: last } : null,
     defaults: DEFAULTS, generators: gens, tests: tests.map((t) => ({ ...t, error: noIp(t.error) })), waiting, testsToday: today,
     renew: await renew.renewOverview(partnerId, bot),
     appRenew: await appRenewStatusFor(partnerId),
@@ -227,9 +244,7 @@ export async function handleWebhook(botId, secret, payload) {
     const status = state === "open" ? "connected" : state === "connecting" ? "connecting" : "disconnected";
     await exec(`UPDATE whatsapp_bots SET status = :status, updated_at = now() WHERE id = :id`, { id: bot.id, status });
     if (status === "connected") void refreshProfile(bot).catch(() => {});
-    if (status === "disconnected" && bot.status === "connected")
-      void alertPartner(bot.partnerId, { kind: "whatsapp", severity: "warning", title: "WhatsApp desconectado",
-        message: "O WhatsApp do atendimento automático desconectou. Abra “WhatsApp” no painel e leia o QR code de novo.", link: "#/whatsapp" });
+    if (status === "disconnected" && bot.status === "connected") void alertDown(bot);
     return true;
   }
   const items0 = Array.isArray(payload?.data) ? payload.data : [payload?.data];
@@ -239,24 +254,47 @@ export async function handleWebhook(botId, secret, payload) {
   }
   if (event !== "messages.upsert") return true;
   const items = items0;
-  for (const data of items) await onMessage(bot, data).catch((e) => console.warn("[whatsapp] falha ao responder:", e.message));
+  for (const data of items) {
+    // Ao reconectar, o WhatsApp pode entregar de novo uma mensagem já respondida.
+    if (data?.key?.id && !firstTime(`${bot.id}:${data.key.id}`)) continue;
+    await onMessage(bot, data).catch((e) => console.warn("[whatsapp] falha ao responder:", e.message));
+  }
   return true;
 }
+
+const handled = new Map();
+function firstTime(id) {
+  if (handled.has(id)) return false;
+  handled.set(id, 1);
+  if (handled.size > 5000) for (const k of [...handled.keys()].slice(0, 1000)) handled.delete(k);
+  return true;
+}
+const LATE_HOURS = 1;
 
 async function onMessage(bot, data) {
   const jid = data?.key?.remoteJid || "";
   if (!jid || jid.endsWith("@g.us") || jid === "status@broadcast" || jid.endsWith("@newsletter") || jid.endsWith("@broadcast")) return;
   const s = settingsOf(bot);
   const pauseHours = Math.max(1, Math.min(72, Number(s.pauseHours) || 12));
+  const at = Number(data?.messageTimestamp) || 0; // segundos
+  const late = at ? Math.max(0, Date.now() / 1000 - at) / 3600 : 0; // horas de atraso
   // Mensagem que a própria revenda mandou pelo celular (não pelo bot): o bot fica quieto nesta conversa.
   if (data?.key?.fromMe) {
-    if (wasSentByBot(data.key.id)) return;
+    if (wasSentByBot(data.key.id) || late >= pauseHours) return;
     await exec(`INSERT INTO whatsapp_chats (bot_id, jid, phone, paused_until) VALUES (:botId, :jid, :phone, now() + (:h * interval '1 hour'))
       ON CONFLICT (bot_id, jid) DO UPDATE SET paused_until = GREATEST(COALESCE(whatsapp_chats.paused_until, now()), EXCLUDED.paused_until)`,
-    { botId: bot.id, jid, phone: phoneOf(data), h: pauseHours });
+    { botId: bot.id, jid, phone: phoneOf(data), h: pauseHours - late });
     return;
   }
-  if (!bot.enabled || bot.status === "disconnected") return;
+  if (!bot.enabled) return;
+  // Mensagem chegando prova que o número está conectado, mesmo que o aviso de conexão tenha se perdido.
+  if (bot.status !== "connected") await exec(`UPDATE whatsapp_bots SET status = 'connected', updated_at = now() WHERE id = :id`, { id: bot.id });
+  // Mensagem que ficou presa enquanto o número não recebia: responder agora seria fora de hora e em massa. Avisa a revenda.
+  if (late >= LATE_HOURS) {
+    await alertPartner(bot.partnerId, { kind: "whatsapp", severity: "important", title: "Mensagens antigas chegaram agora", key: `wa-late:${bot.id}:${new Date().toISOString().slice(0, 10)}`,
+      message: "Alguns clientes escreveram enquanto o WhatsApp não estava recebendo, e as mensagens só chegaram agora. O bot não respondeu as que têm mais de 1 hora: abra o WhatsApp no celular e responda.", link: "#/whatsapp" });
+    return;
+  }
   const text = textOf(data.message);
   const name = String(data.pushName || "").slice(0, 120) || null;
   const [chat] = await q(`INSERT INTO whatsapp_chats (bot_id, jid, phone, name, last_in_at, messages) VALUES (:botId, :jid, :phone, :name, now(), 1)

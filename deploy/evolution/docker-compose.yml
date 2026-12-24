@@ -3,7 +3,8 @@
 # Subir:  cd /var/www/backend-deltaTV/deploy/evolution && cp .env.example .env && (edite as senhas) && docker compose up -d
 services:
   evolution-api:
-    image: evoapicloud/evolution-api:v2.3.7
+    # 2.3.8: corrige o número que fica "conectado" mas para de receber mensagens. Não use "latest": a 2.4 exige ativar licença.
+    image: evoapicloud/evolution-api:v2.3.8
     restart: always
     depends_on: [evolution-postgres, evolution-redis]
     ports:

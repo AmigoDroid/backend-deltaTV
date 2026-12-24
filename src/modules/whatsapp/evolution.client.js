@@ -28,6 +28,8 @@ async function call(method, path, body, { timeoutMs = 15000, allow404 = false } 
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text.slice(0, 300) }; }
   if (res.status === 404 && allow404) return null;
+  // Ao conectar ou reiniciar, a Evolution devolve o erro dentro de uma resposta 200.
+  if (res.ok && data?.error === true) throw new AppError(502, "WHATSAPP_ERROR", `WhatsApp: ${String(data.message || "o serviço recusou o pedido").slice(0, 200)}`);
   if (!res.ok) {
     const msg = data?.response?.message || data?.message || data?.error || `erro ${res.status}`;
     const err = new AppError(502, "WHATSAPP_ERROR", `WhatsApp: ${Array.isArray(msg) ? msg.join(", ") : String(msg).slice(0, 200)}`);
@@ -56,20 +58,20 @@ export async function setWebhook(name, url) {
 }
 
 /**
- * A conexão com o WhatsApp está viva de verdade? Pergunta ao WhatsApp se o próprio número existe — isso exige o
- * socket funcionando. Depois de um "stream errored out" a Evolution segue dizendo "open", mas essa consulta falha.
+ * A conexão com o WhatsApp está viva de verdade? Pede ao WhatsApp o perfil comercial do próprio número: essa consulta passa
+ * sempre pela conexão (a /chat/whatsappNumbers não serve: a Evolution guarda a resposta por 7 dias e responde sem consultar).
+ * Ter ou não perfil comercial não importa. Só conta como morta a falta de resposta ou o erro de conexão fechada.
  */
 export async function socketAlive(name, phone) {
   if (!phone) return true; // sem o número não dá para testar: considera vivo
-  try {
-    const r = await call("POST", `/chat/whatsappNumbers/${enc(name)}`, { numbers: [String(phone)] }, { timeoutMs: 20000 });
-    return Array.isArray(r) || Array.isArray(r?.numbers) || r != null;
-  } catch (e) {
-    // 4xx de formato/rota não prova que o socket caiu (versões diferentes da API): só falha de conexão/5xx/timeout conta.
-    if (e.httpStatus && e.httpStatus < 500 && e.httpStatus !== 408) return true;
-    return false;
-  }
+  try { await call("POST", `/chat/fetchBusinessProfile/${enc(name)}`, { number: String(phone) }, { timeoutMs: 20000 }); return true; }
+  catch (e) { return e.httpStatus ? !/connection (closed|lost|terminated)|timed? ?out|not open|undefined/i.test(e.message) : false; }
 }
+
+/** Versão da Evolution API (ex.: "2.3.8"), ou null. */
+export const version = () => call("GET", "/").then((r) => (/^\d+\.\d+/.test(r?.version || "") ? r.version : null), () => null);
+/** Antes da 2.3.8 o número fica "conectado", mas para de receber mensagens até ler o QR de novo (Baileys #2858). */
+export const goesDeaf = (v) => { const [a, b, c] = String(v || "").split(/[.-]/).map(Number); return !!v && (a < 2 || (a === 2 && (b < 3 || (b === 3 && (c || 0) < 8)))); };
 
 /** Reinicia só esta instância (a sessão salva é reaproveitada: não precisa ler o QR de novo). */
 export async function restartInstance(name) {
@@ -98,6 +100,6 @@ export const removeInstance = (name) => call("DELETE", `/instance/delete/${enc(n
 export async function fetchInstance(name) {
   const r = await call("GET", `/instance/fetchInstances?instanceName=${enc(name)}`, null, { allow404: true }).catch(() => null);
   const i = Array.isArray(r) ? r[0] : r;
-  return i ? { phone: (i.ownerJid || i.owner || "").split("@")[0] || null, profileName: i.profileName || null } : null;
+  return i ? { phone: (i.ownerJid || i.owner || "").split("@")[0] || null, profileName: i.profileName || null, savedState: i.connectionStatus || null } : null;
 }
 export const sendText = (name, number, text) => call("POST", `/message/sendText/${enc(name)}`, { number, text, delay: 800 });
