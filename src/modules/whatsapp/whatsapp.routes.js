@@ -5,6 +5,7 @@ import { macWriteLimiter } from "../../middleware/security.js";
 import { actorOf } from "../../shared/audit.js";
 import * as bot from "./bot.service.js";
 import * as renew from "./renew.service.js";
+import { listTvLinks, removeTvLinks } from "./tv-link.service.js";
 
 const noStore = (res) => res.set("Cache-Control", "no-store");
 
@@ -39,6 +40,12 @@ whatsappPanel.put("/settings", validate({ body: z.object({
   renewPlans: text(800), renewPix: text(800), renewLink: text(800), renewPaid: text(600), renewReminder: text(600), closedHours: z.number().int().min(1).max(168).nullable().optional(),
   pauseHours: z.number().int().min(1).max(72).nullable().optional(), trialProviderId: z.string().uuid().nullable().optional(),
 }).strict() }), async (req, res) => noStore(res).json(await bot.saveSettings(req.user.partnerId, req.valid.body, actorOf(req))));
+/* Links "Ativar canais na TV" enviados pelo bot */
+whatsappPanel.get("/links", validate({ query: z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(50).default(10) }) }), async (req, res) =>
+  noStore(res).json(await listTvLinks(req.user.partnerId, req.valid.query)));
+whatsappPanel.delete("/links/over", macWriteLimiter, async (req, res) => noStore(res).json(await removeTvLinks(req.user.partnerId, {}, actorOf(req))));
+whatsappPanel.delete("/links/:id", macWriteLimiter, validate({ params: z.object({ id: z.string().uuid() }) }), async (req, res) =>
+  noStore(res).json(await removeTvLinks(req.user.partnerId, req.valid.params, actorOf(req))));
 whatsappPanel.post("/chats/:id/resume", validate({ params: z.object({ id: z.string().uuid() }) }), async (req, res) =>
   noStore(res).json(await bot.resumeChat(req.user.partnerId, req.valid.params.id)));
 whatsappPanel.post("/chats/:id/close", validate({ params: z.object({ id: z.string().uuid() }) }), async (req, res) =>

@@ -12,6 +12,7 @@ import { QueryTypes } from "sequelize";
 import { env } from "../../config/env.js";
 import { sequelize } from "../../db/sequelize.js";
 import { Device } from "../../db/models/index.js";
+import { audit } from "../../shared/audit.js";
 import { AppError } from "../../shared/errors.js";
 import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
 import { normalizeMac } from "../../shared/mac.js";
@@ -35,6 +36,7 @@ const last8 = (p) => String(p || "").replace(/\D/g, "").slice(-8);
 /** Cria o link de um acesso. Devolve o endereço. */
 export async function createTvLink({ partnerId, providerId, phone, jid = null, username, password, endsAt = null }) {
   const token = crypto.randomBytes(16).toString("base64url");
+  await exec(`DELETE FROM tv_links WHERE expires_at < now() - interval '7 days'`, {}).catch(() => {}); // vencidos somem sozinhos
   await exec(`INSERT INTO tv_links (partner_id, provider_id, phone, jid, username, credentials_enc, token_hash, token_enc, trial_ends_at, expires_at)
     VALUES (:partnerId, :providerId, :phone, :jid, :username, :cred, :hash, :token, :endsAt, now() + interval '${DAYS} days')`,
   { partnerId, providerId, phone, jid, username, cred: encryptSecret(JSON.stringify({ username, password })), hash: sha(token), token: encryptSecret(token), endsAt });
@@ -52,6 +54,31 @@ export async function tvLinkFor({ partnerId, phone, jid }, clients = []) {
   // Mais uma TV (ou trocar de TV) mexe com o que o cliente contratou: isso é com a revenda.
   if (acts.some((a) => a.status !== "revoked")) return { active: true };
   return null;
+}
+
+/* ------------------------------------------------------------------ painel da revenda */
+
+// Acabou = venceu o prazo do link, ou o teste terminou e o cliente não assinou.
+const OVER = `(l.expires_at <= now() OR (l.trial_ends_at <= now() AND NOT COALESCE((SELECT NOT c.is_trial FROM reseller_clients c WHERE c.partner_id = l.partner_id AND upper(trim(c.mac)) = l.mac LIMIT 1), false)))`;
+/** Links desta revenda, do mais novo ao mais antigo. A senha nunca sai daqui. */
+export async function listTvLinks(partnerId, { page, pageSize }) {
+  const [rows, [n]] = await Promise.all([
+    q(`SELECT l.id, l.token_enc AS enc, l.phone, l.username, l.mac, l.activations, l.used_at AS "usedAt", l.created_at AS "createdAt", l.expires_at AS "expiresAt", l.trial_ends_at AS "trialEndsAt", ${OVER} AS over, p.name AS dns,
+        COALESCE((SELECT c.name FROM reseller_clients c WHERE c.partner_id = l.partner_id AND upper(trim(c.mac)) = l.mac LIMIT 1), (SELECT ch.name FROM whatsapp_chats ch JOIN whatsapp_bots b ON b.id = ch.bot_id WHERE b.partner_id = l.partner_id AND ch.jid = l.jid LIMIT 1)) AS name
+      FROM tv_links l JOIN partner_providers p ON p.id = l.provider_id WHERE l.partner_id = :partnerId ORDER BY l.created_at DESC, l.id LIMIT :limit OFFSET :offset`, { partnerId, limit: pageSize, offset: (page - 1) * pageSize }),
+    q(`SELECT count(*)::int AS total, count(*) FILTER (WHERE ${OVER})::int AS over, count(*) FILTER (WHERE l.mac IS NULL AND NOT ${OVER})::int AS waiting FROM tv_links l WHERE l.partner_id = :partnerId`, { partnerId }),
+  ]);
+  return { data: rows.map(({ enc, over, ...r }) => {
+    let url = null; if (!over) try { url = urlOf(decryptSecret(enc)); } catch { /* chave trocada: só dá para apagar */ }
+    return { ...r, url, status: over ? "over" : r.mac ? "used" : "waiting" };
+  }), meta: { page, pageSize, total: n.total, totalPages: Math.max(1, Math.ceil(n.total / pageSize)), over: n.over, waiting: n.waiting } };
+}
+/** Apaga links: um (`id`) ou todos os que já acabaram. As TVs e os clientes não mudam. */
+export async function removeTvLinks(partnerId, { id = null }, actor) {
+  const rows = await q(`DELETE FROM tv_links l WHERE l.partner_id = :partnerId AND ${id ? "l.id = :id" : OVER} RETURNING l.id`, { partnerId, id });
+  if (id && !rows.length) throw new AppError(404, "NOT_FOUND", "Este link já foi apagado.");
+  await audit({ actor, action: id ? "tv_link.remove" : "tv_link.clean", entityType: "tv_link", entityId: id, metadata: { deleted: rows.length } });
+  return { deleted: rows.length };
 }
 
 const gone = () => new AppError(404, "LINK_INVALID", "Este link não vale mais. Volte ao WhatsApp e mande 2 para receber outro.");
