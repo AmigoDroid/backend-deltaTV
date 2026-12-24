@@ -80,7 +80,8 @@ export async function listPanels(partnerId) {
     q(`SELECT id, name, type, config_enc AS enc FROM iptv_panels WHERE partner_id = :partnerId ORDER BY created_at, name`, { partnerId }),
     q(`SELECT id, name, panel_id AS "panelId" FROM partner_providers WHERE partner_id = :partnerId AND panel_id IS NOT NULL AND deleted_at IS NULL ORDER BY created_at`, { partnerId }),
   ]);
-  return { types: renewTypesView(), panels: panels.map((p) => {
+  const types = Object.fromEntries(Object.entries(renewTypesView()).map(([type, t]) => [type, { ...t, caps: capsOf({ type }) }]));
+  return { types, panels: panels.map((p) => {
     const cfg = open(p.enc);
     return { ...(cfg ? renewView({ renew: cfg }) : { configured: false, type: p.type, label: RENEW_TYPES[p.type]?.label || p.type, saved: {}, packages: {}, unreadable: true }),
       id: p.id, name: p.name, caps: capsOf(cfg || { type: p.type }), dns: dns.filter((d) => d.panelId === p.id).map(({ id, name }) => ({ id, name })) };
