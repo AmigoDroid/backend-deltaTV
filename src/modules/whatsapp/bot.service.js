@@ -386,9 +386,9 @@ async function onTvSystem(bot, chat, jid, t, raw) {
   const [steps, link] = await Promise.all([stepsFor(sys.id), renew.clientsByPhone(bot.partnerId, phone).then((c) => tvLinkFor({ partnerId: bot.partnerId, phone, jid }, c)).catch((e) => { console.warn("[tv-link] buscar:", e.message); return null; })]);
   const device = ["android"].includes(sys.id) ? "no celular" : sys.id === "computer" ? "no computador" : "na TV";
   const list = steps.map((x, i) => `*${i + 1}.* ${x}`).join("\n\n");
-  await say(bot, jid, `📺 *${sys.label}: passo a passo*\n\n${list}\n\n*${steps.length + 1}.* Quando o DeltaTV abrir, vai aparecer um *QR Code* e o *MAC* na tela. Deixe assim.`);
-  if (link?.url) await say(bot, jid, sys.id === "android" // o QR está na tela deste mesmo celular: aqui só dá para digitar
-    ? `👇 *Último passo:* anote o *MAC* que apareceu no DeltaTV, toque neste link e digite ele:\n\n${link.url}\n\nOs canais entram na hora ✨ Volte ao DeltaTV e pronto. O link é só seu, não compartilhe.`
+  await say(bot, jid, `📺 *${sys.label}: passo a passo*\n\n${list}\n\n*${steps.length + 1}.* Quando o DeltaTV abrir, vai aparecer um *QR Code* e o *MAC* na tela. ${sys.id === "android" ? "📸 *Tire um print dessa tela* (aperte juntos o botão de *ligar* e o de *baixar o volume*)." : "Deixe assim."}`);
+  if (link?.url) await say(bot, jid, sys.id === "android" // o QR está na tela deste mesmo celular: o cliente abre o print dela
+    ? `👇 *Último passo, depois do print:*\n\n*1.* Toque neste link:\n${link.url}?c=1\n\n*2.* Toque em *Abrir o print do QR Code* e escolha o print na sua galeria.\n\n*3.* Volte ao app *DeltaTV*: os canais já vão estar lá ✨\n\nSe preferir, no lugar do print dá para digitar o *MAC*. O link é só seu, não compartilhe.`
     : `👇 *Último passo:* com o DeltaTV aberto ${device}, toque neste link aqui no celular e *aponte a câmera para o QR Code* (ou digite o MAC):\n\n${link.url}\n\nOs canais entram na hora ✨ O link é só seu, não compartilhe.`);
   else if (link?.active) await say(bot, jid, "ℹ️ Você já tem uma TV ativa. Se só reinstalou o app *na mesma TV*, os canais voltam sozinhos.\n\nPara *trocar de TV* ou usar *em mais uma*, digite *menu* e depois *3* para falar com o atendente.");
   else await say(bot, jid, "Ainda não tenho um acesso liberado para o seu número. Digite *menu* e depois *1* para pegar o teste grátis, ou *3* para falar com o atendente.");

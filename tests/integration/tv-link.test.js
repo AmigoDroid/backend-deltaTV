@@ -93,6 +93,13 @@ test("nome do aparelho escrito pelo cliente", () => {
   for (const [t, id] of [["Samsung", "samsung"], ["minha tv é LG", "lg"], ["fire stick", "firetv"], ["TCL roku", "roku"], ["tcl google tv", "androidtv"], ["tv box", "androidtv"], ["notebook", "computer"], ["não sei", "unknown"], ["9", undefined], ["tcl", undefined], ["bom dia", undefined]]) assert.equal(systemOf(t)?.id, id, t);
 });
 
+test("DeltaTV no próprio celular: a conversa pede o print, e o link vale com o app em segundo plano", async () => {
+  await trial(); await say("2"); const t = await say("6"); assert.match(t, /Tire um print/); assert.match(t, /Abrir o print do QR Code/); assert.match(t, /[\w-]{22}\?c=1/); const link = linkIn(t);
+  const { mac } = await tvOn({ online: false }); const seen = (m) => sql(`UPDATE devices SET last_seen_at = now() - interval '${m} minutes' WHERE trim(mac) = :mac`, { mac });
+  await seen(20); assert.equal((await act(link, { mac })).status, 404); await seen(90); const late = await act(link, { mac, phone: true }); assert.equal(late.status, 404); assert.match(JSON.stringify(late.body), /tire outro print/);
+  await seen(20); sent.length = 0; assert.equal((await act(link, { mac, phone: true })).status, 200); await waitFor(() => sent.length); assert.match(sent.join(" "), /Abra o app \*DeltaTV\* de novo/); assert.equal((await live(mac)).length, 1);
+});
+
 test("celular e computador recebem a página da loja, nunca o link da API", async () => {
   const { stepsFor, systemOf } = await import("../../src/modules/whatsapp/tv-guide.js"); const { env } = await import("../../src/config/env.js"); const ids = ["android", "windows", "androidtv"].map((p) => [p, `t-${p}-${randomUUID().slice(0, 6)}`]);
   const rest = async () => { const o = {}; for (const id of ["androidtv", "firetv", "samsung", "lg", "roku", "android", "computer"]) o[id] = (await stepsFor(id)).join("\n"); for (const [k, v] of Object.entries(o)) assert.ok(!v.includes(new URL(env.publicBaseUrl).host) && !/loja-dl|\/dl\//.test(v), `${k}: ${v}`); return o; };

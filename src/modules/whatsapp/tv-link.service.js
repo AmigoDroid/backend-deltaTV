@@ -31,6 +31,8 @@ const sha = (t) => crypto.createHash("sha256").update(t).digest("hex");
 // Usado, o link vai para a lixeira. Ele ainda abre por 1 hora, só para quem ativou a TV errada corrigir.
 const FIX = "(mac IS NULL OR used_at > now() - interval '1 hour')";
 const DAYS = 30; const MAX_MOVES = 5; const FRESH_MS = 3 * 60_000;
+// DeltaTV no próprio celular: ao sair dele para abrir o link, o app para de falar com o servidor. Vale quem abriu há pouco.
+const PHONE_MS = 60 * 60_000;
 const TOKEN = /^[A-Za-z0-9_-]{22}$/;
 const urlOf = (token) => (env.tvLinkUrl ? `${env.tvLinkUrl}/${token}` : `${env.publicBaseUrl}/ativar/${token}`);
 const last8 = (p) => String(p || "").replace(/\D/g, "").slice(-8);
@@ -125,14 +127,14 @@ async function ended(l) {
 
 const running = new Set();
 /** Sobe a lista na TV. `pair` é o código do QR da TV; `mac`, o que foi digitado ou lido. */
-export async function activateByLink(token, { mac: typed, pair }, { ip } = {}) {
+export async function activateByLink(token, { mac: typed, pair, phone = false }, { ip } = {}) {
   const l = await load(token);
   if (await ended(l)) throw new AppError(409, "TRIAL_ENDED", "O seu teste acabou. Para continuar, volte ao WhatsApp e mande 5.");
   const mac = pair ? normalizeMac((await resolvePairing(pair)).mac) : normalizeMac(typed);
   if (!mac) throw new AppError(422, "INVALID_MAC", "Confira o MAC: são 12 letras e números, como aparece na TV.");
   const device = await Device.findOne({ where: { mac }, attributes: ["id", "lastSeenAt"] });
-  const awake = device && (isDeviceConnected(device.id) || (device.lastSeenAt && Date.now() - new Date(device.lastSeenAt).getTime() < FRESH_MS));
-  if (!awake) throw new AppError(404, "TV_NOT_FOUND", "Não achei essa TV ligada. Deixe o DeltaTV aberto na TV, confira o MAC e tente de novo.");
+  const awake = device && (isDeviceConnected(device.id) || (device.lastSeenAt && Date.now() - new Date(device.lastSeenAt).getTime() < (phone ? PHONE_MS : FRESH_MS)));
+  if (!awake) throw new AppError(404, "TV_NOT_FOUND", phone ? "Não achei o DeltaTV deste celular. Abra o app até aparecer o QR Code, tire outro print e tente de novo." : "Não achei essa TV ligada. Deixe o DeltaTV aberto na TV, confira o MAC e tente de novo.");
   if (l.mac && l.mac !== mac && l.activations >= MAX_MOVES) throw new AppError(409, "LINK_USED", "Este link já foi usado em várias TVs. Fale com o atendente no WhatsApp.");
 
   const [here] = await q(`SELECT a.id, a.credentials_enc AS enc, c.phone, c.is_trial AS trial, c.trial_ends_at AS "endsAt" FROM activations a LEFT JOIN reseller_clients c ON c.partner_id = a.partner_id AND upper(trim(c.mac)) = upper(trim(a.mac))
@@ -164,7 +166,7 @@ export async function activateByLink(token, { mac: typed, pair }, { ip } = {}) {
     await exec(`UPDATE tv_links SET mac = :mac, used_at = now(), activations = activations + CASE WHEN mac IS DISTINCT FROM :mac THEN 1 ELSE 0 END WHERE id = :id`, { id: l.id, mac });
     if (l.mac && l.mac !== mac) await moveFrom(l, mac, partner, actor);
     await onTvActivated({ partnerId: l.partnerId, mac, username: l.username }).catch((e) => console.warn("[tv-link] ficha:", e.message));
-    if (l.mac !== mac) void welcome(l, mac);
+    if (l.mac !== mac) void welcome(l, mac, phone);
     return { ok: true, mac, live: isDeviceConnected(device.id) };
   } finally { running.delete(l.id); }
 }
@@ -183,13 +185,13 @@ async function moveFrom(l, mac, partner, actor) {
 }
 
 /** Confirma no WhatsApp do cliente e avisa a revenda. */
-async function welcome(l, mac) {
+async function welcome(l, mac, phone) {
   try {
     // Acabou o passo a passo: agora "5" é assinar, e não o quinto aparelho da lista.
     await exec(`UPDATE whatsapp_chats SET flow = NULL, flow_data = NULL, flow_at = NULL WHERE jid = :jid AND flow = 'tv_system' AND bot_id IN (SELECT id FROM whatsapp_bots WHERE partner_id = :p)`, { jid: l.jid, p: l.partnerId });
     const [b] = await q(`SELECT instance_name AS "instanceName", settings, status FROM whatsapp_bots WHERE partner_id = :p`, { p: l.partnerId });
     const pays = b?.settings?.renew?.enabled && l.endsAt;
-    if (b && l.jid) await say(b, l.jid, `✅ *Prontinho!* Os canais já estão na sua TV (final ${mac.slice(-5)}). Bom divertimento! 🍿${pays ? "\n\n💳 Gostou? Para assinar e continuar com o mesmo acesso, digite *5*." : ""}`);
+    if (b && l.jid) await say(b, l.jid, `✅ *Prontinho!* ${phone ? "Abra o app *DeltaTV* de novo: os canais já estão lá." : `Os canais já estão na sua TV (final ${mac.slice(-5)}).`} Bom divertimento! 🍿${pays ? "\n\n💳 Gostou? Para assinar e continuar com o mesmo acesso, digite *5*." : ""}`);
     await alertPartner(l.partnerId, { kind: "whatsapp", severity: "info", title: "Cliente ativou a TV sozinho", link: "#/clientes", message: `${formatPhone(l.phone)} pôs os canais na TV ${mac} pelo link do WhatsApp. Usuário ${l.username}.` });
   } catch (e) { console.warn("[tv-link] aviso:", e.message); }
 }

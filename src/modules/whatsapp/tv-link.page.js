@@ -24,7 +24,8 @@ button,.file{appearance:none;border:0;border-radius:14px;min-height:58px;padding
 button:active{transform:translateY(1px)}button:disabled{opacity:.45;cursor:default}
 button:focus-visible,input:focus-visible,.file:focus-within{outline:3px solid #c9b3ff;outline-offset:2px}
 .ghost,.file{background:#251a40;border:1px solid #46356d;min-height:50px;font-size:16px}
-.file input{position:absolute;opacity:0;width:1px;height:1px}
+.file{position:relative;overflow:hidden}.file.main{background:#7c4dff;border:0;min-height:58px;font-size:18px}
+.file input{position:absolute;inset:0;opacity:0;width:100%;height:100%;font-size:0;cursor:pointer}
 .or{display:flex;align-items:center;gap:12px;color:#9c91bd;font-size:14px}.or:before,.or:after{content:"";flex:1;height:1px;background:#33264f}
 label.f{font-weight:700;display:block;margin-bottom:8px}
 input[type=text]{width:100%;height:60px;border-radius:14px;border:1px solid #46356d;background:#0f0a1d;color:#fff;font:700 21px/1 ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;text-align:center;text-transform:uppercase;padding:0 8px}
@@ -51,20 +52,23 @@ input::placeholder{color:#5f5384}
     <button type="button" id="scan"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M4 12h16"/></svg>Ler QR Code da TV</button>
     <button type="button" class="ghost" id="stop" hidden>Fechar câmera</button>
     <label class="file" id="photo" hidden>Tirar foto do QR Code<input type="file" id="img" accept="image/*" capture="environment"></label>
+    <label class="file" id="pick"><span id="pickt">Usar uma foto do QR Code</span><input type="file" id="gal" accept="image/*"></label>
     <div class="or">ou</div>
     <form id="f" novalidate>
-      <label class="f" for="m">Digite o MAC que aparece na TV</label>
+      <label class="f" for="m" id="ml">Digite o MAC que aparece na TV</label>
       <input type="text" id="m" inputmode="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="17" placeholder="AA:BB:CC:11:22:33">
       <button type="submit" id="go" style="margin-top:12px" disabled>Ativar</button>
     </form>
   </section>
-  <section class="card big" id="wait" hidden role="status"><div class="spin"></div><h1 style="margin:6px 0 0">Ativando…</h1><p class="sub">Olhe para a TV, leva poucos segundos.</p></section>
+  <section class="card big" id="wait" hidden role="status"><div class="spin"></div><h1 style="margin:6px 0 0">Ativando…</h1><p class="sub" id="ws">Olhe para a TV, leva poucos segundos.</p></section>
   <section class="card big" id="done" hidden role="status"><div class="ok"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg></div><h1 style="margin:8px 0 0">Pronto!</h1><p id="d"></p><button type="button" class="ghost" id="again">Usei a TV errada, ativar em outra</button></section>
   <p class="tip" id="tip"><b>Onde fica o MAC?</b> Na tela do DeltaTV, embaixo do QR Code. São 12 letras e números.</p>
 </main>
 <script>
 (function(){
-  var $=function(i){return document.getElementById(i)},base=location.pathname.replace(/\\/+$/,""),stream=null,timer=null,busy=false,native,lib=null;
+  var $=function(i){return document.getElementById(i)},base=location.pathname.replace(/\\/+$/,""),stream=null,timer=null,busy=false,native,lib=null,cel=/[?&]c=1(&|$)/.test(location.search);
+  /* DeltaTV instalado neste mesmo celular (?c=1): o QR está na tela dele, então o caminho é o print, e não a câmera */
+  if(cel){$("t").textContent="Ativar canais neste celular";$("s").textContent="Tire um print da tela do DeltaTV que mostra o QR Code e abra ele aqui.";$("scan").hidden=true;$("pick").className="file main";$("pickt").textContent="Abrir o print do QR Code";$("ml").textContent="Digite o MAC que aparece no DeltaTV";$("ws").textContent="Leva poucos segundos.";$("again").textContent="Tentar em outro aparelho"}
   function show(id){["form","wait","done"].forEach(function(x){$(x).hidden=x!==id});$("tip").hidden=id!=="form";$("s").hidden=id==="done"}
   function err(t){$("e").textContent=t||"";$("e").hidden=!t;if(t)$("e").scrollIntoView({block:"center"})}
   function hex(v){return String(v||"").replace(/[^0-9a-f]/gi,"").toUpperCase().slice(0,12)}
@@ -77,13 +81,13 @@ input::placeholder{color:#5f5384}
     return /^[0-9a-f]{12}$/i.test(v)?{mac:fmt(v.toUpperCase())}:null}
   function send(body){
     if(busy)return;busy=true;err("");close();show("wait");
-    fetch(base,{method:"POST",credentials:"omit",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+    fetch(base,{method:"POST",credentials:"omit",headers:{"Content-Type":"application/json"},body:JSON.stringify(cel?Object.assign({phone:true},body):body)})
       .then(function(r){return r.json().catch(function(){return{}}).then(function(b){return{ok:r.ok,b:b}})})
       .then(function(r){busy=false;
         if(!r.ok){show("form");err((r.b.error&&r.b.error.message)||r.b.message||"Não deu certo. Tente de novo.");return}
-        $("t").textContent="Canais na TV";$("d").textContent=r.b.live?"Os canais já estão abrindo na sua TV. Pode fechar esta página e aproveitar!":"Os canais foram enviados. Se a TV não mudar em alguns segundos, feche o DeltaTV nela e abra de novo.";show("done")})
+        $("t").textContent=cel?"Canais no celular":"Canais na TV";$("d").textContent=cel?"Agora volte ao app DeltaTV: os canais já vão estar lá.":r.b.live?"Os canais já estão abrindo na sua TV. Pode fechar esta página e aproveitar!":"Os canais foram enviados. Se a TV não mudar em alguns segundos, feche o DeltaTV nela e abra de novo.";show("done")})
       .catch(function(){busy=false;show("form");err("Sem internet neste momento. Confira a conexão do celular e tente de novo.")})}
-  function got(text){var p=parse(text);if(!p){err("Este QR Code não é do DeltaTV. Aponte para o QR que aparece na TV.");return false}try{navigator.vibrate&&navigator.vibrate(60)}catch(e){}send(p);return true}
+  function got(text){var p=parse(text);if(!p){err(cel?"Este QR Code não é do DeltaTV. Abra o print da tela do DeltaTV.":"Este QR Code não é do DeltaTV. Aponte para o QR que aparece na TV.");return false}try{navigator.vibrate&&navigator.vibrate(60)}catch(e){}send(p);return true}
   function load(){return lib||(lib=new Promise(function(ok,no){var s=document.createElement("script");s.src="/ativar/leitor.js";s.onload=ok;s.onerror=function(){lib=null;no()};document.head.appendChild(s)}))}
   function read(src,w,h,tries){
     if(native===undefined){try{native="BarcodeDetector" in window?new BarcodeDetector({formats:["qr_code"]}):null}catch(e){native=null}}
@@ -94,7 +98,9 @@ input::placeholder{color:#5f5384}
         x.drawImage(src,(w-sw)/2,(h-sh)/2,sw,sh,0,0,c.width,c.height);var q=window.jsQR(x.getImageData(0,0,c.width,c.height).data,c.width,c.height);if(q&&q.data)return q.data}
       return null})})}
   var TRY=[[1,1000],[.55,700],[1,700],[.35,600],[.7,900],[1,450]];
-  function close(){clearTimeout(timer);if(stream)stream.getTracks().forEach(function(t){t.stop()});stream=null;$("cam").hidden=true;$("stop").hidden=true;$("scan").hidden=false}
+  /* print de celular: tela comprida e QR pequeno, em qualquer altura */
+  var SHOT=[[1,1600],[1,1000],[1,2400]].concat(TRY.slice(1));
+  function close(){clearTimeout(timer);if(stream)stream.getTracks().forEach(function(t){t.stop()});stream=null;$("cam").hidden=true;$("stop").hidden=true;$("scan").hidden=cel}
   function noCam(){close();$("scan").hidden=true;$("photo").hidden=false;err("Não consegui abrir a câmera. Toque em “Tirar foto do QR Code” ou digite o MAC.")}
   $("scan").onclick=function(){
     err("");if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return noCam();
@@ -105,10 +111,10 @@ input::placeholder{color:#5f5384}
       $("photo").hidden=false;
     },noCam)};
   $("stop").onclick=close;
-  $("img").onchange=function(){var f=this.files&&this.files[0];this.value="";if(!f)return;err("");var u=URL.createObjectURL(f),im=new Image();im.onload=function(){read(im,im.naturalWidth,im.naturalHeight,TRY).then(function(t){URL.revokeObjectURL(u);if(t)got(t);else err("Não achei o QR Code na foto. Chegue mais perto da TV e tire outra.")},function(){err("Não consegui ler a foto. Digite o MAC.")})};im.onerror=function(){err("Não consegui abrir a foto. Digite o MAC.")};im.src=u};
+  $("img").onchange=$("gal").onchange=function(){var f=this.files&&this.files[0];this.value="";if(!f)return;err("");var u=URL.createObjectURL(f),im=new Image();im.onload=function(){read(im,im.naturalWidth,im.naturalHeight,SHOT).then(function(t){URL.revokeObjectURL(u);if(t)got(t);else err(cel?"Não achei o QR Code nessa imagem. Abra o DeltaTV, tire um print com o QR Code inteiro na tela e tente de novo.":"Não achei o QR Code na foto. Chegue mais perto da TV e tire outra.")},function(){err("Não consegui ler a foto. Digite o MAC.")})};im.onerror=function(){err("Não consegui abrir a foto. Digite o MAC.")};im.src=u};
   $("m").oninput=function(){var h=hex(this.value);this.value=fmt(h);$("go").disabled=h.length!==12};
   $("f").onsubmit=function(e){e.preventDefault();var h=hex($("m").value);if(h.length===12)send({mac:fmt(h)});else err("Confira o MAC: são 12 letras e números.")};
-  $("again").onclick=function(){$("t").textContent="Ativar canais na TV";$("m").value="";$("go").disabled=true;show("form")};
+  $("again").onclick=function(){$("t").textContent=cel?"Ativar canais neste celular":"Ativar canais na TV";$("m").value="";$("go").disabled=true;show("form")};
   fetch(base+"/info",{credentials:"omit"}).then(function(r){return r.json().then(function(b){return{ok:r.ok,b:b}})}).then(function(r){if(!r.ok){$("form").hidden=true;$("tip").hidden=true;$("s").hidden=true;err((r.b.error&&r.b.error.message)||"Este link não vale mais. Peça outro no WhatsApp.")}}).catch(function(){});
 })();
 </script>

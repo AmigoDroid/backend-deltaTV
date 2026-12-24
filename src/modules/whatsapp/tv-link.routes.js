@@ -25,7 +25,7 @@ const jsqr = fileURLToPath(new URL("./public/jsqr.js", import.meta.url));
 
 router.get("/leitor.js", (_req, res) => res.set("Cache-Control", "public, max-age=604800").type("js").sendFile(jsqr));
 router.get("/:token/info", pairingResolveLimiter, async (req, res) => res.set(SAFE).json(await tvLinkInfo(req.params.token)));
-router.post("/:token", tvLinkLimiter, validate({ body: z.object({ mac: z.string().trim().max(40).optional(), pair: z.string().regex(/^[A-Za-z0-9_-]{20,200}$/).optional() }).strict()
+router.post("/:token", tvLinkLimiter, validate({ body: z.object({ mac: z.string().trim().max(40).optional(), pair: z.string().regex(/^[A-Za-z0-9_-]{20,200}$/).optional(), phone: z.literal(true).optional() }).strict()
   .refine((b) => !!b.mac !== !!b.pair, "Leia o QR Code ou digite o MAC.") }), async (req, res) => res.set(SAFE).json(await activateByLink(req.params.token, req.valid.body, { ip: req.ip })));
 router.get("/favicon.ico", (_req, res) => res.status(204).end());
 router.get("/:token", (_req, res) => {
