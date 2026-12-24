@@ -1,5 +1,5 @@
 /*
- * Painel Neey Imports, e outros com o mesmo sistema (tipo "login"): trabalha com o usuário e a senha do próprio painel (ele não tem API com token fixo; a sessão dura 8 horas).
+ * Painéis Streaming Pro: o Neey Imports (tipo "neey") e os de outras marcas (tipo "login"): trabalha com o usuário e a senha do próprio painel (ele não tem API com token fixo; a sessão dura 8 horas).
  *
  * entra (ou reaproveita a sessão aberta, ver withSession) → acha o cliente pelo usuário da lista → renova → lê a lista de novo para PROVAR a data.
  *   - teste ou vencido: POST /api/activate_trial { id, days } (conta de hoje);
@@ -72,7 +72,7 @@ async function incompatible(cfg) {
   let page = ""; try { page = (await request({ method: "GET", url: `${origin(cfg)}/` }, 3)).text || ""; } catch { /* sem página, sem dica */ }
   const system = /xui\.?one|\bXUI\b/i.test(page) ? "XUI.one" : /xtream[\s-]*(ui|codes)/i.test(page) ? "Xtream UI / Xtream Codes (antigo)" : /\b(sigma|qpanel)\b/i.test(page) ? "Sigma / QPanel" : "";
   const captcha = /turnstile|recaptcha|hcaptcha/i.test(page);
-  return new AppError(422, "PANEL_INCOMPATIBLE", `Este painel usa outro sistema, e não dá para ligar só com usuário e senha.${captcha ? " A entrada dele pede captcha." : ""} ${system ? `Ele parece ser ${system}: escolha esse tipo na lista.` : "Se ele tiver API ou link de renovação, escolha o tipo correspondente na lista."}`);
+  return new AppError(422, "PANEL_INCOMPATIBLE", `Este endereço não é de um painel Streaming Pro, e não dá para ligar só com usuário e senha.${captcha ? " A entrada dele pede captcha." : ""} ${system ? `Ele parece ser ${system}: escolha esse tipo na lista.` : "Se ele tiver API ou link de renovação, escolha o tipo correspondente na lista."}`);
 }
 
 async function login(cfg) {

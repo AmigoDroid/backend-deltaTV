@@ -10,10 +10,10 @@ import { panelSays, parseCredentials } from "./trial-generator.service.js";
 export const PERIODS = [1, 3, 6, 12];
 export const RENEW_TYPES = {
   neey: { label: "Neey Imports", fields: ["userId", "apiKey", "url"], defaultUrl: "https://painel.neeyimports.sbs",
-    help: "Use o mesmo usuário e senha com que você entra no painel Neey. O DeltaTV entra, renova o cliente, confere o vencimento e sai.",
+    help: "Painel Streaming Pro do Neey: o endereço já vem pronto. Use o mesmo usuário e senha com que você entra nele.",
     labels: { userId: "Usuário do painel", apiKey: "Senha do painel", url: "Endereço do painel (só se mudar)" } },
-  login: { label: "Outro painel (usuário e senha)", fields: ["url", "userId", "apiKey"],
-    help: "Para painéis com o mesmo sistema do Neey Imports. Digite o endereço, o usuário e a senha com que você entra no painel. O DeltaTV confere na hora se dá para ligar.",
+  login: { label: "Streaming Pro", fields: ["url", "userId", "apiKey"],
+    help: "Para qualquer painel Streaming Pro, mesmo com outro nome ou logotipo (o Neey Imports é um deles). Digite o endereço, o usuário e a senha com que você entra nele. O DeltaTV confere na hora se dá para ligar.",
     labels: { url: "Endereço do painel", userId: "Usuário do painel", apiKey: "Senha do painel" } },
   xui: { label: "XUI.one", fields: ["url", "apiKey", "packages"],
     help: "Endereço da API com o código de acesso (ex.: http://painel.com:8080/AbCdEf/) e a API Key do seu usuário. Os pacotes podem ficar vazios: o DeltaTV descobre pelo período. Só informe o ID se houver mais de um pacote do mesmo período.",
