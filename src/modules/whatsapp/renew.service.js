@@ -215,7 +215,7 @@ async function createPix(bot, chat, jid, s, client, opt) {
     months: opt.months, cents: opt.cents, status: mp ? "pending" : "manual", secret });
   if (!mp) {
     return handoff(bot, chat, jid, s, `Anotado: renovação de *${plural(opt.months)}* por *${money(opt.cents)}*. 👍 Já chamei o atendente para te passar o Pix.`,
-      "Renovação pedida no WhatsApp", `quer renovar ${client.name || client.mac} por ${plural(opt.months)} (${money(opt.cents)}). Conecte o Mercado Pago em “WhatsApp → Renovação” para o Pix sair sozinho.`);
+      "Renovação pedida no WhatsApp", `quer renovar ${client.name || client.mac} por ${plural(opt.months)} (${money(opt.cents)}). Conecte o Mercado Pago em “Recebimentos” para o Pix sair sozinho.`);
   }
   const expiresAt = new Date(Date.now() + PIX_MINUTES * 60_000);
   let charge;
@@ -247,7 +247,7 @@ async function createInfiniteLink(bot, chat, jid, s, client, opt) {
     months: opt.months, cents: opt.cents, status: acc ? "pending" : "manual", secret });
   if (!acc) {
     return handoff(bot, chat, jid, s, `Anotado: renovação de *${plural(opt.months)}* por *${money(opt.cents)}*. 👍 Já chamei o atendente para te passar o pagamento.`,
-      "Renovação pedida no WhatsApp", `quer renovar ${client.name || client.mac} por ${plural(opt.months)} (${money(opt.cents)}). Informe a InfiniteTag em “WhatsApp → Renovação” para o link sair sozinho.`);
+      "Renovação pedida no WhatsApp", `quer renovar ${client.name || client.mac} por ${plural(opt.months)} (${money(opt.cents)}). Informe a InfiniteTag em “Recebimentos” para o link sair sozinho.`);
   }
   let link;
   try {

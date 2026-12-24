@@ -166,6 +166,31 @@ export async function savePayment(networkId, input, actor) {
   return paymentSettings(networkId);
 }
 
+/** Conta de recebimento gravada na rede, ainda criptografada: só para o servidor comparar ou copiar (receiving.service.js). */
+export const paymentRow = rowOf;
+
+/** Faz a rede pagar na mesma conta dos clientes finais. Recebe os segredos já criptografados; o contato não muda. */
+export async function useAccount(networkId, { method, tokenEnc = null, handle = null, ipKeyEnc = null }, actor) {
+  await sequelize.transaction(async (transaction) => {
+    await ensureRow(networkId, transaction);
+    await execute(method === "mercadopago"
+      ? `UPDATE revenda_pro_networks SET payment_method='mercadopago', mp_token_enc=:tokenEnc, updated_at=now() WHERE network_id=:id`
+      : `UPDATE revenda_pro_networks SET payment_method='infinitepay', ip_handle=:handle, ip_key_enc=:ipKeyEnc, updated_at=now() WHERE network_id=:id`,
+    { id: networkId, tokenEnc, handle, ipKeyEnc }, transaction);
+    await audit({ actor, action: "revenda.network.payment.save", entityType: "revenda_network", entityId: networkId, metadata: { method, shared: true }, transaction });
+  });
+}
+
+/** A rede para de pagar pela conta conectada. Pedidos já abertos guardam a própria cópia e ainda são confirmados. */
+export async function dropAccount(networkId, actor) {
+  await sequelize.transaction(async (transaction) => {
+    await execute(`UPDATE revenda_pro_networks SET mp_token_enc = CASE WHEN payment_method='mercadopago' THEN NULL ELSE mp_token_enc END,
+        ip_handle = CASE WHEN payment_method='infinitepay' THEN NULL ELSE ip_handle END, ip_key_enc = CASE WHEN payment_method='infinitepay' THEN NULL ELSE ip_key_enc END,
+        payment_method = NULL, updated_at=now() WHERE network_id=:id AND payment_method IN ('mercadopago','infinitepay')`, { id: networkId }, transaction);
+    await audit({ actor, action: "revenda.network.payment.remove", entityType: "revenda_network", entityId: networkId, transaction });
+  });
+}
+
 /* ---------- Pedidos de crédito ---------- */
 
 const OPEN = ["pending", "claimed"];

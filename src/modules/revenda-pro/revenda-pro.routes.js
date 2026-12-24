@@ -30,6 +30,7 @@ import { partnerHelpRoutes } from "../help/help.routes.js";
 import { listLedger } from "../credits/credit.service.js";
 import * as network from "./network.service.js";
 import { paymentBody } from "./network.routes.js";
+import * as receiving from "./receiving.service.js";
 import { listDownloads } from "../downloads/download.service.js";
 import { panelState, canBuyCredits } from "./panel.policy.js";
 import * as svc from "./revenda-pro.service.js";
@@ -294,6 +295,16 @@ const seller = (req) => ({ sellerId: req.user.partnerId });
 router.get("/receiving", masterOnly, async (req, res) => noStore(res).json(await network.paymentSettings(req.user.partnerId)));
 router.put("/receiving", masterOnly, noImpersonation, profileSensitiveLimiter, validate({ body: paymentBody }),
   async (req, res) => noStore(res).json(await network.savePayment(req.user.partnerId, req.valid.body, actorOf(req))));
+// Tela Recebimentos: a conta que recebe dos clientes (toda revenda) e, para a Master, a da rede. Tudo num lugar só.
+const role = (req) => ({ master: canBuyCredits(req.panel) });
+router.get("/receiving/account", async (req, res) => noStore(res).json(await receiving.receiving(req.user.partnerId, role(req))));
+router.put("/receiving/account", noImpersonation, stockWriteLimiter, validate({ body: z.union([
+  z.object({ fromNetwork: z.literal(true) }).strict(),
+  z.object({ provider: z.enum(["mercadopago", "infinitepay"]), shared: z.boolean().optional(), mpToken: z.string().trim().max(200).optional(),
+    ipHandle: z.string().trim().max(61).optional(), ipKey: z.string().trim().max(200).optional() }).strict(),
+]) }), async (req, res) => noStore(res).json(await receiving.saveReceiving(req.user.partnerId, req.valid.body, actorOf(req), role(req))));
+router.delete("/receiving/account", noImpersonation, stockWriteLimiter,
+  async (req, res) => noStore(res).json(await receiving.disconnectReceiving(req.user.partnerId, actorOf(req), role(req))));
 router.get("/sales", masterOnly, validate({ query: z.object({ ...pageQuery }) }),
   async (req, res) => noStore(res).json(await network.listOrders(seller(req), req.valid.query)));
 router.post("/sales/:id/confirm", masterOnly, stockWriteLimiter, noImpersonation, validate({ params: id }),

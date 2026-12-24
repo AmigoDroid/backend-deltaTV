@@ -2,7 +2,7 @@
  * Renovação pelo app (TV).
  *
  * Quem pode: a função é ligada pelo admin/superadmin na rede de um Master principal e vale para TODA a árvore abaixo dele.
- * Cada conta da árvore cobra na PRÓPRIA conta (Mercado Pago ou InfinitePay configurados em WhatsApp → Renovação), com a
+ * Cada conta da árvore cobra na PRÓPRIA conta (Mercado Pago ou InfinitePay configurados em Recebimentos), com a
  * tabela de preços dela. A TV só vê a oferta da revenda dona da TV (pela ativação da sessão; nunca por MAC enviado pelo app).
  *
  * Quando aparece: a mesma janela do aviso de vencimento da revenda ("dias antes", padrão 3), no dia e depois de vencido.
@@ -202,14 +202,14 @@ export async function createAppCharge(activationId, optionIndex, { channel = "ap
   try {
     if (offer.provider === "infinitepay") {
       const acc = await ipOf(ctx.botId);
-      if (!acc) throw new AppError(422, "RENEW_RECONNECT", "Informe de novo a InfiniteTag em WhatsApp → Renovação.");
+      if (!acc) throw new AppError(422, "RENEW_RECONNECT", "Informe de novo a InfiniteTag em Recebimentos.");
       const link = await ip.createLink({ handle: acc.handle, apiKey: acc.apiKey, orderNsu: row.id, cents: opt.amountCents, description, webhookUrl: notify,
         customer: { name: ctx.name || "", phone: digitsOf(ctx.phone) ? `55${digitsOf(ctx.phone)}` : "" }, validHours: 2 });
       await exec(`UPDATE whatsapp_renewals SET pay_url = :url, ip_slug = COALESCE(:slug, ip_slug), expires_at = now() + interval '2 hours', updated_at = now() WHERE id = :id`,
         { id: row.id, url: link.url, slug: link.slug });
     } else {
       const mp = await mpOf(ctx.botId);
-      if (!mp) throw new AppError(422, "RENEW_RECONNECT", "Não consegui ler o Access Token salvo. Conecte o Mercado Pago de novo em WhatsApp → Renovação.");
+      if (!mp) throw new AppError(422, "RENEW_RECONNECT", "Não consegui ler o Access Token salvo. Conecte o Mercado Pago de novo em Recebimentos.");
       const expiresAt = new Date(Date.now() + PIX_MINUTES * 60_000);
       const charge = await mp.createCharge({ id: row.id, amountCents: opt.amountCents, expiresAt, description,
         payer: { email: `tv${String(ctx.mac || "").replace(/[^0-9A-F]/gi, "").toLowerCase() || row.id.slice(0, 8)}@pagamentos.deltatv.com.br`, name: ctx.name || "Cliente" },
@@ -265,7 +265,7 @@ export async function qrPng(id, key) {
 function panelPaymentError(e, provider) {
   if (e instanceof AppError && e.code !== "PIX_PROVIDER_ERROR") return e; // já vem com o motivo (sem rede, InfiniteTag, API Key…)
   if (provider === "infinitepay") return new AppError(502, "RENEW_PAYMENT_FAILED", "A InfinitePay não gerou o pagamento agora. Tente de novo em instantes.");
-  return new AppError(502, "RENEW_PAYMENT_FAILED", "O Mercado Pago recusou a cobrança. Confira em WhatsApp → Renovação se o Access Token é o de produção e se a conta tem uma chave Pix cadastrada.");
+  return new AppError(502, "RENEW_PAYMENT_FAILED", "O Mercado Pago recusou a cobrança. Confira em Recebimentos se o Access Token é o de produção e se a conta tem uma chave Pix cadastrada.");
 }
 
 /** Cobrança pelo painel: não depende do vencimento, e sem preço cadastrado a revenda ainda pode digitar o valor. */
@@ -301,7 +301,7 @@ export async function panelChargeOptions(partnerId, clientId) {
   if (!activationId) return { ...base, ready: false, reason: "Este cliente não tem uma TV ativa com a sua lista." };
   const ctx = await contextOf(activationId);
   const offer = await panelOffer(ctx);
-  if (!offer) return { ...base, ready: false, reason: "Conecte o Mercado Pago ou a InfinitePay em WhatsApp → Renovação para receber." };
+  if (!offer) return { ...base, ready: false, reason: "Conecte o Mercado Pago ou a InfinitePay em Recebimentos para receber." };
   const [open] = await q(`SELECT id FROM whatsapp_renewals WHERE partner_id = :partnerId AND client_id IN (SELECT x.id FROM (${SAME_CLIENT}) x)
       AND channel = 'panel' AND status = 'pending' AND expires_at > now() + interval '1 minute' ORDER BY created_at DESC LIMIT 1`, { partnerId, clientId });
   return { ...base, ready: true, noDueDate: !ctx.dueDate, today: todayIso(), options: offer.options, open: open ? await chargeView(open.id) : null };

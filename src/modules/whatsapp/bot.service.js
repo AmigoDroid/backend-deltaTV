@@ -394,14 +394,17 @@ async function trialFor(bot, chat, jid, s) {
 
 export const _test = { textOf, phoneOf, norm };
 
+/** Cadastro do bot da conta. Preços e recebimento podem ser configurados antes de conectar o número: cria ainda desconectado. */
+export async function ensureBot(partnerId) {
+  const b = await botOf(partnerId);
+  if (b) return b;
+  await exec(`INSERT INTO whatsapp_bots (partner_id, instance_name, webhook_secret) VALUES (:partnerId, :name, :secret) ON CONFLICT (partner_id) DO NOTHING`,
+    { partnerId, name: `dtv-${partnerId.slice(0, 8)}-${crypto.randomBytes(3).toString("hex")}`, secret: crypto.randomBytes(24).toString("hex") });
+  return botOf(partnerId);
+}
+
 export async function saveRenew(partnerId, input, actor) {
-  let b = await botOf(partnerId);
-  // Preços e pagamento podem ser configurados antes de conectar o número: cria o cadastro do bot (ainda desconectado).
-  if (!b) {
-    await exec(`INSERT INTO whatsapp_bots (partner_id, instance_name, webhook_secret) VALUES (:partnerId, :name, :secret) ON CONFLICT (partner_id) DO NOTHING`,
-      { partnerId, name: `dtv-${partnerId.slice(0, 8)}-${crypto.randomBytes(3).toString("hex")}`, secret: crypto.randomBytes(24).toString("hex") });
-    b = await botOf(partnerId);
-  }
+  const b = await ensureBot(partnerId);
   const r = await renew.saveRenewSettings(partnerId, b.id, input, actor);
   return { ...(await overview(partnerId)), mpAccount: r.account };
 }
