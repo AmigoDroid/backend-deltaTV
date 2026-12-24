@@ -21,7 +21,7 @@ export const RENEW_TYPES = {
   xtream: { label: "Xtream UI / Xtream Codes (antigo)", fields: ["url", "bouquets"],
     help: "Endereço do painel (ex.: http://painel.com:25500). O IP da VPS DeltaTV precisa estar liberado na API do painel.",
     labels: { url: "Endereço do painel", bouquets: "IDs dos bouquets para clientes novos (opcional)" } },
-  sigma: { label: "Sigma / QPanel (API com token)", fields: ["url", "apiKey", "userId", "packages"], packagesRequired: true,
+  sigma: { label: "Sigma", fields: ["url", "apiKey", "userId", "packages"], packagesRequired: true,
     help: "Precisa do token de integração, que o administrador do painel libera. O link de teste do chatbot do Sigma NÃO renova: ele cria um teste novo a cada chamada.",
     labels: { url: "Endereço do painel Sigma", apiKey: "Token de integração", userId: "ID do seu usuário no painel" } },
   chatbot: { label: "Link de renovação do Chatbot", fields: ["url", "method", "message"],

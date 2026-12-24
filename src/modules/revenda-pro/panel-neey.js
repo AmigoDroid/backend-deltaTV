@@ -70,7 +70,7 @@ async function api(cfg, path, options = {}) {
 /** O endereço não tem o sistema do Neey: diz o que dá para reconhecer na página de entrada, para a revenda saber o que fazer. */
 async function incompatible(cfg) {
   let page = ""; try { page = (await request({ method: "GET", url: `${origin(cfg)}/` }, 3)).text || ""; } catch { /* sem página, sem dica */ }
-  const system = /xui\.?one|\bXUI\b/i.test(page) ? "XUI.one" : /xtream[\s-]*(ui|codes)/i.test(page) ? "Xtream UI / Xtream Codes (antigo)" : /\b(sigma|qpanel)\b/i.test(page) ? "Sigma / QPanel" : "";
+  const system = /xui\.?one|\bXUI\b/i.test(page) ? "XUI.one" : /xtream[\s-]*(ui|codes)/i.test(page) ? "Xtream UI / Xtream Codes (antigo)" : /\bsigma\b/i.test(page) ? "Sigma" : "";
   const captcha = /turnstile|recaptcha|hcaptcha/i.test(page);
   return new AppError(422, "PANEL_INCOMPATIBLE", `Este endereço não é de um painel Streaming Pro, e não dá para ligar só com usuário e senha.${captcha ? " A entrada dele pede captcha." : ""} ${system ? `Ele parece ser ${system}: escolha esse tipo na lista.` : "Se ele tiver API ou link de renovação, escolha o tipo correspondente na lista."}`);
 }
