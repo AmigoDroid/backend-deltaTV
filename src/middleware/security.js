@@ -14,7 +14,8 @@ export function requestContext(req, res, next) {
       .replace(/[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, ":token")
       .replace(/\/_?hls\/.*$/, "/hls/:blob")
       .replace(/\/(live|movie|series)\/[^/]+\/[^/]+\//, "/$1/:user/:pass/")
-      .replace(/(\/whatsapp\/(?:webhook|pix)\/[0-9a-f-]{36})\/[^/]+/i, "$1/:secret");
+      .replace(/(\/whatsapp\/(?:webhook|pix)\/[0-9a-f-]{36})\/[^/]+/i, "$1/:secret")
+      .replace(/^\/ativar\/[\w-]{22}/, "/ativar/:link");
     // Não escrever no stdout milhares de linhas por minuto para heartbeats e
     // mídia bem-sucedida. Erros e chamadas lentas continuam observáveis.
     const elapsed = Date.now() - start;
@@ -107,6 +108,8 @@ export const listUrlMacLimiter = limiter(60 * 60_000, 15, (req) => `listurl:${St
 // Login do Player Web por código (AB123456): por IP e por código+IP. O espaço de códigos é grande (~5,8e8) e o HMAC fica no servidor.
 export const webLoginIpLimiter = limiter(15 * 60_000, 30);
 export const webLoginCodeLimiter = limiter(15 * 60_000, 8, (req) => `weblogin:${String(req.body?.code ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "")}:${req.ip}`);
+// Link do cliente para ativar a TV: cada tentativa confere a lista no servidor IPTV.
+export const tvLinkLimiter = limiter(10 * 60_000, 25);
 export const pairingResolveLimiter = limiter(60_000, 30);
 export const publicAppReadLimiter = limiter(60_000, 30);
 export const publicAppLinkIpLimiter = limiter(15 * 60_000, 12);

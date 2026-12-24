@@ -19,6 +19,8 @@ import { audit } from "../../shared/audit.js";
 import { alertPartner } from "../notifications/alerts.service.js";
 import * as evo from "./evolution.client.js";
 import { say, wasSentByBot, formatPhone } from "./send.js";
+import { stepsFor, SYSTEMS, systemOf, systemsText } from "./tv-guide.js";
+import { createTvLink, tvLinkFor } from "./tv-link.service.js";
 import * as renew from "./renew.service.js";
 import { appRenewStatusFor } from "./app-renew.service.js";
 import { callPanel, loadGenerator, logRun, note, noIp } from "../revenda-pro/trial-generator.service.js";
@@ -28,9 +30,9 @@ const exec = (sql, replacements = {}) => sequelize.query(sql, { replacements });
 
 export const DEFAULTS = {
   welcome: "Olá{nome}! 👋 Aqui é o atendimento automático da *{revenda}*.",
-  menu: "Escolha uma opção e mande só o número:\n\n1️⃣ Teste grátis\n2️⃣ Como instalar o app\n3️⃣ Falar com atendente\n4️⃣ Encerrar atendimento",
-  install: "📲 *Como instalar o DeltaTV*\n\nNa TV ou no celular, baixe o app na Loja DeltaTV:\nhttps://loja.deltatv.com.br\n\nDepois abra o app, escolha *Código de parceiro* e digite o código, o usuário e a senha que eu te mandar.\n\nPara pedir seu teste, digite *1*.",
-  trial: "✅ *Seu teste grátis está pronto!* ({horas} h)\n\n📺 Abra o app *DeltaTV*, escolha *Código de parceiro* e digite:\n\n🔑 *Código:* {codigo}\n👤 *Usuário:* {usuario}\n🔒 *Senha:* {senha}\n\n⏰ Vale até {fim}.\nNão tem o app? Digite *2*.",
+  menu: "Escolha uma opção e mande só o número:\n\n1️⃣ Teste grátis\n2️⃣ Ativar canais na TV\n3️⃣ Falar com atendente\n4️⃣ Encerrar atendimento",
+  install: "📺 *Vamos pôr os canais na sua TV!*\nEu te ajudo passo a passo.",
+  trial: "✅ *Seu teste grátis está pronto!* ({horas} h)\n⏰ Vale até {fim}.\n\n📺 Digite *2* que eu te ensino a pôr na sua TV, *sem digitar usuário nem senha*.\n\nSe preferir digitar na TV, abra o *DeltaTV*, escolha *Código de parceiro* e use:\n🔑 *Código:* {codigo}\n👤 *Usuário:* {usuario}\n🔒 *Senha:* {senha}",
   trialFail: "Só um instante! 🙂 Já chamei o atendente para liberar o seu teste, ele te responde por aqui.",
   attendant: "👍 Já chamei o atendente. Ele vai te responder por aqui em breve.\n\nSe quiser voltar ao menu, digite *menu*.",
   close: "✅ Atendimento encerrado. Obrigado pelo contato! 😊\n\nQuando precisar de novo, é só mandar *menu*.",
@@ -310,6 +312,7 @@ async function onMessage(bot, data) {
   }
   // No meio da renovação (escolher TV, mandar MAC, escolher plano): a resposta é desse passo. "menu"/"0" volta ao início.
   if (["menu", "0", "voltar", "inicio", "cancelar"].includes(t)) { if (chat.flow) await renew.clearFlow(chat.id); }
+  else if (renew.flowActive(chat) && chat.flow === "tv_system" && await onTvSystem(bot, chat, jid, t, text)) return;
   else if (renew.flowActive(chat) && await renew.onFlowMessage(bot, chat, jid, s, t, text)) return;
 
   const first = (chat.name || name || "").split(" ")[0];
@@ -324,7 +327,7 @@ async function onMessage(bot, data) {
 
   if (t === "5" || /\brenov|\bpagar\b|\bpagamento\b|\bpix\b|mensalidade|assinatura|\bassinar\b|\bcontratar\b/.test(t)) return renew.startRenew(bot, chat, jid, s);
   if (t === "1" || /\bteste\b|\btestar\b|\bgratis\b/.test(t)) return trialFor(bot, chat, jid, s);
-  if (t === "2" || /instal|baixar|\bapp\b|aplicativo|download/.test(t)) return say(bot, jid, s.install);
+  if (t === "2" || /instal|baixar|\bapp\b|aplicativo|download|\bativar\b|(por|colocar|botar|ver|assistir) na (minha )?tv/.test(t)) return askTvSystem(bot, chat, jid, s);
   if (t === "3" || /atendente|humano|pessoa|falar com|suporte|ajuda/.test(t)) {
     await exec(`UPDATE whatsapp_chats SET paused_until = now() + (:h * interval '1 hour'), wants_attendant_at = now() WHERE id = :id`, { id: chat.id, h: pauseHours });
     await say(bot, jid, s.attendant);
@@ -341,6 +344,38 @@ async function onMessage(bot, data) {
   // Menu padrão ganha a opção 5 quando a renovação pelo WhatsApp está ligada (menu personalizado fica como a revenda escreveu).
   const menu = s.menu === DEFAULTS.menu && renew.renewSettings(bot).enabled ? `${s.menu}\n5️⃣ Assinar ou renovar` : s.menu;
   await say(bot, jid, `${intro}${menu}`);
+}
+
+/** Opção 2: "Ativar canais na TV". Pergunta o aparelho e manda o passo a passo dele com o link que sobe a lista. */
+async function askTvSystem(bot, chat, jid, s) {
+  await exec(`UPDATE whatsapp_chats SET flow = 'tv_system', flow_data = NULL, flow_at = now() WHERE id = :id`, { id: chat.id });
+  return say(bot, jid, `${s.install}\n\n*Qual é o seu aparelho?* Mande só o número:\n\n${systemsText()}\n\nPara voltar, digite *menu*.`);
+}
+/** Devolve true se a resposta era desta pergunta. */
+async function onTvSystem(bot, chat, jid, t, raw) {
+  const sys = systemOf(raw);
+  if (!sys) {
+    if (!/^\d+$/.test(t) && !/\btv\b|televis|tcl|semp|philips|aoc/.test(t)) { await renew.clearFlow(chat.id); return false; } // mudou de assunto
+    await say(bot, jid, /^\d+$/.test(t) ? "Não tem esse número na lista 🙂 Mande de 1 a 8, ou *menu* para voltar." : "Essa marca pode ter mais de um sistema 🙂 Quando você liga a TV, aparece *Roku*, *Google TV* ou *Android TV*? Mande o número da lista (se não souber, *8*).");
+    return true;
+  }
+  if (sys.id === "unknown") {
+    await say(bot, jid, "Sem problema! 😊 Olhe o que aparece *quando a TV liga*:\n\n• *Roku* → mande *5*\n• *Google TV* ou *Android TV* → mande *1*\n• *Fire TV* → mande *2*\n• Marca *Samsung* → mande *3*\n• Marca *LG* → mande *4*\n\nContinua com dúvida? Digite *menu* e depois *3* para falar com o atendente.");
+    return true;
+  }
+  const phone = chat.phone || jid.slice(0, 30);
+  const [steps, link] = await Promise.all([stepsFor(sys.id), renew.clientsByPhone(bot.partnerId, phone).then((c) => tvLinkFor({ partnerId: bot.partnerId, phone, jid }, c)).catch((e) => { console.warn("[tv-link] buscar:", e.message); return null; })]);
+  const device = ["android"].includes(sys.id) ? "no celular" : sys.id === "computer" ? "no computador" : "na TV";
+  const list = steps.map((x, i) => `*${i + 1}.* ${x}`).join("\n\n");
+  await say(bot, jid, `📺 *${sys.label}: passo a passo*\n\n${list}\n\n*${steps.length + 1}.* Quando o DeltaTV abrir, vai aparecer um *QR Code* e o *MAC* na tela. Deixe assim.`);
+  if (link?.url) await say(bot, jid, sys.id === "android" // o QR está na tela deste mesmo celular: aqui só dá para digitar
+    ? `👇 *Último passo:* anote o *MAC* que apareceu no DeltaTV, toque neste link e digite ele:\n\n${link.url}\n\nOs canais entram na hora ✨ Volte ao DeltaTV e pronto. O link é só seu, não compartilhe.`
+    : `👇 *Último passo:* com o DeltaTV aberto ${device}, toque neste link aqui no celular e *aponte a câmera para o QR Code* (ou digite o MAC):\n\n${link.url}\n\nOs canais entram na hora ✨ O link é só seu, não compartilhe.`);
+  else if (link?.active) await say(bot, jid, "ℹ️ Você já tem uma TV ativa. Se só reinstalou o app *na mesma TV*, os canais voltam sozinhos.\n\nPara *trocar de TV* ou usar *em mais uma*, digite *menu* e depois *3* para falar com o atendente.");
+  else await say(bot, jid, "Ainda não tenho um acesso liberado para o seu número. Digite *menu* e depois *1* para pegar o teste grátis, ou *3* para falar com o atendente.");
+  // Continua perguntando: quem errou o aparelho manda outro número.
+  await exec(`UPDATE whatsapp_chats SET flow_at = now() WHERE id = :id`, { id: chat.id });
+  return true;
 }
 
 /** Opção 1: gera o teste no painel IPTV e manda código + usuário + senha. */
@@ -384,9 +419,12 @@ async function trialFor(bot, chat, jid, s) {
   await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, phone, clientName: chat.name, source: "whatsapp", status: "ok", username: creds.username });
   const ends = new Date(Date.now() + g.hours * 3600e3);
   const fim = ends.toLocaleString("pt-BR", { timeZone: "America/Fortaleza", hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" }).replace(",", " às");
+  await createTvLink({ partnerId, providerId: g.providerId, phone, jid, username: creds.username, password: creds.password, endsAt: ends }).catch((e) => console.warn("[tv-link] criar:", e.message));
   // Mensagem personalizada sem os dados de acesso: o cliente receberia o teste sem conseguir entrar.
   let trialText = s.trial;
   for (const [k, label] of [["codigo", "🔑 Código"], ["usuario", "👤 Usuário"], ["senha", "🔒 Senha"]]) if (!trialText.includes(`{${k}}`)) trialText += `\n${label}: {${k}}`;
+  // Mensagem personalizada antiga não fala do passo a passo: a dica entra no fim.
+  if (!/\*2\*/.test(trialText)) trialText += "\n\n📺 Quer ajuda para pôr na TV, sem digitar usuário nem senha? Mande *2*.";
   if (renew.renewSettings(bot).enabled && !/\b5\b/.test(trialText)) trialText += "\n\n💳 *Gostou?* Para assinar e continuar com o mesmo acesso, sem trocar nada na TV, digite *5*.";
   await say(bot, jid, fill(trialText, { horas: String(g.hours), codigo: code.code, usuario: creds.username, senha: creds.password, fim }));
   await alertPartner(partnerId, { kind: "whatsapp", severity: "info", title: "Novo teste pelo WhatsApp",

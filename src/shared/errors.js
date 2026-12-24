@@ -82,7 +82,7 @@ export function errorHandler(err, req, res, _next) {
   if (code === "VALIDATION_ERROR" && details) {
     // Só caminhos e mensagens do zod (nunca valores): mostra no terminal qual campo faltou/está inválido.
     console.warn(
-      `[${req.id}] VALIDATION_ERROR ${req.method} ${req.originalUrl.split("?")[0]} -> ${details.map((d) => `${d.path || "(corpo)"}: ${d.message}`).join("; ")}`,
+      `[${req.id}] VALIDATION_ERROR ${req.method} ${req.originalUrl.split("?")[0].replace(/^\/ativar\/[\w-]{22}/, "/ativar/:link")} -> ${details.map((d) => `${d.path || "(corpo)"}: ${d.message}`).join("; ")}`,
     );
   }
   if (status >= 500) {
