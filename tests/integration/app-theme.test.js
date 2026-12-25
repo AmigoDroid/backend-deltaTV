@@ -93,6 +93,14 @@ test("recusa o que não serve: imagem falsa, de outra revenda, enorme e cores il
   assert.equal((await fetch(`${base}/api/v1/client/theme`)).status, 401);
 });
 
+test("cor do cursor: chega ao app, é opcional e precisa aparecer", async () => {
+  const a = await account("reseller"); const t = await tv(a.id);
+  await a.call("PUT", "", theme()); assert.equal((await t.get()).body.theme.colors.cursor, null); // painel antigo, sem o campo
+  const r = await a.call("PUT", "", theme({ colors: { ...theme().colors, cursor: "#edb417" } })); assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((await t.get()).body.theme.colors.cursor, "#EDB417");
+  assert.equal((await a.call("PUT", "", theme({ colors: { ...theme().colors, cursor: "#101020" } }))).status, 422);
+});
+
 test("lê o tamanho de JPEG e WebP", () => {
   const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8, 0x02, 0xd0, 0x05, 0x00]), Buffer.alloc(30)]);
   assert.deepEqual(imageInfo(jpg), { ext: "jpg", width: 1280, height: 720 });

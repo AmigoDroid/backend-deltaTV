@@ -29,9 +29,9 @@ Ordem importante: servidor antes do painel e do app.
   "version": "1a2b3c4d-7",
   "appName": "Minha TV",
   "images": { "logo": "https://.../api/v1/app-theme/files/....png", "background": "https://.../....jpg" },
-  "colors": { "accent": "#0E7490", "background": null, "panel": null, "card": null, "text": null },
+  "colors": { "accent": "#0E7490", "background": null, "panel": null, "card": null, "text": null, "cursor": "#EDB417" },
   "effects": { "blur": 30, "dim": 45, "saturation": 100, "filter": "none", "gradient": "bottom" }
 }
 ```
-`null` = padrão do app. `blur` 0–100 (desvio = blur × 0,4 px numa imagem de 1280 px), `dim` 0–90 (% da cor de fundo por cima),
+`null` = padrão do app; `cursor` (contorno do item escolhido) `null` ou ausente = segue o destaque. `blur` 0–100 (desvio = blur × 0,4 px numa imagem de 1280 px), `dim` 0–90 (% da cor de fundo por cima),
 `saturation` 0–200, `filter` `none|pb|sepia|cor`, `gradient` `none|bottom|left|vignette`. Ordem: desfoque, saturação, filtro, escurecer, degradê.
