@@ -29,3 +29,11 @@ Start parameter (MSX → Configurações → Start Parameter → Setup): host `x
   (confirmação pelo canal ou por `POST /api/v1/msx/commands/:id/ack`).
 - **Vencimento e renovação**: aviso de vencimento da revenda, "Deseja renovar seu pacote hoje?", planos, QR do Pix com
   consulta a cada 4 s e "Cobrar na TV" (a cobrança enviada pela revenda abre direto no QR; nunca por cima do vídeo).
+
+## Tema da revenda ("Personalizar Sistema") — versão 1.26
+- Nome, logo, imagem de fundo, cores, cursor e efeitos vêm do mesmo tema do app Android (`PERSONALIZAR_SISTEMA.md`). Código em `theme.js`.
+- A versão vem em `/api/v1/msx/xtream` (`themeVersion`). Só se for outra a TV chama `/api/v1/client/theme`. O aviso `theme` do canal
+  em tempo real troca com o app aberto, e a versão é conferida de novo quando o canal reconecta. Com vídeo na tela, troca ao sair dele.
+- Tudo fica no `localStorage` (`deltatv-msx-theme-v1`), com o fundo já desfocado e filtrado. O comando "Resetar app" apaga.
+- As cores do tema são o próprio `app.css` com as cores trocadas. Ao criar uma tela, use as cores que já existem nele (tabela em `palette()`).
+- Não muda: o nome e a imagem no menu do Media Station X (`start.json`, `menu.json`), que são os mesmos para todas as TVs.

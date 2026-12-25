@@ -21,6 +21,7 @@ Ordem importante: servidor antes do painel e do app.
 ## Aplicativos (`/api/v1/client`, com o token do aparelho)
 - `GET /xtream` traz `themeVersion`. Diferente da guardada: chame `/theme`. Campo `null` ou ausente: não mexa no tema.
 - `GET /theme?v=<versão guardada>`: `{ version, unchanged: true }` ou `{ version, unchanged: false, theme }`. `theme: null` = visual padrão.
+- MSX (Samsung e LG): já usa este tema (`src/modules/msx/public/theme.js`, versão 1.26).
 - Canal em tempo real: aviso com `topic: "theme"` = consulte `/theme`, com espera sorteada.
 
 ```json

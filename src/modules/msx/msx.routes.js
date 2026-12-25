@@ -15,6 +15,7 @@ import { refreshSession } from "../access/access.service.js";
 import { Device } from "../../db/models/index.js";
 import * as activationService from "../activations/activation.service.js";
 import { xtreamCredentialsOf, probeAccount } from "../xtream/xtream.service.js";
+import { themeVersionFor } from "../app-theme/theme.service.js";
 import { relayXtream } from "./msx-relay.js";
 import { searchCatalog } from "./msx-search.js";
 import { tmdbDetails, tmdbSeason, tmdbImage, allow as tmdbAllow } from "./msx-tmdb.js";
@@ -205,6 +206,7 @@ router.get("/xtream", async (req, res) => {
     username: cred.username,
     password: cred.password,
     expiresAt: req.device.decision.expiresAt,
+    themeVersion: await themeVersionFor(req.device.activation), // tema da revenda: a TV só busca /client/theme se for outra
   });
 });
 

@@ -6,6 +6,16 @@
   var $ = function (id) { return document.getElementById(id); };
   var S = { auth: load(), cfg: null, kind: "movie", screen: "login", pane: "home", cats: [], catId: null, rows: [], shown: 0, mem: {}, series: null, seasons: null, from: "cat", cands: [], ci: 0, req: 0, homeFocus: null, opener: null, back: null, item: null, favTab: "live" };
 
+  /* ---------- tema da revenda (theme.js): versão conferida ao abrir, no aviso "theme" do canal e quando ele reconecta ---------- */
+  var THEME = window.DTVTheme || { name: function () { return "Delta TV"; }, custom: function () { return false; }, check: function () { return Promise.resolve(false); }, paint: function () {} }, THEMED = { due: false, at: 0, t: null };
+  function askTheme(v) { return call("/theme?v=" + encodeURIComponent(v), { base: CLIENT }); }
+  function checkTheme(version) {
+    /* com vídeo na tela espera sair dele: preparar a imagem de fundo pode travar uma TV fraca por um instante */
+    if (S.screen === "player") { THEMED.due = true; return Promise.resolve(false); }
+    THEMED.due = false; THEMED.at = Date.now(); return THEME.check(version, askTheme);
+  }
+  function themeSoon(ms) { clearTimeout(THEMED.t); THEMED.t = setTimeout(function () { if (logged()) checkTheme(null); }, ms); }
+
   /* ---------- utilidades ---------- */
   function load() { try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch (_) { return null; } }
   function save(v) { S.auth = v; if (!v) S.failedSaved = false; try { if (v) localStorage.setItem(KEY, JSON.stringify(v)); else localStorage.removeItem(KEY); } catch (_) {} }
@@ -246,7 +256,7 @@
 
   /* ---------- telas ---------- */
   var SCREENS = ["login", "main", "cat", "live", "player"];
-  function show(id) { if (S.screen === "main" && id !== "main") S.homeFocus = document.activeElement; S.screen = id; $("confirm").classList.add("hidden"); $("ov").classList.add("hidden"); SCREENS.forEach(function (n) { $(n).classList.toggle("hidden", n !== id); }); fit.w = 0; fit(); if (id !== "player" && id !== "login") setTimeout(pumpNotices, 800); }
+  function show(id) { if (id !== "player" && THEMED.due) themeSoon(400); if (S.screen === "main" && id !== "main") S.homeFocus = document.activeElement; S.screen = id; $("confirm").classList.add("hidden"); $("ov").classList.add("hidden"); SCREENS.forEach(function (n) { $(n).classList.toggle("hidden", n !== id); }); fit.w = 0; fit(); if (id !== "player" && id !== "login") setTimeout(pumpNotices, 800); }
   /* tela deitada: mesmo desenho 1280x720, esticado para a proporção real (sem faixas pretas).
      Tela em pé ou quase quadrada: layout "compact" com 480 de largura. */
   function fit() {
@@ -281,8 +291,9 @@
       b.onclick = function () { if (n[0] === "home") focusSoon(homeFirst()); else if (n[0] === "search") openSearch(); else if (n[0] === "fav") openFavs(); else if (n[0] === "gear") setPane("settings"); else openKind(n[0]); };
       box.appendChild(b);
     });
-    $("side-foot").textContent = "Delta TV v" + APPV + " • Não vendemos conteúdo";
+    sideFoot();
   }
+  function sideFoot() { $("side-foot").textContent = THEME.name() + " v" + APPV + " • Não vendemos conteúdo"; }
   function setPane(p) {
     var wasMain = S.screen === "main", from = S.homeFocus;
     if (wasMain && S.pane === "home" && p !== "home") from = S.homeFocus = document.activeElement;
@@ -1067,13 +1078,15 @@
   function rtSend(o) { if (RT.ws && RT.authed) { try { RT.ws.send(JSON.stringify(o)); return true; } catch (_) {} } return false; }
   function rtHttp(on) {
     RT.http = on; clearInterval(RT.poll);
-    if (on) RT.poll = setInterval(function () { if (logged()) call("/commands").then(function (d) { (d && d.commands || []).forEach(runCmd); }).catch(function () {}); else if (S.screen === "login") pairPoll(); }, 60000);
+    if (on) RT.poll = setInterval(function () { if (logged() && Date.now() - THEMED.at > 600000) checkTheme(null); if (logged()) call("/commands").then(function (d) { (d && d.commands || []).forEach(runCmd); }).catch(function () {}); else if (S.screen === "login") pairPoll(); }, 60000);
   }
   function logged() { return !!(S.auth && S.auth.accessToken) && S.screen !== "login"; }
   function rtMsg(m) {
     if (m.type === "ready") {
       RT.authed = true; RT.fails = 0; rtHttp(false);
       rtPaint("on", "WebSocket conectado · canal do MAC ativo desde " + rtWhen());
+      /* o canal caiu e voltou: um aviso de tema pode ter se perdido no meio */
+      if (logged() && Date.now() - THEMED.at > 60000) themeSoon(3000 + Math.random() * 12000);
       clearInterval(RT.beat); RT.beat = setInterval(function () { rtSend({ type: "heartbeat" }); }, 45000);
       return;
     }
@@ -1091,6 +1104,7 @@
     }
     if (/^dns-/.test(t) && S.screen === "login" && S.failedSaved) { clearTimeout(RT.again); RT.again = setTimeout(resume, 1500); return; }
     if (!logged()) return;
+    if (t === "theme") { themeSoon(2000 + Math.random() * 10000); return; }
     if (t === "expiry-notice") { setTimeout(checkNotices, targeted ? 500 + Math.random() * 1100 : 3000 + Math.random() * 24000); return; }
     if (t === "renew-charge") { checkNotices(true); return; }
     if (/^dns-/.test(t)) { if (t === "dns-emergency" && m.message) showMsg("Atualização de servidor", m.message); connect().catch(function () {}); }
@@ -1114,7 +1128,7 @@
     if (!cmd || !cmd.id) return;
     if (k === "show-message" || k === "test-expiry-notice") {
       var txt = String(pl.text || ""); if (!txt || txt.length > 180) { ack(cmd, "refused", "MESSAGE_INVALID"); return; }
-      showMsg(k === "test-expiry-notice" ? "TESTE - Aviso de vencimento" : "Mensagem DeltaTV", txt); ack(cmd, "executed"); return;
+      showMsg(k === "test-expiry-notice" ? "TESTE - Aviso de vencimento" : THEME.custom() ? "Mensagem " + THEME.name() : "Mensagem DeltaTV", txt); ack(cmd, "executed"); return;
     }
     if (k === "refresh-catalog" || k === "clear-cache") {
       S.mem = {}; if (paintShelves) paintShelves.key = null; TM.mem = {}; TM.season = {};
@@ -1264,7 +1278,11 @@
   }
   function openMain() {
     boot(true); buildTiles(); buildHome();
-    return connect().then(function () { boot(false); setPane("home"); afterMain(); }, function (e) { boot(false); throw e; });
+    return connect().then(function () {
+      /* tema novo: espera até 6 s para já abrir com ele; se demorar, abre com o atual e troca quando chegar */
+      var limit = new Promise(function (ok) { setTimeout(ok, 6000); });
+      return Promise.race([checkTheme(S.cfg.themeVersion == null ? undefined : S.cfg.themeVersion), limit]);
+    }).then(function () { boot(false); setPane("home"); afterMain(); }, function (e) { boot(false); throw e; });
   }
   /* depois de abrir: canal em tempo real pelo MAC, marca da TV no painel e avisos (vencimento / renovação) */
   function afterMain() {
@@ -1340,7 +1358,7 @@
     $("confirm-t").textContent = title; $("confirm-msg").textContent = msg; $("stay").textContent = no; $("leave").textContent = yes;
     $("confirm").classList.remove("hidden"); focusSoon($("stay"));
   }
-  function askExit() { ask("Sair do DeltaTV?", "", "Continuar assistindo", "Sair", exitToMsx); }
+  function askExit() { ask("Sair do " + (THEME.custom() ? THEME.name() : "DeltaTV") + "?", "", "Continuar assistindo", "Sair", exitToMsx); }
   /* Configurações (mesmo formato do app Roku): menu à esquerda, cartão à direita. Nunca mostra a senha. */
   var ST = ["Minha conta", "Conteúdo", "Dispositivo", "TMDB", "Rede", "Sobre"], stAt = 0, stBuilt = false;
   function stShow(i) {
@@ -1358,7 +1376,7 @@
     });
     $("abVer").textContent = "Versão " + APPV;
   }
-  var APPV = "1.25.6";
+  var APPV = "1.26.0";
   function listInfo() { stBuild(); stShow(stAt); }
   function dash(v) { return v == null || v === "" ? "Não informado" : String(v); }
   function stAccount() {
@@ -1514,6 +1532,7 @@
       else toLogin();
     } catch (e) { started = false; deviceId(); try { save(null); toLogin(e && e.message); } catch (_) {} }
   }
+  if (window.DTVTheme) { THEME.onpaint = sideFoot; THEME.paint(); }
   identity().then(start, start);
   setTimeout(start, 12000); /* segurança extra: qualquer falha inesperada não prende a tela */
 })();

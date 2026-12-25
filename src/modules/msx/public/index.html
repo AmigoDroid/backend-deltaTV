@@ -8,7 +8,9 @@
   <meta name="theme-color" content="#090b14">
   <title>DeltaTV MSX</title>
   <link rel="icon" href="/img/delta-icon.png">
-  <link rel="stylesheet" href="/app.css?v=1.25.6">
+  <link rel="stylesheet" href="/app.css?v=1.26.0">
+  <!-- tema da revenda: depois do app.css e antes da tela, para a TV já abrir com as cores e a logo guardadas -->
+  <script src="/theme.js?v=1.26.0"></script>
 </head>
 <body>
 <div id="stage">
@@ -88,7 +90,7 @@
           <p class="hintp">O teste mede o tempo de resposta do servidor e do provedor. A reprodução do vídeo é feita direto do provedor.</p></div>
         <div class="stp" id="stp-5"><div class="card">
           <p id="abTitle" class="big">Delta TV</p><p id="abVer" class="line"></p>
-          <p class="line">O Delta TV é apenas um reprodutor. Não fornecemos, não hospedamos e não vendemos conteúdo. Use somente listas que você tem direito de acessar.</p>
+          <p id="abNote" class="line">O Delta TV é apenas um reprodutor. Não fornecemos, não hospedamos e não vendemos conteúdo. Use somente listas que você tem direito de acessar.</p>
         </div>
           <p class="tag pad">CRÉDITOS DE METADADOS: TMDB</p><p class="hintp">This product uses the TMDB API but is not endorsed or certified by TMDB. https://www.themoviedb.org</p>
           <button id="exit-msx" class="btn f" type="button">Voltar ao MSX</button></div>
@@ -160,6 +162,6 @@
 </div>
 <script src="/vendor/hls.min.js"></script>
 <script src="/vendor/mpegts.min.js"></script>
-<script src="/app.js?v=1.25.6"></script>
+<script src="/app.js?v=1.26.0"></script>
 </body>
 </html>
