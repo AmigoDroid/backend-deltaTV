@@ -3,7 +3,7 @@ import { AppError } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { broadcastDeviceHint } from "../../realtime/device-channel.js";
 import { colorProblem, DEFAULT_COLORS, DEFAULT_CONFIG, FILTERS, GRADIENTS } from "./theme.schema.js";
-import { fileUrl, removeImage, storeImage } from "./theme.storage.js";
+import { fileUrl, removeImage, removeLooseFiles, storeImage } from "./theme.storage.js";
 
 /**
  * "Personalizar Sistema": tema dos aplicativos por revenda. Como na marca do painel, quem não tem tema próprio usa o da
@@ -14,6 +14,8 @@ import { fileUrl, removeImage, storeImage } from "./theme.storage.js";
  */
 export const NO_THEME = "0";
 const DAILY_UPLOADS = 40;
+/** Condição SQL (tabela com o apelido t): o tema anterior ainda está no prazo de 30 dias. */
+const RESTORABLE = "t.previous_at > now() - interval '30 days'";
 const q = (sql, replacements = {}, transaction) => sequelize.query(sql, { replacements, type: "SELECT", transaction });
 const versionOf = (row) => (row ? `${String(row.partnerId).slice(0, 8)}-${row.version}` : NO_THEME);
 
@@ -54,13 +56,15 @@ export async function themeForDevice(activation, known) {
 }
 
 export async function themeSettings(partnerId) {
-  const [own] = await q(`SELECT config, enabled, version, updated_at AS "updatedAt" FROM app_themes WHERE partner_id = :partnerId`, { partnerId });
+  const [own] = await q(`SELECT config, enabled, version, updated_at AS "updatedAt",
+      CASE WHEN ${RESTORABLE} THEN previous END AS previous, previous_at AS "previousAt" FROM app_themes t WHERE partner_id = :partnerId`, { partnerId });
   const row = await effectiveRow(partnerId);
   const config = complete(own?.enabled ? own.config : {});
   return {
     active: !!own?.enabled, config, version: versionOf(row), updatedAt: own?.enabled ? own.updatedAt : null,
     images: { logo: fileUrl(config.logo), background: fileUrl(config.background) },
     from: !row ? "default" : row.depth === 0 ? "own" : "upline", fromName: row?.depth > 0 ? row.partnerName : null,
+    previous: own?.previous ? { appName: own.previous.appName || null, at: own.previousAt } : null, // tema que pode ser restaurado
     defaults: { colors: DEFAULT_COLORS, effects: DEFAULT_CONFIG.effects }, filters: FILTERS, gradients: GRADIENTS,
   };
 }
@@ -86,21 +90,34 @@ async function assertOwnImages(partnerId, config, transaction) {
   }
 }
 
-/** Apaga as imagens que saíram do tema há mais de um dia (um app pode estar baixando a anterior agora). */
-async function sweep(partnerId, config) {
-  const keep = [config?.logo, config?.background].filter(Boolean);
-  const old = await q(`SELECT name FROM app_theme_files WHERE partner_id = :partnerId AND created_at < now() - interval '1 day' AND name NOT IN (:keep)`,
-    { partnerId, keep: keep.length ? keep : [""] });
-  for (const { name } of old) {
-    await sequelize.query(`DELETE FROM app_theme_files WHERE name = :name`, { replacements: { name } });
-    await removeImage(name);
-  }
+/**
+ * Apaga as imagens enviadas há mais de um dia que nenhum tema usa (nem o atual, nem o anterior ainda restaurável). O dia de
+ * espera protege quem enviou e ainda não salvou. Sem `partnerId`, vale para todas as revendas.
+ */
+async function sweep(partnerId = null) {
+  const [gone] = await sequelize.query(`DELETE FROM app_theme_files f
+    WHERE f.created_at < now() - interval '1 day' AND (CAST(:partnerId AS uuid) IS NULL OR f.partner_id = CAST(:partnerId AS uuid))
+      AND NOT EXISTS (SELECT 1 FROM app_themes t WHERE t.partner_id = f.partner_id AND (
+        f.name IN (t.config->>'logo', t.config->>'background')
+        OR (${RESTORABLE} AND f.name IN (t.previous->>'logo', t.previous->>'background'))))
+    RETURNING f.name`, { replacements: { partnerId } });
+  for (const { name } of gone) await removeImage(name);
+  return gone.length;
 }
 
-async function changed(partnerId, config) {
+/** Limpeza diária: imagens sem uso de todas as revendas, temas anteriores vencidos e arquivos soltos na pasta. */
+export async function cleanupThemes() {
+  await sequelize.query(`UPDATE app_themes t SET previous = NULL, previous_at = NULL WHERE t.previous IS NOT NULL AND NOT (${RESTORABLE})`);
+  const images = await sweep();
+  // Revenda excluída leva os registros junto; o arquivo dela sobra na pasta.
+  const known = new Set((await q("SELECT name FROM app_theme_files")).map((r) => r.name));
+  return { images, loose: await removeLooseFiles(known) };
+}
+
+async function changed(partnerId) {
   // Só avisa; quem busca o tema é o app. O alcance (esta revenda e as de baixo) é o do canal dos aparelhos.
   broadcastDeviceHint({ topic: "theme", partnerId });
-  await sweep(partnerId, config).catch((e) => console.warn("[app-theme] limpeza:", e.message));
+  await sweep(partnerId).catch((e) => console.warn("[app-theme] limpeza:", e.message));
   return themeSettings(partnerId);
 }
 
@@ -110,17 +127,29 @@ export async function saveTheme(partnerId, config, actor) {
   await sequelize.transaction(async (transaction) => {
     await assertOwnImages(partnerId, config, transaction);
     await sequelize.query(`INSERT INTO app_themes (partner_id, config, version, enabled) VALUES (:partnerId, CAST(:config AS jsonb), 1, true)
-      ON CONFLICT (partner_id) DO UPDATE SET config = EXCLUDED.config, version = app_themes.version + 1, enabled = true, updated_at = now()`,
+      ON CONFLICT (partner_id) DO UPDATE SET config = EXCLUDED.config, version = app_themes.version + 1, enabled = true, updated_at = now(),
+        previous = CASE WHEN app_themes.enabled AND app_themes.config <> EXCLUDED.config THEN app_themes.config ELSE app_themes.previous END,
+        previous_at = CASE WHEN app_themes.enabled AND app_themes.config <> EXCLUDED.config THEN now() ELSE app_themes.previous_at END`,
     { replacements: { partnerId, config: JSON.stringify(config) }, transaction });
   });
   await audit({ actor, action: "revenda.app-theme.save", entityType: "partner", entityId: partnerId, metadata: { appName: config.appName } }).catch(() => null);
-  return changed(partnerId, config);
+  return changed(partnerId);
 }
 
 /** Volta ao padrão (ou ao tema da revenda de cima, se houver). A versão continua subindo para os apps perceberem. */
 export async function resetTheme(partnerId, actor) {
-  await sequelize.query(`UPDATE app_themes SET enabled = false, config = '{}'::jsonb, version = version + 1, updated_at = now() WHERE partner_id = :partnerId AND enabled`,
+  await sequelize.query(`UPDATE app_themes SET enabled = false, previous = config, previous_at = now(), config = '{}'::jsonb, version = version + 1, updated_at = now() WHERE partner_id = :partnerId AND enabled`,
     { replacements: { partnerId } });
   await audit({ actor, action: "revenda.app-theme.reset", entityType: "partner", entityId: partnerId }).catch(() => null);
-  return changed(partnerId, null);
+  return changed(partnerId);
+}
+
+/** Troca o tema atual pelo anterior. O atual vira o anterior: tocar de novo desfaz. */
+export async function restoreTheme(partnerId, actor) {
+  const [rows] = await sequelize.query(`UPDATE app_themes t SET config = t.previous, enabled = true, version = t.version + 1, updated_at = now(),
+      previous = CASE WHEN t.enabled THEN t.config END, previous_at = CASE WHEN t.enabled THEN now() END
+    WHERE t.partner_id = :partnerId AND t.previous IS NOT NULL AND ${RESTORABLE} RETURNING t.version`, { replacements: { partnerId } });
+  if (!rows.length) throw new AppError(404, "THEME_PREVIOUS", "Não há tema anterior para restaurar. Ele fica guardado por 30 dias.");
+  await audit({ actor, action: "revenda.app-theme.restore", entityType: "partner", entityId: partnerId }).catch(() => null);
+  return changed(partnerId);
 }

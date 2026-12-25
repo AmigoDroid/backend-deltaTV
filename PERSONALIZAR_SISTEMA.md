@@ -4,7 +4,7 @@ Cada revenda do Revenda Pro define nome, logo, imagem de fundo, cores e efeitos 
 Quem não tem tema usa o da revenda de cima mais próxima; sem nenhum, o visual padrão.
 
 ## Instalação
-1. Backup do banco. `npm run db:migrate` (migração `20270121000031`: só cria duas tabelas) e reinicie a API.
+1. Backup do banco. `npm run db:migrate` (migração `20270121000031`: só cria duas tabelas; `20270121000032`: duas colunas) e reinicie a API.
 2. Imagens: `<backend>/storage/app-themes`, ou outra pasta em `APP_THEME_DIR`. Inclua no backup.
 3. Publique o painel Revenda Pro. Depois, o app 0.63 na loja. Versões antigas do app ignoram o tema.
 
@@ -17,6 +17,11 @@ Ordem importante: servidor antes do painel e do app.
 | POST /images/logo · /images/background | Envia a imagem (corpo cru, `application/octet-stream`, até 2 MB) e devolve `name` e `url` |
 | PUT / | Salva: `appName`, `logo`, `background` (nomes devolvidos acima), `colors`, `effects` |
 | DELETE / | Volta ao padrão |
+| POST /restore | Troca o tema atual pelo anterior (guardado por 30 dias) |
+
+## Limpeza das imagens
+Uma vez por dia (e 2 min depois de a API iniciar), o servidor apaga as imagens enviadas há mais de 1 dia que não estão no tema atual
+nem no anterior ainda restaurável. Precisa de `ENABLE_SCHEDULER=true` (padrão).
 
 ## Aplicativos (`/api/v1/client`, com o token do aparelho)
 - `GET /xtream` traz `themeVersion`. Diferente da guardada: chame `/theme`. Campo `null` ou ausente: não mexa no tema.

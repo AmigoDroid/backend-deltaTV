@@ -72,6 +72,12 @@ export function startScheduler() {
   const usageCleanup=()=>cleanupUsage().catch(e=>console.warn('[portal-usage] retenção:',e.message));
   after(usageCleanup,50_000);
   every(usageCleanup,24*60*60*1000);
+  // Tema dos apps: apaga uma vez por dia as imagens que nenhum tema usa mais.
+  const themeCleanup=()=>import("../modules/app-theme/theme.service.js").then((m)=>m.cleanupThemes())
+    .then((r)=>{if(r.images||r.loose)console.log(`[jobs] temas: ${r.images} imagens sem uso e ${r.loose} arquivos soltos apagados`);})
+    .catch(e=>console.warn('[jobs] limpeza de temas:',e.message));
+  after(themeCleanup,120_000);
+  every(themeCleanup,24*60*60*1000);
   startMailWorker(); // fila de e-mails (só age se SMTP_HOST/MAIL_FROM estiverem definidos)
   return () => {stopped=true;for(const handle of timers){clearInterval(handle);clearTimeout(handle);}};
 }

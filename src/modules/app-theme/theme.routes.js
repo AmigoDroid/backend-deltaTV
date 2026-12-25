@@ -18,6 +18,7 @@ themePanel.use((_req, res, next) => { res.set("Cache-Control", "no-store"); next
 themePanel.get("/", async (req, res) => res.json(await svc.themeSettings(req.user.partnerId)));
 themePanel.put("/", stockWriteLimiter, validate({ body: themeBody }), async (req, res) => res.json(await svc.saveTheme(req.user.partnerId, req.valid.body, actorOf(req))));
 themePanel.delete("/", stockWriteLimiter, async (req, res) => res.json(await svc.resetTheme(req.user.partnerId, actorOf(req))));
+themePanel.post("/restore", stockWriteLimiter, async (req, res) => res.json(await svc.restoreTheme(req.user.partnerId, actorOf(req))));
 // Imagem: corpo cru (application/octet-stream), sem multipart.
 themePanel.post("/images/:kind", stockWriteLimiter, validate({ params: z.object({ kind: z.enum(["logo", "background"]) }) }),
   (req, res, next) => express.raw({ type: "application/octet-stream", limit: MAX_BYTES })(req, res, (err) =>

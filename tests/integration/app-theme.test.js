@@ -2,7 +2,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { deflateSync, crc32 } from "node:zlib";
@@ -15,7 +15,7 @@ const { sequelize } = await import("../../src/db/sequelize.js");
 const { hashPassword } = await import("../../src/shared/crypto.js");
 const { issueSession } = await import("../../src/modules/access/access.service.js");
 const { imageInfo } = await import("../../src/modules/app-theme/theme.storage.js");
-const { themeVersionFor } = await import("../../src/modules/app-theme/theme.service.js");
+const { themeVersionFor, cleanupThemes } = await import("../../src/modules/app-theme/theme.service.js");
 const sql = async (t, replacements = {}) => (await sequelize.query(t, { replacements }))[0];
 const password = "Only-for-local-tests-2026!"; let server; let base;
 
@@ -99,6 +99,30 @@ test("cor do cursor: chega ao app, é opcional e precisa aparecer", async () => 
   const r = await a.call("PUT", "", theme({ colors: { ...theme().colors, cursor: "#edb417" } })); assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal((await t.get()).body.theme.colors.cursor, "#EDB417");
   assert.equal((await a.call("PUT", "", theme({ colors: { ...theme().colors, cursor: "#101020" } }))).status, 422);
+});
+
+test("tema anterior: restaura, desfaz, vence em 30 dias; a limpeza só apaga o que ninguém usa", async () => {
+  const a = await account("reseller"); const other = await account("reseller"); const t = await tv(a.id);
+  const up = async (acc) => (await acc.call("POST", "/images/logo", png(60, 60))).body.name;
+  const has = (n) => existsSync(path.join(dir, n));
+  assert.equal((await a.call("POST", "/restore")).status, 404);
+  const [one, two, unused, fresh, others] = [await up(a), await up(a), await up(a), await up(a), await up(other)];
+  await other.call("PUT", "", theme({ logo: others }));
+  await a.call("PUT", "", theme({ appName: "Um", logo: one }));
+  let r = await a.call("PUT", "", theme({ appName: "Dois", logo: two })); assert.equal(r.body.previous.appName, "Um");
+  r = await a.call("PUT", "", theme({ appName: "Dois", logo: two })); assert.equal(r.body.previous.appName, "Um"); // salvar igual não perde o anterior
+  await sql(`UPDATE app_theme_files SET created_at = now() - interval '2 days' WHERE name IN (:n)`, { n: [one, two, unused, others] });
+  const loose = `${"b".repeat(24)}.png`; writeFileSync(path.join(dir, loose), "x"); utimesSync(path.join(dir, loose), 1, 1);
+  let c = await cleanupThemes(); assert.ok(c.images >= 1 && c.loose === 1, JSON.stringify(c));
+  assert.deepEqual([one, two, unused, fresh, others, loose].map(has), [true, true, false, true, true, false]);
+  const v = (await t.get()).body.version;
+  r = await a.call("POST", "/restore"); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual([r.body.config.appName, r.body.previous.appName], ["Um", "Dois"]);
+  const now = (await t.get(v)).body; assert.equal(now.unchanged, false); assert.equal(now.theme.appName, "Um");
+  await a.call("DELETE", ""); assert.equal((await t.get()).body.theme, null);
+  r = await a.call("POST", "/restore"); assert.equal(r.body.config.logo, one); assert.equal(r.body.previous, null); assert.equal(r.body.active, true);
+  await a.call("DELETE", ""); await sql(`UPDATE app_themes SET previous_at = now() - interval '31 days' WHERE partner_id = :id`, { id: a.id });
+  assert.equal((await a.call("GET", "")).body.previous, null); assert.equal((await a.call("POST", "/restore")).status, 404);
+  await cleanupThemes(); assert.deepEqual([one, two, fresh, others].map(has), [false, false, true, true]);
 });
 
 test("lê o tamanho de JPEG e WebP", () => {
