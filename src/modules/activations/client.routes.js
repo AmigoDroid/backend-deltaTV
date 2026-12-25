@@ -25,6 +25,7 @@ import { requireDevice } from "../access/access.middleware.js";
 import { refreshSession, playTokenFor } from "../access/access.service.js";
 import { env } from "../../config/env.js";
 import { xtreamConfigFor, hasXtreamSource } from "../xtream/xtream.service.js";
+import { themeForDevice, themeVersionFor } from "../app-theme/theme.service.js";
 import * as deviceAccess from "../devices/device-access.service.js";
 import * as svc from "./activation.service.js";
 import * as deviceConfig from "../devices/registration.service.js";
@@ -307,8 +308,16 @@ router.get("/resources", requireDevice(), async (req, res) => {
 router.get("/xtream", requireDevice(), async (req, res) => {
   res.set("Cache-Control", "no-store").json({
     ...(await xtreamConfigFor(req.device.activation, { sessionId: req.device.session.id })),
+    // O app compara com o tema guardado no aparelho e só busca /theme se for outra.
+    themeVersion: await themeVersionFor(req.device.activation),
     expiresAt: req.device.decision.expiresAt,
   });
+});
+
+// Tema do app ("Personalizar Sistema" da revenda). ?v= é a versão guardada no aparelho: se for a mesma, a resposta é curta.
+// Vale também com o acesso vencido: a tela de renovação continua com a cara da revenda.
+router.get("/theme", requireDevice("device", { enforce: false }), validate({ query: z.object({ v: z.string().max(40).optional() }) }), async (req, res) => {
+  res.set("Cache-Control", "no-store").json(await themeForDevice(req.device.activation, req.valid.query.v));
 });
 
 // Chave de 6 dígitos para o acesso por MAC + chave (/api/v1/device-access). Exige sessão válida da TV: só quem já tem acesso gera a chave.

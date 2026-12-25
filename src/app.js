@@ -23,6 +23,7 @@ import adminRoutes from "./modules/admin.routes.js";
 import clientRoutes from "./modules/activations/client.routes.js";
 import portalRoutes from "./modules/portal/portal.routes.js";
 import revendaRoutes from "./modules/revenda-pro/revenda-pro.routes.js";
+import { themeFiles } from "./modules/app-theme/theme.routes.js";
 import { brandLogo } from "./modules/revenda-pro/brand.service.js";
 import { revendaProWebhooks } from "./modules/revenda-pro/network.routes.js";
 import webhookRoutes from "./modules/billing/webhook.routes.js";
@@ -127,6 +128,8 @@ export function createApp() {
   // Loja Delta TV: imagens e pacotes públicos (sem login).
   app.use("/loja-arquivos", storeImages);
   app.use("/loja-dl", storeFiles);
+  // Imagens do tema dos apps ("Personalizar Sistema"): públicas, com cache longo (o nome muda a cada envio).
+  app.use("/api/v1/app-theme/files", themeFiles);
 
   // Sessões de players white-label têm limite próprio por token (não por IP público compartilhado).
   app.use("/api/v1/player-apps", whiteLabelPublic);

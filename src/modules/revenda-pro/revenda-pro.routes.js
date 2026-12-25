@@ -38,6 +38,7 @@ import * as appRenew from "../whatsapp/app-renew.service.js";
 import * as tickets from "./tickets.service.js";
 import * as invites from "./invite.service.js";
 import * as brand from "./brand.service.js";
+import { themePanel } from "../app-theme/theme.routes.js";
 import * as reseller from "../devices/reseller-devices.service.js";
 import * as upline from "./upline.service.js";
 import { broadcastRouter } from "../broadcast/broadcast.routes.js";
@@ -249,6 +250,8 @@ router.put("/brand", stockWriteLimiter, validate({ body: z.object({
   color: z.enum(brand.BRAND_COLORS).nullable().optional(),
   logo: z.string().max(160_000).nullable().optional() }).strict() }),
 async (req, res) => noStore(res).json(await brand.saveBrand(req.user.partnerId, req.valid.body, actorOf(req))));
+/* "Personalizar Sistema": tema dos aplicativos (nome, logo, fundo, cores e efeitos). */
+router.use("/app-theme", themePanel);
 router.post("/invite/rotate", stockWriteLimiter, noImpersonation,
   async (req, res) => noStore(res).json(await invites.rotateInviteLink(req.user.partnerId, actorOf(req))));
 router.post("/resellers/:id/transfer-credits", stockWriteLimiter, noImpersonation,
