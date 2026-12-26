@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { AppError, notFound } from "../../shared/errors.js";
+import { AppError } from "../../shared/errors.js";
 import { validate } from "../../shared/validate.js";
 import { pageQuery } from "../../shared/pagination.js";
 import * as svc from "./finance-report.service.js";
@@ -9,22 +9,20 @@ const period = { from: z.iso.date(), to: z.iso.date() };
 const ordered = (s) => s.refine((v) => !v.from || !v.to || v.from <= v.to, { message: "A data inicial precisa vir antes da final.", path: ["to"] });
 const text = z.string().trim().max(80).optional();
 const filters = { from: period.from.optional(), to: period.to.optional(), flow: z.enum(svc.FLOWS).optional(), category: z.string().regex(/^[a-z_]{2,20}$/).optional(), method: z.string().max(30).optional(),
-  status: z.enum(["paid", "refunded"]).optional(), payer: z.string().max(200).optional(), q: text };
+  status: z.enum(["paid", "refunded"]).optional(), q: text };
+const lines = { ...filters, kind: z.enum(svc.KINDS).optional(), person: z.string().regex(/^([pa]:[0-9a-f-]{36}|n:.{1,190})$/).optional() };
 const EXPORT_MAX = 20_000;
 
 /** As mesmas consultas para os dois lados. `scope` devolve de quem é a visão: o Admin, ou nulo para a DeltaTV. */
 function reports(router, scope, extra = {}) {
   router.get("/overview", validate({ query: ordered(z.object({ ...period, ...extra })) }), async (req, res) => res.json(await svc.overview(scope(req), req.valid.query)));
   router.get("/months", validate({ query: z.object(extra) }), async (req, res) => res.json({ data: await svc.monthly(scope(req)) }));
-  router.get("/entries", validate({ query: ordered(z.object({ ...pageQuery, ...filters, ...extra })) }), async (req, res) => { const { adminId: _, ...q } = req.valid.query; res.json(await svc.entries(scope(req), q)); });
-  router.get("/export", validate({ query: ordered(z.object({ ...filters, ...extra })) }), async (req, res) => {
-    const { adminId: _, ...q } = req.valid.query; const out = await svc.entries(scope(req), { ...q, page: 1, pageSize: EXPORT_MAX });
+  router.get("/statement", validate({ query: ordered(z.object({ ...pageQuery, ...lines, ...extra })) }), async (req, res) => { const { adminId: _, ...q } = req.valid.query; res.json(await svc.statement(scope(req), q)); });
+  router.get("/export", validate({ query: ordered(z.object({ ...lines, ...extra })) }), async (req, res) => {
+    const { adminId: _, ...q } = req.valid.query; const out = await svc.statement(scope(req), { ...q, page: 1, pageSize: EXPORT_MAX });
     res.json({ data: out.data, total: out.meta.total, truncated: out.meta.total > EXPORT_MAX });
   });
   router.get("/payers", validate({ query: ordered(z.object({ ...pageQuery, ...filters, ...extra })) }), async (req, res) => { const { adminId: _, ...q } = req.valid.query; res.json(await svc.payers(scope(req), q)); });
-  router.get("/payer", validate({ query: z.object({ key: z.string().min(3).max(200), ...extra }) }), async (req, res) => {
-    const found = await svc.payer(scope(req), req.valid.query.key); if (!found) throw notFound("Pagador"); res.json(found);
-  });
   router.get("/credits", validate({ query: ordered(z.object({ ...pageQuery, ...period, q: text, ...extra })) }), async (req, res) => { const { adminId: _, ...q } = req.valid.query; res.json(await svc.credits(scope(req), q)); });
   return router;
 }

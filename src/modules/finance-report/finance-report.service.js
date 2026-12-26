@@ -39,7 +39,7 @@ let running = null; let last = 0;
 const FRESH_MS = process.env.NODE_ENV === "test" ? 0 : 5_000; // a tela pede vários quadros de uma vez: uma atualização serve a todos
 async function fresh() {
   if (Date.now() - last < FRESH_MS) return;
-  running ||= sync().then(() => { last = Date.now(); }).catch((e) => console.error("[finance-report] atualização falhou:", e.message)).finally(() => { running = null; });
+  running ||= keepBook().then(() => { last = Date.now(); }).catch((e) => console.error("[finance-report] atualização falhou:", e.message)).finally(() => { running = null; });
   await running;
 }
 /** Conta apagada de vez: o pagamento fica (nome, valor e data), sem e-mail e sem ligação com o cadastro. */
@@ -113,17 +113,16 @@ async function pending(adminId) {
 export async function overview(adminId, { from, to }) {
   await fresh();
   const period = { from, to }; const previous = previousPeriod(from, to); const p = where({ from, to, flow: "in" }); const params = { adminId, ...p.params }; const V = viewOf(adminId);
-  const [now, before, categories, methods, days, top, wait, admins] = await Promise.all([
+  const [now, before, categories, methods, top, wait, admins] = await Promise.all([
     totals(adminId, period), totals(adminId, previous),
     select(`SELECT e.category, ${SUM} AS amount, ${COUNT} AS count, COALESCE(sum(e.credits) ${PAID}, 0)::int AS credits FROM ${V} e WHERE ${p.sql} AND e.status = 'paid' GROUP BY 1 ORDER BY 2 DESC`, params),
     select(`SELECT e.method, ${SUM} AS amount, ${COUNT} AS count FROM ${V} e WHERE ${p.sql} AND e.status = 'paid' GROUP BY 1 ORDER BY 2 DESC`, params),
-    select(`SELECT to_char(${LOCAL}, 'YYYY-MM-DD') AS day, ${SUM} AS amount, ${COUNT} AS count FROM ${V} e WHERE ${p.sql} AND e.status = 'paid' GROUP BY 1 ORDER BY 1`, params),
     select(`SELECT e.payer AS key, (array_agg(e.payer_name ORDER BY e.paid_at DESC))[1] AS name, ${SUM} AS amount, ${COUNT} AS count, COALESCE(sum(e.credits) ${PAID}, 0)::int AS credits FROM ${V} e WHERE ${p.sql} AND e.status = 'paid' GROUP BY 1 ORDER BY 3 DESC, 2 LIMIT 6`, params),
     pending(adminId), byAdmin({ adminId, from, to }),
   ]);
   const share = admins.reduce((n, a) => n + a.share, 0);
   return {
-    from, to, previous, totals: now, before, categories, methods, days, top, pending: wait,
+    from, to, previous, totals: now, before, categories, methods, top, pending: wait,
     // Conta com a DeltaTV: a mesma para os dois lados. Parte = soma da regra de cada venda; saldo = tudo que já foi devido menos o que já foi pago.
     account: { share, paid: adminId ? now.out.amount : now.in.fromAdmins, balance: admins.reduce((n, a) => n + (adminId ? a.balance : Math.max(0, a.balance)), 0), rule: adminId ? admins[0]?.rule ?? null : null },
   };
@@ -163,16 +162,53 @@ export async function monthly(adminId) {
   }).reverse();
 }
 
-const ENTRY = `e.source, e.source_id AS id, e.flow, e.paid_at AS "paidAt", e.payer AS "payerKey", e.payer_name AS "payerName", e.payer_email AS "payerEmail", e.receiver_name AS "receiverName", e.category, e.description,
-  e.credits, e.quantity, e.amount_cents::float8 AS "amountCents", e.method, e.reference, e.confirmed_by AS "confirmedBy", e.status`;
-export async function entries(adminId, { page, pageSize, ...filters }) {
+/* ---------- extrato ---------- */
+
+/**
+ * Uma linha por acontecimento: quem fez, o quê, para quem e quanto. Junta o dinheiro (livro financeiro) com o que foi feito só com
+ * créditos: renovar o painel de uma revenda, repassar créditos e ajustes. Renovação já paga em dinheiro aparece uma vez só.
+ */
+const lines = (adminId) => {
+  const mine = (p) => (adminId ? `${p}.owner_admin_id = :adminId` : "TRUE");
+  const credit = (cols, from, cond) => `SELECT 'credit' AS kind, ${cols}, NULL::varchar AS method, NULL::varchar AS reference, 'paid' AS status, 'network' AS flow FROM ${from} WHERE ${cond}`;
+  return `(
+    SELECT 'money' AS kind, e.source || ':' || e.source_id AS id, e.paid_at AS at, e.payer AS from_key, e.payer_name AS from_name, e.payer_email AS from_email,
+      CASE e.layer WHEN 'deltatv' THEN 'd' WHEN 'admin' THEN 'a:' || e.admin_id ELSE 'p:' || e.receiver_partner_id END AS to_key, e.receiver_name AS to_name, e.layer AS to_layer, e.admin_id AS network_id,
+      e.category, e.description, e.credits, e.quantity, e.amount_cents, e.confirmed_by, (SELECT max(r.ends_at) FROM reseller_panel_renewals r WHERE e.source = 'revenda_pro' AND r.idempotency_key = e.source_id) AS until, e.method, e.reference, e.status::text, e.flow
+    FROM ${viewOf(adminId)} e
+    UNION ALL ${credit(`'renewal:' || r.id, r.created_at, 'p:' || a.id, a.name, a.contact_email, 'p:' || b.id, b.name, 'reseller', b.owner_admin_id, 'renew', NULL, CASE WHEN a.revenda_house THEN 0 ELSE r.months END, r.months, 0::bigint, NULL, r.ends_at`,
+    "reseller_panel_renewals r JOIN partners a ON a.id = r.parent_partner_id JOIN partners b ON b.id = r.child_partner_id", `${mine("b")} AND NOT EXISTS (SELECT 1 FROM revenda_pro_orders o WHERE o.id = r.idempotency_key)`)}
+    UNION ALL ${credit(`'transfer:' || t.id, t.created_at, 'p:' || a.id, a.name, a.contact_email, 'p:' || b.id, b.name, 'reseller', b.owner_admin_id, 'transfer', NULL, t.quantity, t.quantity, 0::bigint, NULL, NULL::timestamptz`,
+    "revenda_credit_transfers t JOIN partners a ON a.id = t.from_partner_id JOIN partners b ON b.id = t.to_partner_id", mine("b"))}
+    UNION ALL ${credit(`'adjust:' || l.id, l.created_at, NULL, COALESCE(l.actor_name, 'Administração'), NULL, 'p:' || b.id, b.name, 'reseller', b.owner_admin_id, 'adjust', l.note, l.delta::int, l.delta::int, 0::bigint, NULL, NULL::timestamptz`,
+    "credit_ledger l JOIN partners b ON b.id = l.partner_id", `l.kind = 'adjust' AND ${mine("b")}`)}
+  )`;
+};
+const LINE = `x.id, x.kind, x.at, x.from_key AS "fromKey", x.from_name AS "fromName", x.from_email AS "fromEmail", x.to_key AS "toKey", x.to_name AS "toName", x.to_layer AS "toLayer", n.name AS network, x.category, x.description,
+  x.credits, x.quantity, x.amount_cents::float8 AS "amountCents", x.confirmed_by AS "confirmedBy", x.until, x.method, x.reference, x.status, x.flow, to_char(x.at AT TIME ZONE ${TZ}, 'YYYY-MM-DD') AS day`;
+export const KINDS = ["money", "credit"];
+
+/** `person`: tudo que uma conta pagou OU recebeu. */
+export async function statement(adminId, { from, to, kind, flow, category, method, status, person, q, page, pageSize }) {
   await fresh();
-  const w = where(filters); const params = { adminId, ...w.params }; const V = viewOf(adminId);
-  const [rows, [{ total, ...sums }]] = await Promise.all([
-    select(`SELECT ${ENTRY} FROM ${V} e WHERE ${w.sql} ORDER BY e.paid_at DESC, e.source_id LIMIT :limit OFFSET :offset`, { ...params, limit: pageSize, offset: (page - 1) * pageSize }),
-    select(`SELECT count(*)::int AS total, ${SUM} AS amount, ${COUNT} AS count FROM ${V} e WHERE ${w.sql}`, params),
+  const parts = ["TRUE"]; const params = { adminId };
+  const add = (sql, values) => { parts.push(sql); Object.assign(params, values); };
+  if (from) add(`x.at >= CAST(:from AS date)::timestamp AT TIME ZONE ${TZ}`, { from });
+  if (to) add(`x.at < (CAST(:to AS date) + 1)::timestamp AT TIME ZONE ${TZ}`, { to });
+  for (const [k, v] of Object.entries({ kind, flow, category, method, status })) if (v) add(`x.${k} = :${k}`, { [k]: v });
+  if (person) add("(x.from_key = :person OR x.to_key = :person)", { person });
+  if (q) add("(x.from_name ILIKE :q OR x.from_email ILIKE :q OR x.to_name ILIKE :q OR x.description ILIKE :q OR x.reference ILIKE :q)", { q: `%${q.replace(/[\\%_]/g, "\\$&")}%` });
+  const base = `FROM ${lines(adminId)} x`; const cond = `WHERE ${parts.join(" AND ")}`; const paid = (c) => `COALESCE(sum(x.amount_cents) FILTER (WHERE x.kind = 'money' AND x.status = 'paid' AND ${c}), 0)::float8`;
+  const [rows, [{ total, ...totals }], days, who] = await Promise.all([
+    select(`SELECT ${LINE} ${base} LEFT JOIN admin_users n ON n.id = x.network_id ${cond} ORDER BY x.at DESC, x.id LIMIT :limit OFFSET :offset`, { ...params, limit: pageSize, offset: (page - 1) * pageSize }),
+    select(`SELECT count(*)::int AS total, ${paid("x.flow = 'in'")} AS "in", ${paid("x.flow = 'out'")} AS "out", ${paid("x.flow = 'admins'")} AS admins, ${paid("x.flow = 'network'")} AS network,
+      ${person ? `${paid("x.from_key = :person")} AS "personPaid", ${paid("x.to_key = :person")} AS "personGot",` : ""} (count(*) FILTER (WHERE x.kind = 'money'))::int AS payments ${base} ${cond}`, params),
+    // Total do dia inteiro, mesmo que a página corte o dia no meio.
+    select(`SELECT to_char(x.at AT TIME ZONE ${TZ}, 'YYYY-MM-DD') AS day, ${paid("TRUE")} AS amount, (count(*) FILTER (WHERE x.kind = 'money' AND x.status = 'paid'))::int AS count ${base} ${cond} GROUP BY 1`, params),
+    person ? select(`SELECT CASE WHEN x.from_key = :person THEN x.from_name ELSE x.to_name END AS name ${base} WHERE x.from_key = :person OR x.to_key = :person ORDER BY x.at DESC LIMIT 1`, params) : [],
   ]);
-  return { ...paged(rows, total, { page, pageSize }), totals: sums };
+  const byDay = Object.fromEntries(days.map(({ day, ...d }) => [day, d]));
+  return { ...paged(rows, total, { page, pageSize }), totals, days: Object.fromEntries([...new Set(rows.map((r) => r.day))].map((d) => [d, byDay[d]])), ...(person ? { person: { key: person, name: who[0]?.name ?? null } } : {}), ...(page === 1 && !person ? { pending: await pending(adminId) } : {}) };
 }
 
 /** Quem pagou no período, do maior para o menor. */
@@ -187,21 +223,6 @@ export async function payers(adminId, { page, pageSize, ...filters }) {
     select(`SELECT count(*)::int AS total, COALESCE(sum(g.amount), 0)::float8 AS amount FROM (${group}) g`, params),
   ]);
   return { ...paged(rows, t.total, { page, pageSize }), totals: { amount: t.amount } };
-}
-
-/** Ficha de quem paga: tudo que já pagou, mês a mês, e o que comprou. */
-export async function payer(adminId, key) {
-  await fresh();
-  const base = `FROM ${viewOf(adminId)} e WHERE e.payer = :key`; const params = { adminId, key };
-  const [[sum], months, categories, methods, recent] = await Promise.all([
-    select(`SELECT (array_agg(e.payer_name ORDER BY e.paid_at DESC))[1] AS name, (array_agg(e.payer_email ORDER BY e.paid_at DESC))[1] AS email, ${SUM} AS amount, ${COUNT} AS count, COALESCE(sum(e.credits) ${PAID}, 0)::int AS credits,
-      min(e.paid_at) AS "firstAt", max(e.paid_at) AS "lastAt" ${base}`, params),
-    select(`SELECT to_char(${LOCAL}, 'YYYY-MM') AS month, ${SUM} AS amount, ${COUNT} AS count ${base} AND e.paid_at > now() - interval '13 months' GROUP BY 1 ORDER BY 1`, params),
-    select(`SELECT e.category, ${SUM} AS amount, ${COUNT} AS count ${base} AND e.status = 'paid' GROUP BY 1 ORDER BY 2 DESC`, params),
-    select(`SELECT e.method, ${SUM} AS amount, ${COUNT} AS count ${base} AND e.status = 'paid' GROUP BY 1 ORDER BY 2 DESC`, params),
-    select(`SELECT ${ENTRY} ${base} ORDER BY e.paid_at DESC LIMIT 30`, params),
-  ]);
-  return sum?.name ? { key, ...sum, months, categories, methods, recent } : null;
 }
 
 /** Créditos de cada conta: o que comprou (com o valor pago), recebeu, repassou, usou, e o saldo de hoje. */

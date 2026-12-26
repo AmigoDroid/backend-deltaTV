@@ -36,7 +36,7 @@ test("Admin: o que entrou da rede, o que pagou à DeltaTV e a conta entre os doi
   const o = await A.bal(`/overview?${NOV}`); assert.deepEqual([o.totals.in.amount, o.totals.in.count, o.totals.in.payers, o.totals.in.credits], [44000, 3, 1, 20]);
   assert.deepEqual([o.totals.out.amount, o.totals.out.refunded, o.totals.network.amount], [3000, 800, 7000]); assert.equal(o.before.in.amount, 20000); assert.deepEqual([o.previous.from, o.previous.to], ["2020-10-01", "2020-10-31"]);
   assert.deepEqual([o.account.share, o.account.paid, o.account.balance], [4400, 3000, 6400 - 3000]); assert.deepEqual(o.categories.map((c) => [c.category, c.amount]), [["credits", 39000], ["panel", 5000]]);
-  assert.deepEqual(o.methods.map((m) => [m.method, m.amount]), [["pix_key", 39000], ["mercadopago", 5000]]); assert.equal(o.days.at(-1).day, "2020-11-30", "dia no horário do Brasil"); assert.equal(o.top[0].name, "Loja Topo");
+  assert.deepEqual(o.methods.map((m) => [m.method, m.amount]), [["pix_key", 39000], ["mercadopago", 5000]]); assert.equal(o.top[0].name, "Loja Topo");
 });
 test("Superadmin: DeltaTV separada dos Admins, igual ao que o Admin vê, e uma linha por Admin", async () => {
   const o = await root.bal(`/overview?${NOV}`); assert.deepEqual([o.totals.in.amount, o.totals.in.fromAdmins, o.totals.admins.amount, o.totals.network.amount], [12000, 3000, 44000, 7000]);
@@ -47,15 +47,25 @@ test("mês a mês com saldo acumulado", async () => {
   const m = (await A.bal("/months")).data; const by = (x) => m.find((r) => r.month === x); assert.deepEqual([by("2020-10").in, by("2020-10").share, by("2020-10").balance], [20000, 2000, 2000]);
   assert.deepEqual([by("2020-11").in, by("2020-11").share, by("2020-11").paid, by("2020-11").balance, by("2020-11").refunded], [44000, 4400, 3000, 3400, 0]); assert.equal(by("2020-12").balance, 3400); assert.equal(m.at(-1).month, "2020-10");
 });
-test("movimentações, quem pagou, ficha e créditos", async () => {
-  const e = await A.bal(`/entries?${NOV}&pageSize=50`); assert.equal(e.meta.total, 6); const first = e.data.find((x) => x.amountCents === 30000); assert.deepEqual([first.payerName, first.receiverName, first.description, first.method, first.flow], ["Loja Topo", A.name, "10 créditos", "pix_key", "in"]);
-  assert.equal((await A.bal(`/entries?${NOV}&method=mercadopago&flow=in`)).meta.total, 1); assert.equal((await A.bal(`/entries?${NOV}&q=100%25`)).meta.total, 0); assert.equal((await A.bal(`/export?${NOV}`)).data.length, 6);
-  const p = await A.bal(`/payers?${NOV}&flow=in`); assert.deepEqual([p.data[0].amount, p.data[0].count, p.data[0].credits], [44000, 3, 20]);
-  const f = await A.bal(`/payer?key=${p.data[0].key}`); assert.equal(f.amount, 64000); assert.equal(f.recent.length, 4);
+test("o mês a mês já traz a parte da DeltaTV na primeira abertura, sem depender de outra tela", async () => {
+  await sql("DELETE FROM admin_sales WHERE admin_user_id = :a", { a: A.id }); const m = (await A.bal("/months")).data; assert.equal(m.find((r) => r.month === "2020-11").share, 4400);
+});
+test("extrato: quem pagou quem, com créditos, sem repetir a renovação já paga", async () => {
+  const on = "2020-11-15T15:00:00Z"; const paidRenewal = await order(A.id, sub, 3000, on, { seller: top, credits: 1, kind: "renewal" });
+  const renew = (key, at) => sql(`INSERT INTO reseller_panel_renewals (parent_partner_id, child_partner_id, months, ends_at, idempotency_key, created_at) VALUES (:top,:sub,1,'2021-01-15',:key,:at)`, { top, sub, key, at });
+  await renew(paidRenewal, on); await renew(randomUUID(), "2020-11-16T15:00:00Z");
+  await sql(`INSERT INTO revenda_credit_transfers (from_partner_id, to_partner_id, quantity, idempotency_key, created_at) VALUES (:top,:sub,4,:k,'2020-11-17T15:00:00Z')`, { top, sub, k: randomUUID() });
+  const e = await A.bal(`/statement?${NOV}&pageSize=50`); assert.equal(e.meta.total, 9); const paid = e.data.find((x) => x.category === "panel" && x.toKey === `p:${top}`);
+  assert.deepEqual([paid.fromName, paid.toName, paid.amountCents, paid.quantity, paid.network, paid.until?.slice(0, 10)], ["Loja Sub", "Loja Topo", 3000, 1, A.name, "2021-01-15"]);
+  assert.deepEqual(e.data.filter((x) => x.kind === "credit").map((x) => [x.category, x.fromName, x.toName, x.credits]), [["transfer", "Loja Topo", "Loja Sub", 4], ["renew", "Loja Topo", "Loja Sub", 1]]);
+  assert.deepEqual([e.totals.in, e.totals.out, e.totals.network], [44000, 3000, 10000]); assert.equal(e.days["2020-11-15"].amount, 3000); assert.equal(e.days["2020-11-30"].amount, 9000);
+  const p = await A.bal(`/statement?${NOV}&person=p:${top}`); assert.deepEqual([p.person.name, p.totals.personPaid, p.totals.personGot], ["Loja Topo", 44000, 10000]);
+  assert.equal((await A.bal(`/statement?${NOV}&method=mercadopago&flow=in`)).meta.total, 1); assert.equal((await A.bal(`/statement?${NOV}&q=100%25`)).meta.total, 0); assert.equal((await A.bal(`/statement?${NOV}&kind=credit`)).meta.total, 2); assert.equal((await A.bal(`/export?${NOV}`)).data.length, 9);
+  const r = await A.bal(`/payers?${NOV}&flow=in`); assert.deepEqual([r.data[0].key, r.data[0].amount, r.data[0].count, r.data[0].credits], [`p:${top}`, 44000, 3, 20]);
   const c = await A.bal(`/credits?${NOV}`); assert.deepEqual(c.data.map((x) => [x.name, x.bought, x.boughtCents]), [["Loja Topo", 20, 39000], ["Loja Sub", 2, 7000]]);
 });
 test("isolamento e permissões", async () => {
-  const o = await B.bal(`/overview?${NOV}`); assert.deepEqual([o.totals.in.amount, o.totals.out.amount, o.totals.network.amount], [0, 0, 0]); assert.equal((await B.bal(`/entries?${NOV}`)).meta.total, 0); assert.equal((await B.get(`/workspace/balance/payer?key=p:${top}`)).status, 404);
+  const o = await B.bal(`/overview?${NOV}`); assert.deepEqual([o.totals.in.amount, o.totals.out.amount, o.totals.network.amount], [0, 0, 0]); assert.equal((await B.bal(`/statement?${NOV}`)).meta.total, 0); assert.equal((await B.bal(`/statement?${NOV}&person=p:${top}`)).person.name, null);
   assert.equal((await B.get(`/workspace/balance/overview?${NOV}&adminId=${A.id}`)).body.totals?.in.amount ?? 0, 0); assert.equal((await A.get(`/balance/overview?${NOV}`)).status, 403); assert.equal((await A.get(`/balance/admins?${NOV}`)).status, 403);
   assert.equal((await (await user("support")).get(`/balance/overview?${NOV}`)).status, 403); assert.equal((await root.get(`/balance/overview?from=2020-12-01&to=2020-11-01`)).status, 400);
 });
@@ -63,7 +73,7 @@ test("conta apagada de vez: o balanço não muda; devolvido sai do total e conti
   const lone = await partner("Some Depois", A.id); await order(A.id, lone, 6000, "2020-10-09T15:00:00Z"); assert.equal((await A.bal(`/overview?${OCT}`)).totals.in.amount, 26000);
   await db.Partner.update({ status: "deleted" }, { where: { id: lone } }); const slug = (await db.Partner.findByPk(lone)).slug;
   await permanentlyDeletePartner(lone, { phrase: "EXCLUIR DEFINITIVAMENTE", reason: "teste do livro financeiro", confirmSlug: slug, purgeFinancialHistory: true }, { id: root.id, role: "superadmin", type: "user", name: root.name });
-  assert.equal(await db.Partner.count({ where: { id: lone } }), 0); assert.equal((await A.bal(`/overview?${OCT}`)).totals.in.amount, 26000); const kept = (await A.bal(`/entries?${OCT}&q=Some`)).data[0]; assert.deepEqual([kept.payerName, kept.payerEmail], ["Some Depois", null]);
+  assert.equal(await db.Partner.count({ where: { id: lone } }), 0); assert.equal((await A.bal(`/overview?${OCT}`)).totals.in.amount, 26000); const kept = (await A.bal(`/statement?${OCT}&q=Some`)).data[0]; assert.deepEqual([kept.fromName, kept.fromEmail], ["Some Depois", null]);
   await sql(`UPDATE pix_charges SET status='refunded' WHERE paid_at < '2021-01-01'`); const o = await root.bal(`/overview?${NOV}`); assert.deepEqual([o.totals.in.amount, o.totals.in.refunded], [7000, 5800]); await Promise.all([svc.sync(), svc.sync()]);
 });
 test("comparação com o período anterior", () => {

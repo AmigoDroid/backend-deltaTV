@@ -63,7 +63,7 @@ Tela **Financeiro → Balanço financeiro**. Junta todos os pagamentos do sistem
 cobranças da rede, pagamentos dos Admins, vendas por fora, licenças, faturas e white label.
 
 - Rotas: `GET /admin/workspace/balance/*` (o Admin vê só a rede dele, pelo login) e `GET /admin/balance/*` (superadmin; com
-  `?adminId=` vê o mesmo que aquele Admin). Partes: `overview`, `months`, `entries`, `payers`, `payer`, `credits`, `export` e `admins`.
+  `?adminId=` vê o mesmo que aquele Admin). Partes: `statement` (extrato), `overview`, `months`, `payers`, `credits`, `export` e `admins`.
 - `finance_entries` é o livro: uma cópia de cada pagamento, atualizada ao abrir a tela e de hora em hora. Não some quando a
   conta é apagada de vez na Lixeira: ficam nome, valor e data, sem e-mail.
 - DeltaTV, Admins e revendas aparecem separados e nunca são somados, porque o mesmo dinheiro passa por mais de um degrau.
