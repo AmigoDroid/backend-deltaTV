@@ -59,8 +59,13 @@ export function cascade(chain, settings, house = null) {
       // Alguém acima já somou lucro: quem vende daqui para baixo não pode vender por menos do que pagou.
       if (stepped) next = { base: Math.max(next.base, table.base), tiers: next.tiers.map((t) => ({ min: t.min, priceCents: Math.max(t.priceCents, table.base) })) };
     }
-    // Valor combinado com esta conta pela administração: passa por cima do degrau.
-    if (account.panelPriceCents != null || account.panelPriceTiers?.length) next = { base: account.panelPriceCents ?? next.base, tiers: account.panelPriceTiers ?? [] };
+    // Valor combinado com esta conta pela administração: passa por cima do degrau. Com lucro por degrau valendo, só as faixas
+    // combinadas (sem preço de 1 crédito) não furam o degrau, e nenhum valor combinado faz quem vende perder dinheiro.
+    if (account.panelPriceCents != null || account.panelPriceTiers?.length) {
+      const floor = stepped ? (account.panelPriceCents != null ? table : next) : null;
+      const least = (cents, quantity) => (floor ? Math.max(cents, unitPriceOf(floor, quantity)) : cents);
+      next = { base: least(account.panelPriceCents ?? next.base, 1), tiers: (account.panelPriceTiers ?? []).map((t) => ({ min: t.min, priceCents: least(t.priceCents, t.min) })) };
+    }
     table = limit(next);
   }
   return { ...table, rule, capCents: rule.maxCents ?? null };

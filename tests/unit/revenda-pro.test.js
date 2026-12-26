@@ -82,3 +82,15 @@ test("regra da árvore de um Master passa na frente da regra da rede", () => {
   assert.deepEqual(steps(s, [{ panelPriceCents: 800, panelPriceRule: rule }, {}, {}, {}]), [800, 1200, 1800, 2000]);
   assert.deepEqual(steps(s, [{}, {}], { panelPriceRule: rule }), [1000, 1500]); // abaixo de uma conta própria vale a regra dela
 });
+test("faixa por quantidade nunca escapa do lucro do degrau", () => {
+  const tiers = [{ min: 50, priceCents: 800 }]; const s = net({ stepMode: "fixed", stepValue: 200, maxPriceCents: 9000, priceTiers: tiers });
+  const at = (chain, n, set = s) => unitPriceOf(cascade(chain, set), n);
+  assert.deepEqual([[{}], [{}, {}], [{}, {}, {}]].map((c) => [at(c, 1), at(c, 50)]), [[1000, 800], [1200, 1000], [1400, 1200]]);
+  // faixa combinada antiga, igual à original: vale o preço do degrau, não o original
+  assert.equal(at([{}, { panelPriceTiers: tiers }], 50), 1000); assert.equal(at([{}, { panelPriceTiers: tiers }, {}], 50), 1200);
+  // preço combinado (1 crédito e faixa): vale, mas quem vende não perde
+  assert.deepEqual([1, 50].map((n) => at([{}, { panelPriceCents: 1100, panelPriceTiers: [{ min: 50, priceCents: 700 }] }], n)), [1100, 800]);
+  assert.equal(at([{}, { panelPriceCents: 900 }], 1), 1000);
+  // degraus desligados: o combinado vale como sempre
+  assert.equal(at([{}, { panelPriceTiers: [{ min: 50, priceCents: 700 }] }], 50, net({ priceTiers: tiers })), 700);
+});

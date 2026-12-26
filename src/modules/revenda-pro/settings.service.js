@@ -20,7 +20,9 @@ export async function getPanelSettings(ownerAdminId, transaction) {
   if (!own?.settings) return main;
   // Rede com regras próprias não herda os degraus nem o preço máximo que a DeltaTV definir depois na rede principal.
   const { stepMode, stepValue, maxPriceCents, resellerPricing } = PANEL_DEFAULTS;
-  return { ...main, stepMode, stepValue, maxPriceCents, resellerPricing, ...own.settings };
+  // Com preço próprio, também não usa as faixas por quantidade da DeltaTV: 1 crédito saía pelo valor da rede e 50 pelo da DeltaTV.
+  const priceTiers = own.settings.priceCents != null ? PANEL_DEFAULTS.priceTiers : main.priceTiers;
+  return { ...main, stepMode, stepValue, maxPriceCents, resellerPricing, priceTiers, ...own.settings };
 }
 
 /** Salva as regras de UMA rede. Limite do teste e carência valem na hora também para as contas dela. */

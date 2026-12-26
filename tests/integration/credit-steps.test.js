@@ -27,7 +27,7 @@ async function account(parent = null, owner = admin.id) {
   return { id, call, price: async () => (await call("GET", "/credits")).body.priceCents, me: async () => (await call("GET", "/me")).body };
 }
 const S = "/admin/workspace/revenda-pro/settings"; const net = (id) => `/admin/workspace/revenda-pro/accounts/${id}/network-price`;
-before(async () => { server = createApp().listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r)); base = `http://127.0.0.1:${server.address().port}`; root = await staff("superadmin"); admin = await staff("admin");
+before(async () => { await sql(`DELETE FROM platform_settings WHERE key='revenda_panel'`); server = createApp().listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r)); base = `http://127.0.0.1:${server.address().port}`; root = await staff("superadmin"); admin = await staff("admin");
   assert.equal((await admin.call("PUT", "/admin/workspace/revenda-pro/network/payment", { method: "pix_key", pixKeyType: "email", pixKey: "a@example.test", pixName: "Admin", pixCity: "Fortaleza" })).status, 200); });
 after(async () => { server?.close(); await sequelize.close(); });
 
@@ -84,4 +84,21 @@ test("quem já tem regras próprias não herda os degraus da rede DeltaTV", asyn
   const r = await root.call("PUT", "/admin/revenda-pro/settings", { stepMode: "fixed", stepValue: 100, maxPriceCents: 9000 }); assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual([(await mine.call("GET", S)).body.stepMode, (await mine.call("GET", S)).body.maxPriceCents], ["off", null]);
   await root.call("PUT", "/admin/revenda-pro/settings", { stepMode: before.stepMode, stepValue: before.stepValue, maxPriceCents: before.maxPriceCents });
+});
+
+test("50 créditos: a tela e a cobrança somam o lucro, e a rede com preço próprio não usa as faixas da DeltaTV", async () => {
+  const main = (await root.call("GET", "/admin/revenda-pro/settings")).body;
+  await root.call("PUT", "/admin/revenda-pro/settings", { priceTiers: [{ min: 50, priceCents: 777 }] });
+  const other = await staff("admin"); await sql(`INSERT INTO revenda_pro_networks(network_id, settings) VALUES(:id, '{"priceCents": 1100}')`, { id: other.id });
+  assert.deepEqual((await other.call("GET", S)).body.priceTiers, []);
+  await root.call("PUT", "/admin/revenda-pro/settings", { priceTiers: main.priceTiers });
+  await admin.call("PUT", S, { priceCents: 1000, priceTiers: [{ min: 50, priceCents: 800 }], stepMode: "fixed", stepValue: 200, maxPriceCents: 5000, resellerPricing: true });
+  const a = await account(), b = await account(a);
+  await sql(`UPDATE partners SET panel_price_tiers='[{"min":50,"priceCents":800}]' WHERE id=:id`, { id: b.id });
+  const buy = async (x, credits) => (await x.call("POST", "/credits", { credits, kind: "credits" })).body.amountCents;
+  assert.deepEqual([await buy(b, 1), await buy(b, 49), await buy(b, 50)], [1200, 49 * 1200, 50 * 1000]);
+  assert.deepEqual((await b.call("GET", "/credits")).body.priceTiers, [{ min: 50, priceCents: 1000 }]);
+  await a.call("PUT", "/credits/selling", { markup: { mode: "fixed", value: 500 } });
+  assert.deepEqual([await buy(b, 1), await buy(b, 50)], [1500, 50 * 1300]);
+  assert.deepEqual((await a.me()).selling.tiers, [{ min: 50, costCents: 800, sellCents: 1300 }]);
 });
