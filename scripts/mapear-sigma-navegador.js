@@ -74,7 +74,7 @@ function merge(rows) {
   return out;
 }
 
-const RISKY = /log-?out|sign-?out|delete|destroy|remove|export|download|backup|imperson|login-?as|regenerat|rotate|reset|renew|renov|send|enviar|sync|reboot|restart|kill|disconnect|clear|purge|test|run|exec|approve|cancel|pay|checkout|charge|webhook|callback|oauth|redirect|verify|confirm|generate|trial|qr-?code|connect/i;
+const RISKY = /refresh|log-?out|sign-?out|delete|destroy|remove|export|download|backup|imperson|login-?as|regenerat|rotate|reset|renew|renov|send|enviar|sync|reboot|restart|kill|disconnect|clear|purge|test|run|exec|approve|cancel|pay|checkout|charge|webhook|callback|oauth|redirect|verify|confirm|generate|trial|qr-?code|connect/i;
 const KNOWN = ["/auth/me", "/me", "/user", "/customers", "/packages", "/servers", "/resellers", "/dns", "/templates", "/dashboard", "/settings"];
 
 /* ---------- observa o que o painel chama ---------- */
@@ -171,7 +171,7 @@ async function build(step) {
   const entry = Object.values(seen).find((c) => c.metodo === "POST" && /log-?in|sign-?in|auth/i.test(c.rota) && c.status < 300);
   const report = { versao: 2, origem: "navegador", gerado: new Date().toISOString(),
     painel: { https: location.protocol === "https:", arquivosLidos: files.length, apiEmOutroEndereco: apiOrigin !== location.origin, prefixos: bases.map((b) => (/^https?:/.test(b) ? `(endereço)${new URL(b).pathname}` : b)), csrf: /sanctum\/csrf-cookie/.test(everything), xsrf: /XSRF-TOKEN=/.test(document.cookie),
-      captchaNoCodigo: [["Cloudflare Turnstile", /challenges\.cloudflare\.com\/turnstile/i], ["reCAPTCHA", /google\.com\/recaptcha|recaptcha\/api\.js|recaptcha\.net/i], ["hCaptcha", /hcaptcha\.com/i]].filter(([, re]) => re.test(everything)).map(([n]) => n),
+      captchaNoCodigo: [["Cloudflare Turnstile", /challenges\.cloudflare\.com\/turnstile/i], ["reCAPTCHA", /google\.com\/recaptcha|recaptcha\/api\.js|recaptcha\.net/i], ["hCaptcha", /hcaptcha\.com/i], ["Cap (prova de trabalho)", /cap-token|\/api\/cap\//i]].filter(([, re]) => re.test(everything)).map(([n]) => n),
       cabecalhosDaSessao: Object.keys(auth), guardaSessaoEm: [...Object.keys(localStorage), ...Object.keys(sessionStorage)].filter((k) => /token|auth|session|user/i.test(k) && !/\d{4}|@/.test(k)).slice(0, 10) },
     login: entry ? { ...entry, visto: true } : { visto: false },
     usadas: Object.values(seen).map((c) => ({ ...c, rota: tidy(c.rota) })), leitura: extra,

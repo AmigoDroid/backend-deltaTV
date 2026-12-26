@@ -101,7 +101,7 @@ export function client(origin) {
   return { go, jar, allow: (h) => hosts.add(new URL(h).origin), setBearer: (t) => { bearer = t; }, secrets: () => [bearer, ...jar.values()].filter((x) => x && x.length > 7) };
 }
 const challenged = (r) => r.headers.get("cf-mitigated") === "challenge" || (/just a moment|cf-challenge|challenge-platform|attention required/i.test(r.text.slice(0, 6000)) && [403, 429, 503].includes(r.status));
-const captchaIn = (t) => [["Cloudflare Turnstile", /challenges\.cloudflare\.com\/turnstile/i], ["reCAPTCHA", /google\.com\/recaptcha|recaptcha\/api\.js|recaptcha\.net/i], ["hCaptcha", /hcaptcha\.com/i]].filter(([, re]) => re.test(t)).map(([n]) => n);
+const captchaIn = (t) => [["Cloudflare Turnstile", /challenges\.cloudflare\.com\/turnstile/i], ["reCAPTCHA", /google\.com\/recaptcha|recaptcha\/api\.js|recaptcha\.net/i], ["hCaptcha", /hcaptcha\.com/i], ["Cap (prova de trabalho)", /cap-token|\/api\/cap\//i]].filter(([, re]) => re.test(t)).map(([n]) => n);
 const tokenIn = (j, depth = 0) => {
   if (!j || typeof j !== "object" || depth > 4) return "";
   for (const k of ["token", "access_token", "accessToken", "auth_token", "jwt", "plainTextToken"]) if (typeof j[k] === "string" && j[k].length > 15) return j[k];
@@ -110,7 +110,7 @@ const tokenIn = (j, depth = 0) => {
 };
 
 /* ---------- mapeamento ---------- */
-const RISKY = /log-?out|sign-?out|delete|destroy|remove|export|download|backup|imperson|login-?as|regenerat|rotate|reset|renew|renov|send|enviar|sync|reboot|restart|kill|disconnect|clear|purge|test|run|exec|approve|cancel|pay|checkout|charge|webhook|callback|oauth|redirect|verify|confirm|generate|trial|qr-?code|connect/i;
+const RISKY = /refresh|log-?out|sign-?out|delete|destroy|remove|export|download|backup|imperson|login-?as|regenerat|rotate|reset|renew|renov|send|enviar|sync|reboot|restart|kill|disconnect|clear|purge|test|run|exec|approve|cancel|pay|checkout|charge|webhook|callback|oauth|redirect|verify|confirm|generate|trial|qr-?code|connect/i;
 const KNOWN = ["/auth/me", "/me", "/user", "/customers", "/packages", "/servers", "/resellers", "/dns", "/templates", "/dashboard", "/settings"];
 const wanted = (p) => /customer|client|package|server|reseller|\/me\b|auth|user|credit|dns|template|dashboard|profile|setting/i.test(p);
 
@@ -166,7 +166,7 @@ export async function mapear({ address, username, password, askCode = async () =
       Object.assign(report.login, { rota: rotaLogin, tentativas: tries, status: r.status, camposEnviados: Object.keys(body), camposRecusados: fields, resposta: shape(r.json) });
       if (challenged(r)) { locked = "O Cloudflare bloqueou o login feito por programa. Use o token da API de Revenda."; break search; }
       if (r.status === 429) { locked = "O painel pediu para esperar (muitas tentativas). Tente de novo em alguns minutos."; break search; }
-      if (/captcha|turnstile|not.a.robot/i.test(said) && r.status >= 400) { report.login.exigeCaptcha = true; locked = "O painel pediu a verificação de captcha no login, então parei. Mande o arquivo mesmo assim: ele mostra o que a tela de login envia."; break search; }
+      if (/captcha|turnstile|cap-token|not.a.robot/i.test(said) && r.status >= 400) { report.login.exigeCaptcha = true; locked = "O painel pediu a verificação de captcha no login, então parei. Mande o arquivo mesmo assim: ele mostra o que a tela de login envia."; break search; }
       if (!code && /two.?factor|2fa|otp|authenticator|duas etapas/i.test(said) && !(tokenIn(r.json) && r.status < 300 && !/required/i.test(said))) {
         const digits = (await askCode()).trim(); report.login.duasEtapas = true;
         if (!digits) { locked = "A conta usa verificação em duas etapas e o código não foi informado."; break search; }
