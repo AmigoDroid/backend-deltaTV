@@ -13,7 +13,7 @@ import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { clearContractAccessCache } from "../access/access.service.js";
 import { enforceLimit } from "../admin-workspaces/permissions.js";
 import { lockNetworkOwner } from "../admin-workspaces/account-provisioning.js";
-import { accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths, canBuyCredits, priceFor, feeFor, isTopAccount, priceTableFor, isHouse } from "./panel.policy.js";
+import { accessEndsAt, panelState, canInvite, canManageNetwork, renewalEnd, addCalendarMonths, canBuyCredits, priceFor, feeFor, isTopAccount, priceTableFor, isHouse } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
 import { appRenewAddon, appRenewStatusFor } from "../whatsapp/app-renew.service.js";
 import { receiverContact, networkIdOf } from "./network.service.js";
@@ -33,9 +33,18 @@ export async function loadPanelAccount(partnerId, options = {}) {
   return partner;
 }
 
-export const assertManager = (partner) => {
+const assertMaster = (partner) => {
   if (partner.distributionRole !== "master") throw new AppError(403, "MASTER_REQUIRED", "A criação de revendas está bloqueada nesta conta. Abra um chamado no Suporte.");
-  if (partner.panelPlan === "trial") throw new AppError(403, "TRIAL_NOT_ALLOWED", "Revenda em teste não cria outras revendas. Renove o painel para liberar.");
+};
+/** Convidar e cadastrar em teste: grátis, vale também para quem está em teste. */
+export const assertInviter = (partner) => {
+  assertMaster(partner);
+  if (!canInvite(partner)) throw new AppError(403, "PANEL_DISABLED", "Seu painel está desativado. Renove para continuar.");
+};
+/** Renovar e repassar: precisa do painel pago (e de créditos). */
+export const assertManager = (partner) => {
+  assertMaster(partner);
+  if (partner.panelPlan === "trial") throw new AppError(403, "TRIAL_NOT_ALLOWED", "Convidar é grátis, mas para renovar uma revenda você precisa pagar o seu painel e comprar créditos. Veja em Créditos.");
   if (!canManageNetwork(partner)) throw new AppError(403, "PANEL_DISABLED", "Seu painel está desativado. Renove para continuar.");
 };
 
@@ -76,7 +85,7 @@ export async function overview(partnerId) {
     brand: await effectiveBrand(p.id).catch(() => null),
     appRenew: { enabled: appRenewNetwork.enabled, ...(appRenew.addonCents ? { accounts: appRenew.accounts, feeCents: appRenew.feeCents, addonCents: appRenew.addonCents, baseFeeCents: feeFor(p, settings) } : {}) }, houseAccount: isHouse(p), minCredits: settings.minCredits, graceDays: p.panelPlan === "paid" ? p.panelGraceDays : 0,
     supportContact: contact || settings.supportContact, parent: parent ? { name: parent.name, phone: parent.contactPhone } : null,
-    canCreateResellers: canManageNetwork(p), canBuyCredits: canBuyCredits(p), canRenewSelf: true,
+    canCreateResellers: canInvite(p), canRenewResellers: canManageNetwork(p), canBuyCredits: canBuyCredits(p), canRenewSelf: true,
   };
 }
 
@@ -146,14 +155,14 @@ export async function createMaster({ name, email, password, phone, months }, act
 }
 
 /**
- * Qualquer revenda paga cria a própria rede, sem limite de níveis: a nova conta já nasce podendo criar as dela
- * (depois de sair do teste). Teste grátis, ou já paga com 1 crédito por mês.
+ * Toda revenda monta a própria rede, sem limite de níveis, inclusive em teste: a nova conta em teste é grátis.
+ * Já nascer paga (months > 0) gasta 1 crédito por mês e exige o painel de quem cria pago.
  */
 export async function createChild(parentId, { name, email, password, phone, months }, actor) {
   const passwordHash = await hashPassword(password);
   const partner = await sequelize.transaction(async (transaction) => {
     const parent = await loadPanelAccount(parentId, { transaction, lock: transaction.LOCK.UPDATE });
-    assertManager(parent);
+    if (months > 0) assertManager(parent); else assertInviter(parent);
     const settings = await getPanelSettings(parent.ownerAdminId, transaction);
     const created = await insertAccount({ name, email: email.toLowerCase(), passwordHash, phone, role: "master", months, parentId, ownerAdminId: parent.ownerAdminId }, settings, transaction);
     if (months > 0) {

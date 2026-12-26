@@ -5,15 +5,15 @@ import { Partner } from "../../db/models/index.js";
 import { AppError } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { sequelize } from "../../db/models/index.js";
-import { canManageNetwork } from "./panel.policy.js";
+import { canInvite } from "./panel.policy.js";
 import * as svc from "./revenda-pro.service.js";
 import { networkByToken, networkOwner } from "./network.service.js";
 import { getPanelSettings } from "./settings.service.js";
 
 /**
  * Link de convite da Revenda Master: quem abre cria a própria conta JÁ na rede dela, como revenda em teste
- * (não gasta crédito). O link é permanente; "gerar novo" invalida o anterior. Só vale enquanto a Master
- * estiver com o painel pago (em dia ou na carência).
+ * (não gasta crédito). O link é permanente; "gerar novo" invalida o anterior. Vale enquanto o painel de quem convida
+ * estiver ativo: em teste, pago ou na carência. Crédito só é preciso para renovar a revenda depois.
  * O prefixo "rv_" diferencia do convite da rede de licenças, que usa a mesma página de cadastro.
  */
 const linkFor = (token) => `${env.revendaProUrl}/#cadastro?convite=${token}`;
@@ -23,7 +23,7 @@ const invalidInvite = () => new AppError(404, "INVITE_INVALID", "Convite inváli
 async function ownLink(partnerId, { rotate = false } = {}, actor) {
   return sequelize.transaction(async (transaction) => {
     const partner = await svc.loadPanelAccount(partnerId, { transaction, lock: transaction.LOCK.UPDATE });
-    svc.assertManager(partner);
+    svc.assertInviter(partner);
     if (rotate || !partner.panelInviteToken) {
       await partner.update({ panelInviteToken: newToken() }, { transaction });
       if (rotate) await audit({ actor, action: "revenda.invite.rotate", entityType: "partner", entityId: partnerId, transaction });
@@ -42,7 +42,7 @@ export const rotateInviteLink = (partnerId, actor) => ownLink(partnerId, { rotat
 async function inviter(token) {
   const partner = await Partner.findOne({ where: { panelInviteToken: token } });
   if (partner) {
-    if (!canManageNetwork(partner)) throw invalidInvite();
+    if (!canInvite(partner)) throw invalidInvite();
     return { parent: partner, name: partner.name };
   }
   const networkId = await networkByToken(token);

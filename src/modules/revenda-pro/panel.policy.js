@@ -49,12 +49,20 @@ export function panelState(partner, now = new Date()) {
   return new Date(partner.endsAt) <= now ? "grace" : "active";
 }
 
-/** Só Master com painel pago (em dia ou na carência) cria, renova e repassa. */
+/** Só Master com painel pago (em dia ou na carência) renova, repassa e vende créditos. */
 /** Comprar créditos: o Master principal sempre; quem está abaixo, depois de sair do teste (e sem bloqueio de criação). */
 export const canBuyCredits = (partner) => partner.distributionRole === "master" && (isTopAccount(partner) || partner.panelPlan === "paid");
 
 export const canManageNetwork = (partner, now = new Date()) =>
   partner.distributionRole === "master" && partner.panelPlan === "paid" &&
+  partner.status === "active" && panelState(partner, now) !== "disabled";
+
+/**
+ * Convidar é grátis: quem está em teste (ainda no prazo) também tem link de convite e cadastra revendas em teste.
+ * Crédito e painel pago só são exigidos para RENOVAR quem está abaixo (canManageNetwork).
+ */
+export const canInvite = (partner, now = new Date()) =>
+  partner.distributionRole === "master" && ["trial", "paid"].includes(partner.panelPlan) &&
   partner.status === "active" && panelState(partner, now) !== "disabled";
 
 /** Meses de calendário, sem estourar o fim do mês (31/jan + 1 = 28/fev). */

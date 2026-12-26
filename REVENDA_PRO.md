@@ -76,7 +76,7 @@ Login: `POST /api/v1/auth/login` com `"audience": "partner"`; o usuário vem com
 - `GET /devices`, `GET /devices/:id`, `POST /devices/:id/block|unblock|revoke`, `DELETE /devices/:id`, listas em `/devices/:id/lists`
 - `/clients` (mesmas rotas de clientes do painel do parceiro)
 - `GET /resellers`
-- `GET /invite` (link de convite da Master), `POST /invite/rotate` (gera outro e invalida o anterior)
+- `GET /invite` (link de convite da Master), `POST /invite/rotate` (gera outro e invalida o anterior). Grátis e liberado também para quem está em teste; painel pago e crédito só são exigidos para renovar as revendas
 - `POST /resellers/:id/make-master`
 - `POST /mac/configure` (ativar pelo MAC com código de parceiro), `POST /devices/bulk-revoke|bulk-delete`
 - `POST /resellers`: `name`, `email`, `password`, `phone?`, `role` (`reseller` ou `master`), `months` (0 = teste)
