@@ -33,7 +33,7 @@ import { saveSelling } from "./credit-price.service.js";
 import { paymentBody } from "./network.routes.js";
 import * as receiving from "./receiving.service.js";
 import { listDownloads } from "../downloads/download.service.js";
-import { panelState, canBuyCredits } from "./panel.policy.js";
+import { panelState, canBuyCredits, isHouse } from "./panel.policy.js";
 import * as svc from "./revenda-pro.service.js";
 import * as appRenew from "../whatsapp/app-renew.service.js";
 import * as tickets from "./tickets.service.js";
@@ -310,7 +310,7 @@ router.get("/receiving", masterOnly, async (req, res) => noStore(res).json(await
 router.put("/receiving", masterOnly, noImpersonation, profileSensitiveLimiter, validate({ body: paymentBody }),
   async (req, res) => noStore(res).json(await network.savePayment(req.user.partnerId, req.valid.body, actorOf(req))));
 // Tela Recebimentos: a conta que recebe dos clientes (toda revenda) e, para a Master, a da rede. Tudo num lugar só.
-const role = (req) => ({ master: canBuyCredits(req.panel) });
+const role = (req) => ({ master: canBuyCredits(req.panel), house: isHouse(req.panel) ? { owner: req.panel.ownerAdminId } : null });
 router.get("/receiving/account", async (req, res) => noStore(res).json(await receiving.receiving(req.user.partnerId, role(req))));
 router.put("/receiving/account", noImpersonation, stockWriteLimiter, validate({ body: z.union([
   z.object({ fromNetwork: z.literal(true) }).strict(),

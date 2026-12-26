@@ -90,3 +90,18 @@ test("desconectar: não cai em outra conta guardada, e a rede só sai se for a m
   await a.call("PUT", ACC, { fromNetwork: true });
   r = await a.call("DELETE", ACC); assert.equal(r.body.ready, false); assert.equal(r.body.network.ready, false); assert.equal((await a.net()).mp_token_enc, null);
 });
+
+test("conta própria (\"Minha conta\"): usa o recebimento da rede, DeltaTV ou Admin, sem pedir conta de rede", async () => {
+  const boss = await db.AdminUser.create({ name: "Rede X", email: `rc-${randomUUID().slice(0, 8)}@example.test`, passwordHash: await hashPassword(password), role: "admin" });
+  const nets = [["00000000-0000-0000-0000-000000000000", null, "DeltaTV", "APP_USR-bom-delta"], [boss.id, boss.id, "Rede X", "APP_USR-bom-x"]];
+  for (const [networkId, owner, name, token] of nets) {
+    await sql(`INSERT INTO revenda_pro_networks(network_id, payment_method, mp_token_enc) VALUES(:networkId, 'mercadopago', :enc) ON CONFLICT (network_id) DO UPDATE SET payment_method='mercadopago', mp_token_enc=:enc`, { networkId, enc: encryptSecret(token) });
+    const a = await account("master"); await sql(`UPDATE partners SET revenda_house=true, owner_admin_id=:owner WHERE id=:id`, { id: a.id, owner });
+    let r = await a.call("GET", ACC); assert.deepEqual([r.status, r.body.ready, r.body.network], [200, false, { house: true, name, method: "mercadopago", ready: true, same: false, copyable: true }], JSON.stringify(r.body));
+    assert.equal((await a.call("PUT", ACC, { provider: "mercadopago", mpToken: "APP_USR-bom-9", shared: true })).status, 422);
+    r = await a.call("PUT", ACC, { fromNetwork: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual([r.body.ready, r.body.network.same], [true, true]); assert.doesNotMatch(JSON.stringify(r.body), /APP_USR/);
+    assert.equal(decryptSecret((await a.bot()).mp_token_enc), token); // cada rede com a conta dela
+    r = await a.call("DELETE", ACC); assert.equal(r.body.ready, false); assert.equal((await sql(`SELECT payment_method FROM revenda_pro_networks WHERE network_id=:networkId`, { networkId }))[0].payment_method, "mercadopago"); // desconectar aqui não mexe na rede
+  }
+  await sql(`DELETE FROM revenda_pro_networks WHERE network_id=:id`, { id: nets[0][0] });
+});

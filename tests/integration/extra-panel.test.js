@@ -94,3 +94,30 @@ test("rede DeltaTV pelo Pix da plataforma; painel removido antes de o pagamento 
   assert.deepEqual((await boss.call("GET", "/extra-panels")).body.rows.filter((x) => x.partnerId === r.id).map((x) => x.state), ["active"]);
   await boss.call("PUT", "/extra-panels", { priceCents: null, dueDay: 5, graceDays: 3 });
 });
+test("conta criada pelo link da rede paga essa rede (DeltaTV e Admin) no Mercado Pago e na InfinitePay, e confirma sozinha", async () => {
+  const { registerByInvite } = await import("../../src/modules/revenda-pro/invite.service.js"); const { DELTATV_NETWORK } = await import("../../src/modules/revenda-pro/network.service.js"); const { encryptSecret } = await import("../../src/shared/crypto.js");
+  const real = globalThis.fetch, charges = new Map(), json = (x) => new Response(JSON.stringify(x), { status: 200, headers: { "content-type": "application/json" } });
+  globalThis.fetch = async (url, o = {}) => {
+    const u = String(url), who = String(o.headers?.Authorization || "").replace("Bearer ", "");
+    if (u.includes("infinitepay.io/links")) { const b = JSON.parse(o.body); charges.set(b.order_nsu, { handle: b.handle, cents: b.items[0].price }); return json({ url: `https://checkout.infinitepay.io/${b.handle}` }); }
+    if (u.includes("infinitepay.io/payment_check")) { const b = JSON.parse(o.body), c = charges.get(b.order_nsu); return json({ success: c.handle === b.handle, paid: c.handle === b.handle, amount: c.cents, paid_amount: c.cents }); }
+    if (u.includes("api.mercadopago.com")) {
+      if (o.method === "POST") { const b = JSON.parse(o.body), id = String(charges.size + 1000); charges.set(id, { who, b }); return json({ id, status: "pending", transaction_amount: b.transaction_amount, external_reference: b.external_reference, point_of_interaction: { transaction_data: { qr_code: "pix", qr_code_base64: "eA==" } } }); }
+      const id = u.split("/").pop(), c = charges.get(id); return c?.who === who ? json({ id, status: "approved", transaction_amount: c.b.transaction_amount, external_reference: c.b.external_reference, date_approved: new Date().toISOString() }) : new Response("{}", { status: 404 });
+    }
+    return real(url, o);
+  };
+  try {
+    const boss = await login({ role: "superadmin" }, "/admin/revenda-pro"), adm = await admin();
+    for (const [networkId, who, name] of [[DELTATV_NETWORK, boss, "DELTA"], [adm.id, adm, "ADM"]]) for (const method of ["mercadopago", "infinitepay"]) {
+      await sql(`INSERT INTO revenda_pro_networks(network_id, payment_method, mp_token_enc, ip_handle) VALUES(:networkId, :method, :enc, :handle) ON CONFLICT (network_id) DO UPDATE SET payment_method=:method, mp_token_enc=:enc, ip_handle=:handle`, { networkId, method, enc: encryptSecret(`TOKEN-${name}`), handle: `loja${name}` });
+      assert.equal((await who.call("PUT", "/extra-panels", { priceCents: 2000, dueDay: 10, graceDays: 3 })).status, 200); await who.call("POST", "/network/invite"); const token = (await who.call("GET", "/network")).body.inviteUrl.split("convite=")[1];
+      const email = `lk-${randomUUID().slice(0, 8)}@example.test`; await registerByInvite({ token, contactName: "Conta nova", email, phone: "85999990000", password }, {});
+      const { accessToken } = await real(`${base}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) }).then((r) => r.json());
+      const call = async (m, p, body) => { const r = await real(`${base}/api/v1/revenda-pro${p}`, { method: m, headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` }, body: body && JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+      const paid = async (r) => { assert.equal(r.status, 201, JSON.stringify(r.body)); assert.equal(r.body.method, method); if (method === "infinitepay") { assert.match(r.body.payUrl, new RegExp(`loja${name}$`)); await call("POST", `/credits/charges/${r.body.id}/verify`, { transactionNsu: "t1", slug: "s1" }); } const now = await call("GET", `/credits/charges/${r.body.id}`); assert.equal(now.body.status, "paid", `${name} ${method} ${r.body.kind}`); };
+      await paid(await call("POST", "/credits", { credits: 1, kind: "monthly" })); await paid(await call("POST", "/credits", { credits: 2, kind: "credits" })); assert.equal((await call("GET", "/me")).body.credits, 2);
+      const add = (n) => call("POST", "/panels", { name: n, config: { type: "custom", url: "http://127.0.0.1:9/r?user={username}&meses={months}" } }); await add("Um"); const two = await add("Dois"); await paid(await call("POST", `/panels/${two.body.id}/pay`, { months: 1 })); assert.equal((await call("GET", "/panels")).body.panels[1].billing.state, "active");
+    }
+  } finally { globalThis.fetch = real; await sql(`DELETE FROM revenda_pro_networks WHERE network_id=:id`, { id: DELTATV_NETWORK }); await sql(`DELETE FROM platform_settings WHERE key='revenda_extra_panel:deltatv'`); }
+});
