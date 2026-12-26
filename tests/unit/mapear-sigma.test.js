@@ -64,6 +64,10 @@ test("senha errada: uma tentativa só; captcha e Cloudflare: para e avisa", asyn
   r = await run({ captcha: true }); assert.equal(r.ok, false); assert.equal(logins(r).length, 1); assert.equal(r.report.login.exigeCaptcha, true);
   await assert.rejects(run({ cloudflare: true }), /Cloudflare/);
 });
+test("teste de login: uma tentativa, só usuário e senha, sem inventar captcha", async () => {
+  let r = await run({}, { onlyLogin: true }); assert.equal(r.ok, true); assert.deepEqual(Object.keys(logins(r)[0].b).sort(), ["password", "username"]); assert.deepEqual(r.calls.map((c) => `${c.m} ${c.p}`), ["GET /", "POST /api/auth/login", "POST /api/auth/logout"]);
+  r = await run({ captcha: true }, { onlyLogin: true }); assert.equal(r.ok, false); assert.equal(r.report.login.exigeCaptcha, true); assert.equal(logins(r).length, 1);
+});
 test("duas etapas: pede o código e continua", async () => {
   const r = await run({ twofactor: true }, { askCode: async () => "123456" }); assert.equal(r.ok, true, JSON.stringify(r.report.avisos)); assert.equal(r.report.login.duasEtapas, true); assert.equal(logins(r).length, 2); assert.ok(!JSON.stringify(r.report).includes("123456"));
   assert.equal((await run({ twofactor: true })).ok, false);

@@ -3,6 +3,7 @@
  * Mapeia um painel Sigma para a integração por usuário e senha.
  *
  *   node scripts/mapear-sigma.mjs
+ *   node scripts/mapear-sigma.mjs --teste-login     (só responde se o painel aceita entrar com usuário e senha, sem captcha)
  *
  * Pergunta o endereço, o usuário e a senha e gera um arquivo sigma-mapa-*.json. O que ele faz, nesta ordem:
  *   1. lê a tela do painel e os arquivos JavaScript dela, e anota as rotas que o próprio painel usa;
@@ -114,18 +115,18 @@ const RISKY = /refresh|log-?out|sign-?out|delete|destroy|remove|export|download|
 const KNOWN = ["/auth/me", "/me", "/user", "/customers", "/packages", "/servers", "/resellers", "/dns", "/templates", "/dashboard", "/settings"];
 const wanted = (p) => /customer|client|package|server|reseller|\/me\b|auth|user|credit|dns|template|dashboard|profile|setting/i.test(p);
 
-export async function mapear({ address, username, password, askCode = async () => "", confirm = async () => false, log = say }) {
+export async function mapear({ address, username, password, askCode = async () => "", confirm = async () => false, log = say, onlyLogin = false }) {
   const start = new URL(/^https?:\/\//i.test(address) ? address : `https://${address}`), origin = start.origin;
   const c = client(origin), report = { versao: 1, gerado: new Date().toISOString(), painel: { https: start.protocol === "https:" }, avisos: [], login: {}, leitura: [], rotas: [] };
   const warn = (t) => { report.avisos.push(t); log(`  ! ${t}`); };
 
-  log("\n1/4 Lendo a tela do painel...");
+  if (!onlyLogin) log("\n1/4 Lendo a tela do painel...");
   let page = await c.go("GET", start.pathname && start.pathname !== "/" ? `${origin}${start.pathname}` : `${origin}/`), at = page.url;
   for (let i = 0; i < 5 && page.status >= 300 && page.status < 400 && page.location; i += 1) { at = new URL(page.location, at).href; if (new URL(at).origin !== origin) throw new Stop(`O endereço manda para outro site (${new URL(at).host}). Rode de novo com esse endereço.`); page = await c.go("GET", at); }
   if (challenged(page)) throw new Stop("O painel está atrás de uma verificação do Cloudflare, que não deixa programas entrarem. Não dá para integrar por usuário e senha neste endereço; use o token da API de Revenda.");
   if (page.status >= 400) throw new Stop(`O painel respondeu HTTP ${page.status}. Confira o endereço.`);
   report.painel.servidor = page.headers.get("server"); report.painel.titulo = /sigma/i.test(page.text) ? "cita Sigma" : "não cita Sigma";
-  const queue = scriptsIn(page.text, at), seen = new Set(queue), files = [{ url: at, text: page.text }]; let bytes = 0;
+  const queue = onlyLogin ? [] : scriptsIn(page.text, at), seen = new Set(queue), files = [{ url: at, text: page.text }]; let bytes = 0;
   while (queue.length && files.length < MAX_JS && bytes < MAX_JS_BYTES) {
     const batch = await Promise.all(queue.splice(0, 6).map((u) => c.go("GET", u).catch(() => null)));
     for (const r of batch) {
@@ -143,8 +144,8 @@ export async function mapear({ address, username, password, askCode = async () =
   const bases = [...new Set([...everything.matchAll(/(?:baseURL|baseUrl|apiUrl|API_URL)["']?\s*[:=]\s*["'`]([^"'`\s]{1,200})["'`]/g)].map((m) => m[1]))];
   report.painel.arquivosLidos = files.length - 1; report.painel.prefixos = bases.map((b) => (/^https?:/.test(b) ? `(outro endereço)${new URL(b).pathname}` : b));
   report.painel.csrf = /sanctum\/csrf-cookie/.test(everything);
-  log(`  ${files.length - 1} arquivo(s) lido(s), ${routes.length} rota(s) encontrada(s).`);
-  if (!routes.length) warn("Não achei rotas no JavaScript do painel; sigo com os caminhos mais comuns.");
+  if (!onlyLogin) log(`  ${files.length - 1} arquivo(s) lido(s), ${routes.length} rota(s) encontrada(s).`);
+  if (!routes.length && !onlyLogin) warn("Não achei rotas no JavaScript do painel; sigo com os caminhos mais comuns.");
 
   let api = origin;
   const outside = bases.filter((b) => /^https?:\/\//.test(b) && new URL(b).origin !== origin && /api/i.test(b));
@@ -152,7 +153,7 @@ export async function mapear({ address, username, password, askCode = async () =
   const prefixes = [...new Set([...bases.map((b) => { try { return new URL(b, api).pathname.replace(/\/+$/, ""); } catch { return ""; } }), "/api", ""])];
   const full = (path, prefix) => { const p = path.startsWith("/") ? path : `/${path}`; return `${api}${prefix && !p.startsWith(`${prefix}/`) ? prefix : ""}${p}`; };
 
-  log("2/4 Entrando com o seu usuário...");
+  log(onlyLogin ? "\nTentando entrar só com usuário e senha..." : "2/4 Entrando com o seu usuário...");
   const loginRoutes = [...new Set([...routes.filter((r) => ["POST", "?"].includes(r.method) && /(^|\/)(log-?in|sign-?in|authenticate)$/i.test(r.path)).map((r) => r.path), "/auth/login", "/login"])];
   let tries = 0, inside = null, prefix = "", locked = null;
   if (report.painel.csrf) await c.go("GET", `${api}/sanctum/csrf-cookie`).catch(() => null);
@@ -180,6 +181,7 @@ export async function mapear({ address, username, password, askCode = async () =
     }
   }
   if (!inside) warn(locked || "Não achei a rota de login. O mapa vai só com as rotas lidas do JavaScript.");
+  else if (onlyLogin) await c.go("POST", full("/auth/logout", prefix), {}).catch(() => null);
   else {
     log("  Entrou.");
     log("3/4 Lendo as rotas de consulta (nada é alterado)...");
@@ -232,7 +234,15 @@ async function main() {
   say("Mapeador do painel Sigma. Só faz leitura: não cria, não renova e não apaga nada.\n");
   const address = (await ask("Endereço do painel (ex.: https://meupainel.sigmab.pro): ")).trim(), username = (await ask("Usuário: ")).trim(), password = await ask("Senha (não aparece enquanto digita): ", true);
   if (!address || !username || !password) throw new Stop("Preencha o endereço, o usuário e a senha.");
-  const { report, ok, routes } = await mapear({ address, username, password, askCode: () => ask("Código da verificação em duas etapas: "), confirm: async (q) => /^s/i.test(await ask(`${q} (s/n) `)) });
+  const onlyLogin = process.argv.includes("--teste-login");
+  const { report, ok, routes } = await mapear({ onlyLogin, address, username, password, askCode: () => ask("Código da verificação em duas etapas: "), confirm: async (q) => /^s/i.test(await ask(`${q} (s/n) `)) });
+  if (onlyLogin) {
+    say(ok ? "\nRESULTADO: ENTROU. Este painel aceita usuário e senha, sem captcha."
+      : report.login.exigeCaptcha ? "\nRESULTADO: PEDIU CAPTCHA. Este painel não aceita entrar só com usuário e senha."
+        : `\nRESULTADO: NÃO ENTROU (${report.login.status ? `HTTP ${report.login.status}` : "não achei a tela de login"}). Confira o usuário e a senha antes de repetir.`);
+    say(`Resposta do painel: ${JSON.stringify({ status: report.login.status, pede: report.login.camposRecusados ?? [], aviso: report.avisos[0] ?? "" })}\nMande essas duas linhas no chat.`);
+    return;
+  }
   const file = resolve(`sigma-mapa-${new Date().toISOString().slice(0, 16).replace(/\D/g, "")}.json`);
   writeFileSync(file, JSON.stringify(report, null, 1), { mode: 0o600 });
   say(`4/4 Pronto${ok ? "" : ", mas sem entrar na conta"}: ${routes} rota(s) no mapa.\n\nArquivo: ${file}\nMande esse arquivo no chat. Ele não tem a sua senha, usuário, token, endereço nem dados de clientes.`);
