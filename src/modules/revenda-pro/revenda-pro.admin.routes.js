@@ -10,7 +10,7 @@ import { getPanelSettings, savePanelSettings } from "./settings.service.js";
 import * as svc from "./revenda-pro.service.js";
 import { networkRouter, noImpersonation } from "./network.routes.js";
 import { DELTATV_NETWORK } from "./network.service.js";
-import { SORTS, STATES, summaryOf } from "./network-stats.service.js";
+import { SORTS, STATES, photosOf, summaryOf } from "./network-stats.service.js";
 import { manageRouter } from "./manage.routes.js";
 import * as manage from "./manage.service.js";
 import { getNetworkAppRenew, setNetworkAppRenew } from "../whatsapp/app-renew.service.js";
@@ -19,6 +19,7 @@ const id = z.object({ id: z.string().uuid() });
 const pageInput = z.object({ ...pageQuery, q: z.string().max(100).optional() });
 const accountsInput = pageInput.extend({ role: z.enum(["master", "reseller"]).optional(), state: z.enum(STATES).optional(), sort: z.enum(SORTS).optional(),
   parent: z.union([z.literal("top"), z.string().uuid()]).optional() });
+const photosBody = z.object({ ids: z.array(z.string().uuid()).min(1).max(50) }).strict();
 // Só o Superadmin escolhe a rede; o Admin já vê apenas a dele.
 const networkInput = { network: z.string().uuid().optional() };
 const ownerOf = (network) => (network === undefined ? undefined : network === DELTATV_NETWORK ? null : network);
@@ -59,6 +60,7 @@ superadminRevenda.get("/accounts", validate({ query: accountsInput.extend(networ
   const { network, ...query } = req.valid.query;
   res.json(await svc.listAccounts({ ...query, ownerAdminId: ownerOf(network) }));
 });
+superadminRevenda.post("/photos", validate({ body: photosBody }), async (req, res) => res.json(await photosOf([...new Set(req.valid.body.ids)])));
 superadminRevenda.get("/summary", validate({ query: z.object(networkInput) }), async (req, res) => res.json(await summaryOf(ownerOf(req.valid.query.network))));
 superadminRevenda.post("/masters", validate({ body: newAccountBody }), async (req, res) =>
   res.status(201).json(await svc.createMaster(req.valid.body, actorOf(req))));
@@ -111,6 +113,7 @@ workspaceRevenda.put("/settings", validate({ body: settingsBody }), async (req, 
 });
 workspaceRevenda.get("/accounts", validate({ query: accountsInput }), async (req, res) =>
   res.json(await svc.listAccounts({ ...req.valid.query, ownerAdminId: req.networkOwnerId })));
+workspaceRevenda.post("/photos", validate({ body: photosBody }), async (req, res) => res.set("Cache-Control", "private, no-store").json(await photosOf([...new Set(req.valid.body.ids)], ownNetwork(req))));
 workspaceRevenda.get("/summary", async (req, res) => res.json(await summaryOf(ownNetwork(req))));
 workspaceRevenda.post("/masters", validate({ body: newAccountBody }), async (req, res) => {
   if (req.valid.body.months > 0) titular(req);

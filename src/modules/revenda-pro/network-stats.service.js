@@ -2,6 +2,8 @@ import { QueryTypes } from "sequelize";
 import { env } from "../../config/env.js";
 import { sequelize } from "../../db/models/index.js";
 import { flushPresence } from "../devices/presence.js";
+import { avatarVersion, findAvatarOwners, getPartnerAvatarImages } from "../partners/partner-avatar.service.js";
+import { logoPath } from "./brand.service.js";
 
 /** Números da rede de cada conta do Revenda Pro (só leitura): quem está abaixo, em quantos degraus, e o que cada degrau tem. */
 const select = (sql, replacements) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
@@ -99,4 +101,19 @@ export async function pageOf({ owner, role, q, parent, state, sort = "recent", p
   const [rows, [{ total }]] = await Promise.all([
     select(`SELECT p.id ${from} ORDER BY ${ORDERS[sort]}, p.id LIMIT :limit OFFSET :offset`, r), select(`SELECT count(*)::int AS total ${from}`, r)]);
   return { ids: rows.map((x) => x.id), total };
+}
+
+/** Ícone de cada conta: logo própria (endereço público) e a versão da foto de perfil. A foto em si vem de photosOf. */
+export async function iconsOf(partners) {
+  if (!partners.length) return new Map();
+  const [logos, photos] = await Promise.all([
+    select(`SELECT id, panel_brand_updated_at AS at FROM partners WHERE id IN (:ids) AND panel_brand_logo IS NOT NULL`, { ids: partners.map((p) => p.id) }),
+    findAvatarOwners(partners)]);
+  const at = new Map(logos.map((l) => [l.id, l.at]));
+  return new Map(partners.map((p) => [p.id, { logoUrl: at.has(p.id) ? logoPath(p.id, at.get(p.id)) : null, photo: avatarVersion(photos.get(p.id)) }]));
+}
+/** Fotos de perfil, só das contas que este admin enxerga. */
+export async function photosOf(ids, owner) {
+  const rows = await select(`SELECT p.id FROM partners p WHERE p.id IN (:ids) AND ${LIVE} ${owner === undefined ? "" : "AND p.owner_admin_id IS NOT DISTINCT FROM :owner"}`, { ids, owner: owner ?? null });
+  return { data: rows.length ? (await getPartnerAvatarImages(rows.map((r) => r.id))).map((x) => ({ id: x.partnerId, photo: x.avatarVersion, image: x.avatarData })) : [] };
 }

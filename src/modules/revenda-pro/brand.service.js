@@ -10,7 +10,7 @@ import { audit } from "../../shared/audit.js";
 export const BRAND_COLORS = ["roxo", "azul", "ciano", "verde", "laranja", "vermelho", "rosa", "dourado"];
 const MAX_LOGO = 160_000; // caracteres do data URI (~118 KB de imagem)
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: "SELECT" });
-const logoPath = (id, at) => `/api/v1/revenda-pro/brand/${id}/logo?v=${at ? new Date(at).getTime().toString(36) : "0"}`;
+export const logoPath = (id, at) => `/api/v1/revenda-pro/brand/${id}/logo?v=${at ? new Date(at).getTime().toString(36) : "0"}`;
 
 /** Marca que o painel desta revenda mostra: cada item (nome, cor, logo) é o próprio ou o da revenda de cima mais próxima. */
 export async function effectiveBrand(partnerId) {

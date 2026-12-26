@@ -13,7 +13,8 @@ const password = "Only-for-local-tests-2026!"; let server, base, root, admin, ot
 async function staff(role) {
   const email = `rn-${randomUUID().slice(0, 8)}@example.test`; const u = await db.AdminUser.create({ name: "Dono da rede", email, passwordHash: await hashPassword(password), role });
   const login = await fetch(`${base}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) }).then((r) => r.json());
-  return { id: u.id, get: async (p) => { const r = await fetch(`${base}/api/v1/admin/${role === "admin" ? "workspace/" : ""}revenda-pro${p}`, { headers: { Authorization: `Bearer ${login.accessToken}` } }); return { status: r.status, body: await r.json() }; } };
+  const post = async (p, body) => { const r = await fetch(`${base}/api/v1/admin/${role === "admin" ? "workspace/" : ""}revenda-pro${p}`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${login.accessToken}` }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+  return { id: u.id, post, get: async (p) => { const r = await fetch(`${base}/api/v1/admin/${role === "admin" ? "workspace/" : ""}revenda-pro${p}`, { headers: { Authorization: `Bearer ${login.accessToken}` } }); return { status: r.status, body: await r.json() }; } };
 }
 async function account(name, parent = null, { plan = "paid", days = 60, status = "active", role = "master", owner = admin.id, credits = 0, clients = 0, tvs = 0, online = 0 } = {}) {
   const [{ id }] = await sql(`INSERT INTO partners (name, slug, starts_at, ends_at, kind, distribution_role, panel_plan, panel_grace_days, parent_partner_id, owner_admin_id, status) VALUES (:name, :s, now() - interval '90 days', now() + (:days * interval '1 day'), 'reseller', :role, :plan, 3, :parent, :owner, :status) RETURNING id`, { name, s: `rn-${randomUUID().slice(0, 8)}`, days, role, plan, parent, owner, status });
@@ -61,4 +62,16 @@ test("ficha da conta: rede por degrau e caminho até o topo", async () => {
   const { body } = await admin.get(`/accounts/${E}`); assert.deepEqual(body.path.map((x) => x.name), ["Ana", "Bia", "Duda"]); assert.equal(body.network.resellers, 0);
   const b = (await admin.get(`/accounts/${B}`)).body; assert.deepEqual([b.network.resellers, b.network.depth, b.month.bought], [2, 2, 5]);
   assert.equal((await other.get(`/accounts/${B}`)).status, 404); void [C, D, F];
+});
+test("ícone da revenda: logo própria e foto de perfil, só para quem é dono da rede", async () => {
+  const photo = `data:image/png;base64,${Buffer.from("foto").toString("base64")}`;
+  const u = await db.AdminUser.create({ name: "Bia", email: `rn-${randomUUID().slice(0, 8)}@example.test`, passwordHash: "x", role: "partner", partnerId: B });
+  await sql(`INSERT INTO admin_user_profiles(admin_user_id, avatar_data) VALUES(:id, :photo)`, { id: u.id, photo });
+  await sql(`UPDATE partners SET panel_brand_logo=:photo, panel_brand_updated_at=now() WHERE id=:id`, { photo, id: C });
+  const rows = (await admin.get(`/accounts?parent=${A}&sort=name`)).body.data; const [bia, caio] = rows;
+  assert.equal(bia.icon.logoUrl, null); assert.ok(bia.icon.photo); assert.equal(caio.icon.photo, null);
+  assert.equal((await fetch(base + caio.icon.logoUrl)).status, 200); assert.doesNotMatch(JSON.stringify(rows), /base64/); // a lista não carrega imagem
+  assert.deepEqual((await admin.post("/photos", { ids: [B, C] })).body.data, [{ id: B, photo: bia.icon.photo, image: photo }]);
+  assert.deepEqual((await other.post("/photos", { ids: [B] })).body.data, []); assert.equal((await root.post("/photos", { ids: [B] })).body.data.length, 1);
+  assert.equal((await admin.get(`/accounts/${B}`)).body.account.icon.photo, bia.icon.photo);
 });

@@ -16,7 +16,7 @@ import { lockNetworkOwner } from "../admin-workspaces/account-provisioning.js";
 import { accessEndsAt, panelState, canInvite, canManageNetwork, renewalEnd, addCalendarMonths, canBuyCredits, feeFor, isTopAccount, isHouse } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
 import { assertBelowMax, creditPrices, saveNetworkPrice } from "./credit-price.service.js";
-import { monthOf, networksOf, pageOf } from "./network-stats.service.js";
+import { iconsOf, monthOf, networksOf, pageOf } from "./network-stats.service.js";
 import { appRenewAddon, appRenewStatusFor } from "../whatsapp/app-renew.service.js";
 import { receiverContact, networkIdOf } from "./network.service.js";
 
@@ -109,11 +109,11 @@ export async function listAccounts({ ownerAdminId, page, pageSize, ...filters })
   const owners = [...new Set(rows.map((p) => p.ownerAdminId).filter(Boolean))];
   const names = new Map((owners.length ? await AdminUser.findAll({ where: { id: owners }, attributes: ["id", "name", "email"] }) : []).map((u) => [u.id, u.name || u.email]));
   const settings = new Map(await Promise.all([...new Set(rows.map((p) => p.ownerAdminId))].map(async (owner) => [owner, await getPanelSettings(owner)])));
-  const [networks, months] = await Promise.all([networksOf(ids), monthOf(ids)]);
+  const [networks, months, icons] = await Promise.all([networksOf(ids), monthOf(ids), iconsOf(rows)]);
   const result = paged(await Promise.all(rows.map(async (p) => {
     const { buy, selling } = await creditPrices(p, settings.get(p.ownerAdminId));
     return { ...(await accountView(p)), credits: await creditBalanceOf(p.id), parentName: parents.get(p.parentPartnerId) ?? null,
-      networkName: names.get(p.ownerAdminId ?? null) ?? "DeltaTV", createdAt: p.createdAt, network: networks.get(p.id), month: months.get(p.id),
+      networkName: names.get(p.ownerAdminId ?? null) ?? "DeltaTV", createdAt: p.createdAt, network: networks.get(p.id), month: months.get(p.id), icon: icons.get(p.id),
       priceCents: canBuyCredits(p) && !isHouse(p) ? buy.base : null, sellCents: selling?.sellCents ?? null };
   })), total, { page, pageSize });
   return { ...result, meta: { ...result.meta, panelUrl: env.revendaProUrl } };

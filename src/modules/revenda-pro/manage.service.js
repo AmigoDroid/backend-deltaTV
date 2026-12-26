@@ -20,7 +20,7 @@ import { addCalendarMonths } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
 import * as accounts from "./revenda-pro.service.js";
 import { DELTATV_NETWORK } from "./network.service.js";
-import { monthOf, networksOf, pathOf } from "./network-stats.service.js";
+import { iconsOf, monthOf, networksOf, pathOf } from "./network-stats.service.js";
 
 /**
  * Controle do Revenda Pro pelo admin. TODA função recebe `scope`: undefined = Superadmin (qualquer rede);
@@ -85,10 +85,10 @@ export async function accountDetail(id, scope) {
       FROM revenda_pro_orders o JOIN partners buyer ON buyer.id=o.partner_id LEFT JOIN partners seller ON seller.id=o.seller_partner_id
       WHERE o.partner_id=:id OR o.seller_partner_id=:id ORDER BY o.created_at DESC LIMIT 50`, { id }),
   ]);
-  const [networks, months, path] = await Promise.all([networksOf([id]), monthOf([id]), pathOf(id)]);
+  const [networks, months, path, icons] = await Promise.all([networksOf([id]), monthOf([id]), pathOf(id), iconsOf([p])]);
   return {
     network: networks.get(id), month: months.get(id), path, // rede abaixo, por degrau; movimento do mês; do topo até quem está acima
-    account: { ...overview, credits, createdAt: p.createdAt, parent: parent ? { id: parent.id, name: parent.name } : null, networkId: p.ownerAdminId },
+    account: { ...overview, credits, createdAt: p.createdAt, icon: icons.get(id), parent: parent ? { id: parent.id, name: parent.name } : null, networkId: p.ownerAdminId },
     finance: { clientsMonthlyCents: Number(money.monthly), creditsBoughtCents: Number(money.orders) + Number(money.pix), feesPaidCents: Number(money.fees) },
     children, providers, codes, devices, ledger, payments,
   };
