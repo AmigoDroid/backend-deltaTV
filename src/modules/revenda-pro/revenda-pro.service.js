@@ -16,6 +16,7 @@ import { lockNetworkOwner } from "../admin-workspaces/account-provisioning.js";
 import { accessEndsAt, panelState, canInvite, canManageNetwork, renewalEnd, addCalendarMonths, canBuyCredits, feeFor, isTopAccount, isHouse } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
 import { assertBelowMax, creditPrices, saveNetworkPrice } from "./credit-price.service.js";
+import { monthOf, networksOf, pageOf } from "./network-stats.service.js";
 import { appRenewAddon, appRenewStatusFor } from "../whatsapp/app-renew.service.js";
 import { receiverContact, networkIdOf } from "./network.service.js";
 
@@ -100,16 +101,21 @@ export async function listChildren(parentId, { page, pageSize }) {
   return paged(await Promise.all(rows.map(accountView)), count, { page, pageSize });
 }
 
-export async function listAccounts({ ownerAdminId, role, q, page, pageSize }) {
-  const where = { panelPlan: ["trial", "paid"], status: { [Op.ne]: "deleted" },
-    ...(role ? { distributionRole: role } : {}), ...(ownerAdminId === undefined ? {} : { ownerAdminId }) };
-  if (q) where[Op.or] = ["name", "contactEmail"].map((field) => ({ [field]: { [Op.iLike]: `%${q.replace(/[%_\\]/g, "")}%` } }));
-  const { rows, count } = await Partner.findAndCountAll({ where, order: [["createdAt", "DESC"], ["id", "ASC"]], limit: pageSize, offset: (page - 1) * pageSize });
+export async function listAccounts({ ownerAdminId, page, pageSize, ...filters }) {
+  const { ids, total } = await pageOf({ owner: ownerAdminId, page, pageSize, ...filters });
+  const byId = new Map((await Partner.findAll({ where: { id: ids } })).map((p) => [p.id, p]));
+  const rows = ids.map((id) => byId.get(id)).filter(Boolean);
   const parents = new Map((await Partner.findAll({ where: { id: rows.map((p) => p.parentPartnerId).filter(Boolean) }, attributes: ["id", "name"] })).map((p) => [p.id, p.name]));
-  const owners = rows.map((p) => p.ownerAdminId).filter(Boolean);
-  const networks = new Map((owners.length ? await AdminUser.findAll({ where: { id: [...new Set(owners)] }, attributes: ["id", "name", "email"] }) : []).map((u) => [u.id, u.name || u.email]));
-  const result = paged(await Promise.all(rows.map(async (p) => ({ ...(await accountView(p)), credits: await creditBalanceOf(p.id),
-    parentName: parents.get(p.parentPartnerId) ?? null, networkName: networks.get(p.ownerAdminId ?? null) ?? 'DeltaTV' }))), count, { page, pageSize });
+  const owners = [...new Set(rows.map((p) => p.ownerAdminId).filter(Boolean))];
+  const names = new Map((owners.length ? await AdminUser.findAll({ where: { id: owners }, attributes: ["id", "name", "email"] }) : []).map((u) => [u.id, u.name || u.email]));
+  const settings = new Map(await Promise.all([...new Set(rows.map((p) => p.ownerAdminId))].map(async (owner) => [owner, await getPanelSettings(owner)])));
+  const [networks, months] = await Promise.all([networksOf(ids), monthOf(ids)]);
+  const result = paged(await Promise.all(rows.map(async (p) => {
+    const { buy, selling } = await creditPrices(p, settings.get(p.ownerAdminId));
+    return { ...(await accountView(p)), credits: await creditBalanceOf(p.id), parentName: parents.get(p.parentPartnerId) ?? null,
+      networkName: names.get(p.ownerAdminId ?? null) ?? "DeltaTV", createdAt: p.createdAt, network: networks.get(p.id), month: months.get(p.id),
+      priceCents: canBuyCredits(p) && !isHouse(p) ? buy.base : null, sellCents: selling?.sellCents ?? null };
+  })), total, { page, pageSize });
   return { ...result, meta: { ...result.meta, panelUrl: env.revendaProUrl } };
 }
 
