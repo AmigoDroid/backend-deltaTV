@@ -49,6 +49,29 @@ async function tv(partnerId) {
 before(async () => { server = createApp().listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r)); base = `http://127.0.0.1:${server.address().port}`; });
 after(async () => { server?.close(); await sequelize.close(); rmSync(dir, { recursive: true, force: true }); });
 
+test("fundo pronto para o Roku: 1280 × 720, efeitos aplicados, só do tema em uso", async () => {
+  const { default: sharp } = await import("sharp");
+  const a = await account("reseller"); const t = await tv(a.id);
+  const photo = sharp({ create: { width: 1920, height: 1200, channels: 3, background: { r: 200, g: 40, b: 40 } } });
+  const bg = await a.call("POST", "/images/background", await photo.webp().toBuffer()); assert.equal(bg.status, 201, JSON.stringify(bg.body));
+  const fx = { blur: 30, dim: 50, saturation: 100, filter: "pb", gradient: "bottom" };
+  assert.equal((await a.call("PUT", "", theme({ background: bg.body.name, effects: fx }))).status, 200);
+  const url = (await t.get("0")).body.theme.images.backgroundTv; assert.match(url, /\.webp\.tv-30-100-pb\.jpg$/);
+  const get = (u) => fetch(base + new URL(u).pathname);
+  const [one, two] = await Promise.all([get(url), get(url)]);
+  assert.deepEqual([one.status, two.status, one.headers.get("content-type")], [200, 200, "image/jpeg"]);
+  const bytes = Buffer.from(await one.arrayBuffer()); const info = imageInfo(bytes);
+  assert.deepEqual([info.ext, info.width, info.height], ["jpg", 1280, 720]);
+  const [r, g, b] = await sharp(bytes).raw().toBuffer(); // preto e branco, com o mesmo brilho
+  assert.ok(Math.max(r, g, b) - Math.min(r, g, b) < 4 && Math.abs(g - 74) < 6, `${r} ${g} ${b}`);
+  assert.equal((await get(url.replace("tv-30-", "tv-31-"))).status, 404); // efeito que nenhum tema usa
+  // trocou o desfoque: outro endereço; excluiu a original: as prontas vão junto
+  await a.call("PUT", "", theme({ background: bg.body.name, effects: { ...fx, blur: 0, filter: "sepia", saturation: 150 } }));
+  assert.equal((await get((await t.get("0")).body.theme.images.backgroundTv)).status, 200);
+  const { removeImage } = await import("../../src/modules/app-theme/theme.storage.js"); await removeImage(bg.body.name);
+  assert.equal(existsSync(path.join(dir, path.basename(url))), false);
+});
+
 test("a TV recebe o tema, e só de novo quando a versão muda", async () => {
   const a = await account("reseller"); const t = await tv(a.id);
   let r = await t.get(); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual([r.body.version, r.body.theme], ["0", null]);

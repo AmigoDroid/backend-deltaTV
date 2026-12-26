@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { env } from "../../config/env.js";
 import { AppError } from "../../shared/errors.js";
 import { FILE_RE } from "./theme.schema.js";
+import { baseOf, removeReady, serveReady } from "./theme.tv-image.js";
 
 /**
  * Imagens do tema em disco: <24 hex aleatórios>.<ext>. Públicas (os apps baixam sem login) e com cache longo,
@@ -59,6 +60,7 @@ export async function storeImage(kind, bytes) {
 }
 export async function removeImage(name) {
   if (FILE_RE.test(String(name))) await fsp.unlink(path.join(themeDir, name)).catch(() => {});
+  if (FILE_RE.test(String(name))) await removeReady(themeDir, name);
 }
 
 /** Apaga da pasta os arquivos com mais de um dia que não estão em `known` (e restos de envio interrompido). */
@@ -66,7 +68,8 @@ export async function removeLooseFiles(known) {
   let names, n = 0;
   try { names = await fsp.readdir(themeDir); } catch { return 0; }
   for (const name of names) {
-    if (!FILE_RE.test(name.replace(/\.part$/, "")) || known.has(name)) continue;
+    const base = baseOf(name); // imagem pronta para a TV: vive enquanto a original existir
+    if (base ? known.has(base) && !name.endsWith(".part") : !FILE_RE.test(name.replace(/\.part$/, "")) || known.has(name)) continue;
     try {
       const file = path.join(themeDir, name);
       if (Date.now() - (await fsp.stat(file)).mtimeMs > 86_400_000) { await fsp.unlink(file); n += 1; }
@@ -77,6 +80,7 @@ export async function removeLooseFiles(known) {
 
 export function serveThemeImage(req, res, next) {
   const { name } = req.params;
+  if (baseOf(name)) return serveReady(themeDir, name, res, next);
   if (!FILE_RE.test(name)) return next(new AppError(404, "NOT_FOUND", "Arquivo não encontrado."));
   res.set({ "Content-Type": TYPES[name.split(".")[1]], "X-Content-Type-Options": "nosniff", "Access-Control-Allow-Origin": "*",
     "Cache-Control": "public, max-age=31536000, immutable" });

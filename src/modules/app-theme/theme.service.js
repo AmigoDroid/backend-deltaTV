@@ -4,6 +4,7 @@ import { audit } from "../../shared/audit.js";
 import { broadcastDeviceHint } from "../../realtime/device-channel.js";
 import { colorProblem, DEFAULT_COLORS, DEFAULT_CONFIG, FILTERS, GRADIENTS } from "./theme.schema.js";
 import { fileUrl, removeImage, removeLooseFiles, storeImage } from "./theme.storage.js";
+import { readyName } from "./theme.tv-image.js";
 
 /**
  * "Personalizar Sistema": tema dos aplicativos por revenda. Como na marca do painel, quem não tem tema próprio usa o da
@@ -39,7 +40,9 @@ export function themeJson(row) {
   if (!row) return null;
   const c = complete(row.config);
   return { schema: 1, version: versionOf(row), appName: c.appName,
-    images: { logo: fileUrl(c.logo), background: fileUrl(c.background) }, colors: c.colors, effects: c.effects };
+    images: { logo: fileUrl(c.logo), background: fileUrl(c.background),
+    // Já em 1280 × 720 com desfoque, saturação e filtro aplicados: para aparelhos que não sabem tratar imagem (Roku).
+    backgroundTv: fileUrl(readyName(c.background, c.effects)) }, colors: c.colors, effects: c.effects };
 }
 
 /** Dona do tema para um aparelho: a revenda da lista em uso (ou a dona da licença). */
