@@ -27,6 +27,8 @@ const priceTiers = z.array(z.object({ min: z.number().int().min(2).max(1000), pr
 
 const settingsBody = z.object({
   priceCents: price, masterFeeCents: price, priceTiers,
+  stepMode: z.enum(["off", "fixed", "percent"]), stepValue: z.number().int().min(0).max(1_000_000),
+  maxPriceCents: price.nullable(), resellerPricing: z.boolean(),
   minCredits: z.number().int().min(1).max(1000),
   trialDays: z.number().int().min(1).max(30),
   trialClientLimit: z.number().int().min(1).max(1000),
@@ -37,6 +39,11 @@ const settingsBody = z.object({
 const appRenewBody = z.object({ enabled: z.boolean(), feeCents: z.number().int().min(0).max(100_000).optional() }).strict();
 const priceBody = z.object({ priceCents: price.nullable(), feeCents: price.nullable(), priceTiers: priceTiers.nullable() })
   .partial().strict().refine((b) => Object.keys(b).length > 0, "Informe o valor.");
+
+// Quem pode mudar o próprio lucro (null = regra da rede) e a regra de degraus da árvore de um Master do topo (null = a da rede).
+const networkPriceBody = z.object({ canPrice: z.boolean().nullable(), resetMarkup: z.boolean(),
+  rule: z.object({ mode: z.enum(["off", "fixed", "percent"]), value: z.number().int().min(0).max(1_000_000), maxCents: price.nullable() }).strict().nullable(),
+}).partial().strict().refine((b) => Object.keys(b).length > 0, "Informe o que mudar.");
 
 /* ---------- Superadmin: /api/v1/admin/revenda-pro ---------- */
 export const superadminRevenda = Router();
@@ -54,6 +61,9 @@ superadminRevenda.put("/accounts/:id/house", noImpersonationRoute, validate({ pa
 // Preço combinado com uma conta; null volta ao valor padrão da rede dela.
 superadminRevenda.put("/accounts/:id/price", noImpersonationRoute, validate({ params: id, body: priceBody }),
   async (req, res) => res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body, actorOf(req))));
+
+superadminRevenda.put("/accounts/:id/network-price", noImpersonationRoute, validate({ params: id, body: networkPriceBody }),
+  async (req, res) => res.json(await svc.setNetworkPrice(req.valid.params.id, req.valid.body, actorOf(req))));
 
 superadminRevenda.get("/accounts/:id/app-renew", validate({ params: id }), async (req, res) => res.json(await getNetworkAppRenew(req.valid.params.id)));
 superadminRevenda.put("/accounts/:id/app-renew", noImpersonationRoute, validate({ params: id, body: appRenewBody }),
@@ -104,6 +114,11 @@ workspaceRevenda.put("/accounts/:id/house", validate({ params: id, body: z.objec
 workspaceRevenda.put("/accounts/:id/price", validate({ params: id, body: priceBody }), async (req, res) => {
   titular(req);
   res.json(await svc.setAccountPrice(req.valid.params.id, req.valid.body, actorOf(req), ownNetwork(req)));
+});
+
+workspaceRevenda.put("/accounts/:id/network-price", validate({ params: id, body: networkPriceBody }), async (req, res) => {
+  titular(req);
+  res.json(await svc.setNetworkPrice(req.valid.params.id, req.valid.body, actorOf(req), ownNetwork(req)));
 });
 
 workspaceRevenda.get("/accounts/:id/app-renew", validate({ params: id }), async (req, res) =>

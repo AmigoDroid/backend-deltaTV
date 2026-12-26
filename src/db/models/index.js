@@ -33,7 +33,7 @@ export const Partner = def("Partner", "partners", {
   // Conta comercial dona desta rede. NULL identifica a rede original da DeltaTV.
   ownerAdminId: { type: T.UUID },
   // Painel de Revenda (migration 20270121000001): NULL = conta que não é do painel; trial | paid.
-  panelPlan: str(8), panelGraceDays: int(0), panelPriceCents: { type: T.INTEGER, allowNull: true }, panelFeeCents: { type: T.INTEGER, allowNull: true }, panelPriceTiers: { type: T.JSONB, allowNull: true }, panelInviteToken: str(64),
+  panelPlan: str(8), panelGraceDays: int(0), panelPriceCents: { type: T.INTEGER, allowNull: true }, panelFeeCents: { type: T.INTEGER, allowNull: true }, panelMarkup: { type: T.JSONB, allowNull: true }, panelCanPrice: { type: T.BOOLEAN, allowNull: true }, panelPriceRule: { type: T.JSONB, allowNull: true }, panelPriceTiers: { type: T.JSONB, allowNull: true }, panelInviteToken: str(64),
   // Renovação pelo app (migration 20270121000024): ligada no Master principal, vale para a árvore toda.
   appRenewEnabled: { type: T.BOOLEAN, allowNull: false, defaultValue: false }, appRenewFeeCents: { type: T.INTEGER, allowNull: true },
   appRenewChangedAt: { type: T.DATE, allowNull: true }, appRenewChangedBy: { type: T.UUID, allowNull: true },

@@ -13,8 +13,9 @@ import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { clearContractAccessCache } from "../access/access.service.js";
 import { enforceLimit } from "../admin-workspaces/permissions.js";
 import { lockNetworkOwner } from "../admin-workspaces/account-provisioning.js";
-import { accessEndsAt, panelState, canInvite, canManageNetwork, renewalEnd, addCalendarMonths, canBuyCredits, priceFor, feeFor, isTopAccount, priceTableFor, isHouse } from "./panel.policy.js";
+import { accessEndsAt, panelState, canInvite, canManageNetwork, renewalEnd, addCalendarMonths, canBuyCredits, feeFor, isTopAccount, isHouse } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
+import { assertBelowMax, creditPrices, saveNetworkPrice } from "./credit-price.service.js";
 import { appRenewAddon, appRenewStatusFor } from "../whatsapp/app-renew.service.js";
 import { receiverContact, networkIdOf } from "./network.service.js";
 
@@ -77,9 +78,11 @@ export async function overview(partnerId) {
     (async () => (p.parentPartnerId && await receiverContact(p.parentPartnerId)) || receiverContact(networkIdOf(p.ownerAdminId)))(),
   ]);
   const appRenew = await appRenewAddon(p);
+  const { buy, selling } = await creditPrices(p, settings);
   const appRenewNetwork = await appRenewStatusFor(p.id);
   return {
-    ...view, credits, priceCents: priceFor(p, settings), priceTiers: canBuyCredits(p) ? priceTableFor(p, settings).tiers : [],
+    ...view, credits, priceCents: buy.base, priceTiers: canBuyCredits(p) ? buy.tiers : [], selling,
+    networkPrice: { canPrice: p.panelCanPrice ?? null, rule: p.panelPriceRule ?? null },
     // Master principal com renovação pelo app: a mensalidade inclui o valor por conta da árvore.
     monthlyFeeCents: isHouse(p) ? 0 : feeFor(p, settings) + appRenew.addonCents,
     brand: await effectiveBrand(p.id).catch(() => null),
@@ -292,7 +295,18 @@ export async function setAccountPrice(id, { priceCents, feeCents, priceTiers }, 
       ...(priceTiers === undefined ? {} : { panelPriceTiers: priceTiers?.length ? priceTiers : null }) };
     const previous = { priceCents: p.panelPriceCents ?? null, feeCents: p.panelFeeCents ?? null, priceTiers: p.panelPriceTiers ?? null };
     await p.update(patch, { transaction });
+    if (priceCents != null || priceTiers?.length) await assertBelowMax(p, transaction);
     await audit({ actor, action: "revenda.account.price", entityType: "partner", entityId: id, metadata: { previous, priceCents, feeCents, priceTiers }, transaction });
+  });
+  return overview(id);
+}
+
+/** Administração: quem pode mudar o próprio lucro por crédito e, no topo, a regra de degraus da árvore inteira. */
+export async function setNetworkPrice(id, input, actor, scope) {
+  await sequelize.transaction(async (transaction) => {
+    const p = await loadPanelAccount(id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (scope !== undefined && p.ownerAdminId !== scope) throw notFound("Revenda");
+    await saveNetworkPrice(p, input, actor, transaction);
   });
   return overview(id);
 }

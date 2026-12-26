@@ -3,6 +3,7 @@ import { sequelize, PlatformSetting } from "../../db/models/index.js";
 import { audit } from "../../shared/audit.js";
 import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { PANEL_DEFAULTS } from "./panel.policy.js";
+import { assertRule } from "./credit-price.service.js";
 
 const KEY = "revenda_panel";
 
@@ -16,13 +17,17 @@ export async function getPanelSettings(ownerAdminId, transaction) {
   if (!ownerAdminId) return main;
   const [own] = await sequelize.query(`SELECT settings FROM revenda_pro_networks WHERE network_id=:id`,
     { replacements: { id: ownerAdminId }, type: QueryTypes.SELECT, transaction });
-  return { ...main, ...(own?.settings || {}) };
+  if (!own?.settings) return main;
+  // Rede com regras próprias não herda os degraus nem o preço máximo que a DeltaTV definir depois na rede principal.
+  const { stepMode, stepValue, maxPriceCents, resellerPricing } = PANEL_DEFAULTS;
+  return { ...main, stepMode, stepValue, maxPriceCents, resellerPricing, ...own.settings };
 }
 
 /** Salva as regras de UMA rede. Limite do teste e carência valem na hora também para as contas dela. */
 export async function savePanelSettings(patch, actor, ownerAdminId = null) {
   const saved = await sequelize.transaction(async (transaction) => {
     const value = { ...(await getPanelSettings(ownerAdminId, transaction)), ...patch };
+    assertRule({ mode: value.stepMode, value: value.stepValue, maxCents: value.maxPriceCents }, { base: value.priceCents, tiers: value.priceTiers }, { needsCap: value.resellerPricing });
     let scope;
     if (ownerAdminId) {
       await sequelize.query(`INSERT INTO revenda_pro_networks(network_id, settings) VALUES(:id, CAST(:value AS jsonb))

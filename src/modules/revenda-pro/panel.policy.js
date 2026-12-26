@@ -2,6 +2,11 @@
 export const PANEL_DEFAULTS = Object.freeze({
   priceCents: 3000, // R$ 30,00 por mês: mesmo valor para Master, revenda e sub-revenda
   priceTiers: Object.freeze([]), // faixas: a partir de `min` créditos, cada um custa `priceCents`
+  // Degraus: quanto o crédito sobe de uma revenda para a de baixo. "off" = mesmo preço para todos.
+  stepMode: "off", // off | fixed (centavos) | percent (centésimos de %: 1250 = 12,5%)
+  stepValue: 0,
+  maxPriceCents: null, // proteção: nenhum crédito da rede passa deste valor
+  resellerPricing: false, // a revenda pode trocar o próprio lucro (dá para liberar ou bloquear conta por conta)
   minCredits: 1, // compra mínima de créditos (quantidade); não vale para mensalidade nem renovação
   masterFeeCents: 3000, // mensalidade do painel: o valor que TODA revenda paga a quem está acima para renovar o próprio painel (no topo, à DeltaTV)
   trialDays: 3,
@@ -22,9 +27,47 @@ export function priceTableFor(partner, settings) {
   return { base: priceFor(partner, settings), tiers: (custom ? partner.panelPriceTiers : settings.priceTiers) ?? [] };
 }
 
+export const PRICE_CEILING = 1_000_000; // R$ 10.000,00: limite do sistema quando a rede não tem preço máximo
+
+/** Soma o lucro de um degrau ao preço de quem vende. */
+export const addMarkup = (cents, { mode, value }) => (mode === "fixed" ? cents + value : mode === "percent" ? Math.round(cents * (10_000 + value) / 10_000) : cents);
+/** Esta revenda pode definir o próprio lucro? Vale o que foi decidido para ela; sem decisão, a regra da rede. */
+export const canSetPrice = (partner, settings) => partner.panelCanPrice ?? Boolean(settings.resellerPricing);
+/** Regra dos degraus que vale para a árvore de uma conta do topo: a própria dela, a da conta própria acima ou a da rede. */
+export const priceRuleFor = (root, settings, house = null) => root.panelPriceRule ?? house?.panelPriceRule
+  ?? { mode: settings.stepMode, value: settings.stepValue, maxCents: settings.maxPriceCents };
+
+/**
+ * Quanto a última conta de `chain` paga por crédito. `chain` vai do topo (quem compra do admin/DeltaTV) até a conta.
+ * Cada degrau soma o lucro de quem vende ao que ele próprio paga (as faixas por quantidade sobem junto) e nada passa do
+ * preço máximo. Sem degraus nem lucro próprio, todos pagam a tabela da rede.
+ */
+export function cascade(chain, settings, house = null) {
+  const rule = priceRuleFor(chain[0], settings, house);
+  const cap = Math.min(rule.maxCents ?? PRICE_CEILING, PRICE_CEILING);
+  const limit = ({ base, tiers }) => ({ base: Math.min(base, cap), tiers: tiers.map((t) => ({ min: t.min, priceCents: Math.min(t.priceCents, cap) })) });
+  let table = limit(priceTableFor(chain[0], settings)), stepped = false;
+  for (let i = 1; i < chain.length; i += 1) {
+    const seller = chain[i - 1], account = chain[i];
+    const markup = canSetPrice(seller, settings) && seller.panelMarkup ? seller.panelMarkup : rule.mode === "off" ? null : rule;
+    let next;
+    if (markup) {
+      next = { base: addMarkup(table.base, markup), tiers: table.tiers.map((t) => ({ min: t.min, priceCents: addMarkup(t.priceCents, markup) })) };
+      stepped = true;
+    } else {
+      next = { base: settings.priceCents, tiers: settings.priceTiers ?? [] };
+      // Alguém acima já somou lucro: quem vende daqui para baixo não pode vender por menos do que pagou.
+      if (stepped) next = { base: Math.max(next.base, table.base), tiers: next.tiers.map((t) => ({ min: t.min, priceCents: Math.max(t.priceCents, table.base) })) };
+    }
+    // Valor combinado com esta conta pela administração: passa por cima do degrau.
+    if (account.panelPriceCents != null || account.panelPriceTiers?.length) next = { base: account.panelPriceCents ?? next.base, tiers: account.panelPriceTiers ?? [] };
+    table = limit(next);
+  }
+  return { ...table, rule, capCents: rule.maxCents ?? null };
+}
+
 /** Valor de cada crédito numa compra de `quantity`: vale a maior faixa alcançada. */
-export function unitPriceFor(partner, settings, quantity) {
-  const { base, tiers } = priceTableFor(partner, settings);
+export function unitPriceOf({ base, tiers }, quantity) {
   return tiers.reduce((best, t) => (quantity >= t.min && t.min > best.min ? t : best), { min: 0, priceCents: base }).priceCents;
 }
 

@@ -29,6 +29,7 @@ import { partnerNotificationRoutes } from "../notifications/notification.routes.
 import { partnerHelpRoutes } from "../help/help.routes.js";
 import { listLedger } from "../credits/credit.service.js";
 import * as network from "./network.service.js";
+import { saveMarkup } from "./credit-price.service.js";
 import { paymentBody } from "./network.routes.js";
 import * as receiving from "./receiving.service.js";
 import { listDownloads } from "../downloads/download.service.js";
@@ -269,9 +270,13 @@ router.get("/credits", pixReadLimiter, validate({ query: z.object({ ...pageQuery
   // Sem Master acima, só uma Master compra (do admin ou da DeltaTV).
   const canBuy = payTo.ready && (overview.canBuyCredits || Boolean(req.panel.parentPartnerId) || overview.isTop);
   noStore(res).json({ balance: overview.credits, priceCents: overview.priceCents, rateCents: overview.priceCents,
-    maxRecharge: overview.canBuyCredits ? 1000 : 36, monthlyFeeCents: overview.monthlyFeeCents, appRenew: overview.appRenew, priceTiers: overview.priceTiers, minCredits: overview.minCredits, canBuy, canRecharge: canBuy, orders, ledger,
+    maxRecharge: overview.canBuyCredits ? 1000 : 36, monthlyFeeCents: overview.monthlyFeeCents, appRenew: overview.appRenew, priceTiers: overview.priceTiers, selling: overview.selling, minCredits: overview.minCredits, canBuy, canRecharge: canBuy, orders, ledger,
     payTo: { name: payTo.name, phone: payTo.phone }, kind: overview.canBuyCredits ? "credits" : "renewal" });
 });
+// Lucro que esta revenda soma no crédito vendido a quem está logo abaixo (só se a administração liberou). null = padrão da rede.
+router.put("/credits/selling", stockWriteLimiter, noImpersonation, validate({ body: z.object({ markup: z.object({
+  mode: z.enum(["fixed", "percent"]), value: z.number().int().min(0).max(1_000_000) }).strict().nullable() }).strict() }),
+  async (req, res) => noStore(res).json(await saveMarkup(req.panel, req.valid.body.markup, actorOf(req))));
 router.get("/credits/ledger", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) =>
   noStore(res).json(await listLedger({ partnerId: req.user.partnerId, ...req.valid.query })));
 // O front só informa QUANTOS créditos (ou meses) quer; o valor é o preço do painel e o destino é quem está acima.

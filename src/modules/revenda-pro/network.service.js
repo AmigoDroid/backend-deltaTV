@@ -14,7 +14,8 @@ import { createInfinitePay, normalizeHandle, HANDLE_RE } from "../distribution/g
 import * as pix from "../pix/pix.service.js";
 import { normalizeNetworkLimits } from "../admin-workspaces/permissions.js";
 import { getPanelSettings } from "./settings.service.js";
-import { isHouse, canManageNetwork, renewalEnd, priceFor, feeFor, isTopAccount, unitPriceFor, canBuyCredits } from "./panel.policy.js";
+import { creditTable } from "./credit-price.service.js";
+import { isHouse, canManageNetwork, renewalEnd, feeFor, isTopAccount, unitPriceOf, canBuyCredits } from "./panel.policy.js";
 import { creditBalanceOf } from "../credits/credit-ledger.js";
 import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { appRenewAddon } from "../whatsapp/app-renew.service.js";
@@ -235,7 +236,7 @@ export async function createOrder({ partner, user, actor, credits, kind: wanted 
 
   // Faixas por quantidade valem só na compra de créditos; mensalidade e renovação do painel têm valor fixo por mês.
   // Mensalidade (própria renovação do painel) e crédito têm valores diferentes: o painel paga a mensalidade; o crédito é para a rede.
-  const unit = kind === "credits" ? unitPriceFor(partner, settings, credits)
+  const unit = kind === "credits" ? unitPriceOf(await creditTable(partner, settings), credits)
     : feeFor(partner, settings) + (await appRenewAddon(partner)).addonCents; // renovação pelo app (só soma no Master principal)
   const amount = unit * credits;
   const open = await select(`SELECT * FROM revenda_pro_orders WHERE partner_id=:partner AND status IN ('pending','claimed')

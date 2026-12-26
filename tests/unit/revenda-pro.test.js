@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PANEL_DEFAULTS, accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths } from "../../src/modules/revenda-pro/panel.policy.js";
+import { PANEL_DEFAULTS, accessEndsAt, panelState, canManageNetwork, renewalEnd, addCalendarMonths, cascade, unitPriceOf } from "../../src/modules/revenda-pro/panel.policy.js";
 
 const now = new Date("2026-06-10T12:00:00Z");
 const day = 86_400_000;
@@ -47,4 +47,38 @@ test("convite e recebimento: dinheiro exige o titular da rede; webhook não conf
   assert.match(admin, /scopeOf: \(req\) => req\.networkOwnerId/); // o Admin nunca sai da própria rede
   assert.match(read("network.routes.js"), /svc\.webhookOrder\(req\.valid\.params\.id\)/);
   assert.match(read("network.service.js"), /info\.externalReference === order\.id && info\.amountCents === order\.amount_cents/);
+});
+
+/* ---------- Preço do crédito em degraus ---------- */
+const net = (over = {}) => ({ ...PANEL_DEFAULTS, priceCents: 1000, ...over });
+const steps = (settings, chain, house) => chain.map((_, i) => cascade(chain.slice(0, i + 1), settings, house).base);
+const four = [{}, {}, {}, {}];
+
+test("degraus desligados: todos pagam a tabela da rede, como sempre foi", () => {
+  assert.deepEqual(steps(net(), four), [1000, 1000, 1000, 1000]);
+  // valor combinado com o topo (acima ou abaixo do padrão) não muda o preço de quem está abaixo
+  assert.deepEqual(steps(net(), [{ panelPriceCents: 700 }, {}, { panelPriceCents: 1500 }, {}]), [700, 1000, 1500, 1000]);
+});
+test("valor fixo soma em cada degrau e trava no preço máximo", () => {
+  assert.deepEqual(steps(net({ stepMode: "fixed", stepValue: 200, maxPriceCents: 1300 }), four), [1000, 1200, 1300, 1300]);
+});
+test("porcentagem é sobre o que o degrau de cima pagou", () => {
+  assert.deepEqual(steps(net({ stepMode: "percent", stepValue: 1000, maxPriceCents: 5000 }), four), [1000, 1100, 1210, 1331]);
+});
+test("faixas por quantidade sobem junto e também respeitam o máximo", () => {
+  const t = cascade([{}, {}], net({ stepMode: "fixed", stepValue: 200, maxPriceCents: 1100, priceTiers: [{ min: 50, priceCents: 800 }] }));
+  assert.deepEqual([unitPriceOf(t, 1), unitPriceOf(t, 49), unitPriceOf(t, 50)], [1100, 1100, 1000]);
+});
+test("lucro da própria revenda só vale se ela estiver liberada", () => {
+  const own = { panelMarkup: { mode: "fixed", value: 500 } }; const s = net({ stepMode: "fixed", stepValue: 200, maxPriceCents: 9000 });
+  assert.deepEqual(steps(s, [own, {}, {}]), [1000, 1200, 1400]);
+  assert.deepEqual(steps(s, [{ ...own, panelCanPrice: true }, {}, {}]), [1000, 1500, 1700]);
+  assert.deepEqual(steps({ ...s, resellerPricing: true }, [{ ...own, panelCanPrice: false }, {}]), [1000, 1200]);
+  // sem degraus na rede: quem está abaixo de um preço já aumentado não vende com prejuízo
+  assert.deepEqual(steps(net({ resellerPricing: true, maxPriceCents: 9000 }), [own, {}, {}]), [1000, 1500, 1500]);
+});
+test("regra da árvore de um Master passa na frente da regra da rede", () => {
+  const s = net({ stepMode: "fixed", stepValue: 200, maxPriceCents: 9000 }); const rule = { mode: "percent", value: 5000, maxCents: 2000 };
+  assert.deepEqual(steps(s, [{ panelPriceCents: 800, panelPriceRule: rule }, {}, {}, {}]), [800, 1200, 1800, 2000]);
+  assert.deepEqual(steps(s, [{}, {}], { panelPriceRule: rule }), [1000, 1500]); // abaixo de uma conta própria vale a regra dela
 });
