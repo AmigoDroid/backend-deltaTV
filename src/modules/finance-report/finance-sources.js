@@ -14,7 +14,7 @@ export const SOURCES_SQL = `
     NULLIF(o.network_id, ${ZERO}) AS admin_id, o.seller_partner_id AS receiver_partner_id, NULL::uuid AS payer_admin_id, o.partner_id AS payer_partner_id,
     NULL::varchar AS raw_name, NULL::varchar AS raw_email,
     CASE WHEN o.kind = 'credits' THEN 'credits' ELSE 'panel' END AS category,
-    CASE WHEN o.kind = 'credits' THEN o.credits || CASE WHEN o.credits = 1 THEN ' crédito' ELSE ' créditos' END ELSE 'Painel Revenda Pro, ' || ${months("o.credits")} END AS description,
+    CASE WHEN o.kind = 'credits' THEN o.credits || CASE WHEN o.credits = 1 THEN ' crédito' ELSE ' créditos' END WHEN o.kind = 'panel_extra' THEN 'Painel IPTV extra, ' || ${months("o.credits")} ELSE 'Painel Revenda Pro, ' || ${months("o.credits")} END AS description,
     CASE WHEN o.kind = 'credits' THEN o.credits ELSE 0 END AS credits, o.credits AS quantity, o.amount_cents::bigint AS amount_cents, o.method::varchar AS method,
     left(o.id::text, 8)::varchar AS reference, o.decided_by AS confirmed_id,
     CASE WHEN o.status IN ('paid','waiting') THEN 'paid' WHEN o.status = 'claimed' THEN 'claimed' ELSE ${OPEN("o.status = 'pending'", "o.expires_at")} END AS status,
@@ -23,9 +23,9 @@ export const SOURCES_SQL = `
   UNION ALL
   SELECT 'pix', c.id, 'deltatv', p.owner_admin_id, NULL, NULL, c.partner_id,
     CASE WHEN c.purpose = 'license' THEN COALESCE(c.payer_email, 'TV ' || c.mac) END, c.payer_email,
-    CASE c.purpose WHEN 'credit' THEN 'credits' ELSE c.purpose END,
+    CASE c.purpose WHEN 'credit' THEN 'credits' WHEN 'extra' THEN 'panel' ELSE c.purpose END,
     CASE c.purpose WHEN 'credit' THEN c.quantity || CASE WHEN c.quantity = 1 THEN ' crédito' ELSE ' créditos' END
-      WHEN 'panel' THEN 'Painel Revenda Pro, ' || ${months("c.quantity")} WHEN 'stock' THEN c.quantity || ' licença(s) de ' || ${months("c.months")}
+      WHEN 'extra' THEN 'Painel IPTV extra, ' || ${months("c.quantity")} WHEN 'panel' THEN 'Painel Revenda Pro, ' || ${months("c.quantity")} WHEN 'stock' THEN c.quantity || ' licença(s) de ' || ${months("c.months")}
       WHEN 'license' THEN 'Licença de TV, ' || ${months("c.months")} ELSE 'Fatura ' || COALESCE(i.competence, '') END,
     CASE WHEN c.purpose = 'credit' THEN c.quantity ELSE 0 END, COALESCE(c.quantity, 1), COALESCE(c.paid_amount_cents, c.amount_cents)::bigint, c.provider,
     COALESCE(c.provider_ref, left(c.id::text, 8)), NULL,

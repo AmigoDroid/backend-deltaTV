@@ -9,6 +9,7 @@ import { audit } from "../../shared/audit.js";
 import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
 import { assertPublicUrl } from "../../shared/ssrf.js";
 import { capsOf, checkOn, domainsOf, endSession } from "./panel-adapters.js";
+import { assertCanAdd, assertUsable, extraView } from "./extra-panel.service.js";
 import { bySigma } from "./panel-renew.util.js";
 import { mergeRenewConfig, RENEW_TYPES, renewConfigOf, renewTypesView, renewView, sameLink } from "./panel-renew.types.js";
 
@@ -31,6 +32,7 @@ const dnsOf = (partnerId, panelId, t) => q(`SELECT id, name FROM partner_provide
 /** Painel com o acesso aberto (uso interno do servidor) e os DNS dele. */
 export async function panelById(partnerId, panelId) {
   const p = await load(partnerId, panelId);
+  await assertUsable(partnerId, panelId); // painel extra sem pagamento não renova nem entra no painel IPTV
   if (!p.cfg) throw new AppError(409, "PANEL_CONFIG_UNREADABLE", `Não consegui ler o acesso do painel “${p.name}”. Edite o painel e digite de novo.`);
   return { ...p, dns: await dnsOf(partnerId, panelId) };
 }
@@ -77,21 +79,23 @@ async function adoptLegacy(partnerId) {
 
 export async function listPanels(partnerId) {
   await adoptLegacy(partnerId);
+  const { extra, billing } = await extraView(partnerId);
   const [panels, dns] = await Promise.all([
     q(`SELECT id, name, type, config_enc AS enc FROM iptv_panels WHERE partner_id = :partnerId ORDER BY created_at, name`, { partnerId }),
     q(`SELECT id, name, panel_id AS "panelId" FROM partner_providers WHERE partner_id = :partnerId AND panel_id IS NOT NULL AND deleted_at IS NULL ORDER BY created_at`, { partnerId }),
   ]);
   const types = Object.fromEntries(Object.entries(renewTypesView()).map(([type, t]) => [type, { ...t, caps: capsOf({ type }) }]));
-  return { types, panels: panels.map((p) => {
+  return { types, extra, panels: panels.map((p) => {
     const cfg = open(p.enc);
     return { ...(cfg ? renewView({ renew: cfg }) : { configured: false, type: p.type, label: RENEW_TYPES[p.type]?.label || p.type, saved: {}, packages: {}, unreadable: true }),
-      id: p.id, name: p.name, caps: capsOf(cfg || { type: p.type }), dns: dns.filter((d) => d.panelId === p.id).map(({ id, name }) => ({ id, name })) };
+      id: p.id, name: p.name, billing: billing.get(p.id) ?? null, caps: capsOf(cfg || { type: p.type }), dns: dns.filter((d) => d.panelId === p.id).map(({ id, name }) => ({ id, name })) };
   }) };
 }
 
 /** Cria (`id` nulo) ou edita. `providerIds`, quando vem, é a lista completa de DNS do painel: entra quem está nela e sai quem não está. */
 export async function savePanel(partnerId, id, { name, config, providerIds }, actor) {
   await adoptLegacy(partnerId);
+  if (!id) await assertCanAdd(partnerId); // antes de entrar no painel IPTV; confere de novo com a conta travada
   // Painel por usuário e senha: só guarda se o endereço for compatível e o login entrar. Mudar só o nome ou os DNS não depende disso.
   let check = null;
   if (config?.type === "login" || config?.type === "sigma") {
@@ -104,7 +108,9 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
     await lock(partnerId, t);
     const old = id ? await load(partnerId, id, t) : null;
     if (!old && !config) throw new AppError(422, "PANEL_CONFIG_REQUIRED", "Escolha o tipo do painel e preencha o acesso.");
+    let extra = false;
     if (!old) {
+      extra = await assertCanAdd(partnerId, t);
       const [{ n }] = await q(`SELECT count(*)::int AS n FROM iptv_panels WHERE partner_id = :partnerId`, { partnerId }, t);
       if (n >= MAX_PANELS) throw new AppError(409, "PANEL_LIMIT", `Limite de ${MAX_PANELS} painéis atingido.`);
     }
@@ -127,7 +133,7 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
     const title = name || old?.name || RENEW_TYPES[cfg.type].label;
     let panelId = id;
     if (old) await exec(`UPDATE iptv_panels SET name = :title${config ? ", type = :type, config_enc = :enc" : ""}, updated_at = now() WHERE id = :id`, { id, title, ...(config ? { type: cfg.type, enc: seal(cfg) } : {}) }, t);
-    else [{ id: panelId }] = await q(`INSERT INTO iptv_panels (partner_id, name, type, config_enc) VALUES (:partnerId, :title, :type, :enc) RETURNING id`, { partnerId, title, type: cfg.type, enc: seal(cfg) }, t);
+    else [{ id: panelId }] = await q(`INSERT INTO iptv_panels (partner_id, name, type, config_enc, extra_pending) VALUES (:partnerId, :title, :type, :enc, :extra) RETURNING id`, { partnerId, title, type: cfg.type, enc: seal(cfg), extra }, t);
     if (providerIds) {
       await exec(`UPDATE partner_providers SET panel_id = NULL WHERE partner_id = :partnerId AND panel_id = :panelId${next.length ? " AND id NOT IN (:next)" : ""}`, { partnerId, panelId, next }, t);
       if (next.length) await exec(`UPDATE partner_providers SET panel_id = :panelId WHERE partner_id = :partnerId AND id IN (:next)`, { partnerId, panelId, next }, t);
@@ -158,6 +164,8 @@ export async function moveDns(partnerId, providerId, panelId, actor) {
 export async function removePanel(partnerId, id, actor) {
   await adoptLegacy(partnerId);
   const cfg = await load(partnerId, id).then((x) => x.cfg, () => null);
+  const [paying] = await q(`SELECT 1 FROM revenda_pro_orders WHERE partner_id = :partnerId AND panel_id = :id AND status = 'claimed' LIMIT 1`, { partnerId, id });
+  if (paying) throw new AppError(409, "PANEL_PAYMENT_OPEN", "Você avisou que pagou este painel e o pagamento está em conferência. Espere a confirmação para remover.");
   const [p] = await q(`DELETE FROM iptv_panels WHERE id = :id AND partner_id = :partnerId RETURNING name, type`, { id, partnerId });
   if (!p) throw notFound();
   await audit({ actor, action: "iptv_panel.remove", entityType: "iptv_panel", entityId: id, metadata: p });

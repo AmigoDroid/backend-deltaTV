@@ -87,6 +87,10 @@ export function startScheduler() {
     .catch(e=>console.warn('[jobs] limpeza de revendas:',e.message));
   after(revendaCleanup,150_000);
   every(revendaCleanup,60*60*1000);
+  // Revenda Pro: avisa quem tem painel IPTV extra a vencer, vencido ou pausado (cada aviso sai uma vez por vencimento).
+  const extraPanels=()=>import("../modules/revenda-pro/extra-panel.service.js").then((m)=>m.remindExtras()).catch(e=>console.warn('[jobs] painel extra:',e.message));
+  after(extraPanels,180_000);
+  every(extraPanels,60*60*1000);
   // Livro financeiro: copia os pagamentos de hora em hora, mesmo sem ninguém abrir o balanço.
   const financeBook=()=>import("../modules/finance-report/finance-report.service.js").then((m)=>m.keepBook()).catch(e=>console.warn('[jobs] livro financeiro:',e.message));
   after(financeBook,70_000);

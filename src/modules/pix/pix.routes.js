@@ -85,7 +85,7 @@ adminRouter.get(
   "/charges", requirePermission("billing:read"),
   validate({ query: z.object({
     ...pageQuery, status: z.enum(["pending", "paid", "expired", "cancelled", "failed", "review", "refunded"]).optional(),
-    partnerId: z.string().uuid().optional(), purpose: z.enum(["invoice", "stock", "license", "credit"]).optional(),
+    partnerId: z.string().uuid().optional(), purpose: z.enum(["invoice", "stock", "license", "credit", "panel", "extra"]).optional(),
   }) }),
   async (req, res) => res.json(await svc.listCharges(req.valid.query)),
 );

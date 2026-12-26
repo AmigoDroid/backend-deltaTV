@@ -28,7 +28,7 @@ const SHARE = (amount) => `CASE r.kind WHEN 'percent' THEN round(${amount}::nume
 
 const PAID = `
   SELECT 'revenda_pro' AS source, o.id AS source_id, o.network_id AS admin_id, p.name AS customer,
-    CASE WHEN o.kind = 'monthly' THEN 'Mensalidade do painel' ELSE o.credits || ' crédito(s)' END AS description,
+    CASE WHEN o.kind = 'monthly' THEN 'Mensalidade do painel' WHEN o.kind = 'panel_extra' THEN 'Painel IPTV extra' ELSE o.credits || ' crédito(s)' END AS description,
     o.amount_cents::bigint AS amount, COALESCE(o.paid_at, o.created_at) AS sold_at
   FROM revenda_pro_orders o JOIN partners p ON p.id = o.partner_id WHERE o.status = 'paid' AND o.seller_partner_id IS NULL
   UNION ALL

@@ -14,6 +14,7 @@ import { createInfinitePay, normalizeHandle, HANDLE_RE } from "../distribution/g
 import * as pix from "../pix/pix.service.js";
 import { normalizeNetworkLimits } from "../admin-workspaces/permissions.js";
 import { getPanelSettings } from "./settings.service.js";
+import { applyExtra, quoteExtra } from "./extra-panel.service.js";
 import { creditTable } from "./credit-price.service.js";
 import { isHouse, canManageNetwork, renewalEnd, feeFor, isTopAccount, unitPriceOf, canBuyCredits } from "./panel.policy.js";
 import { creditBalanceOf } from "../credits/credit-ledger.js";
@@ -83,6 +84,8 @@ async function paymentOf(networkId) {
     : method === "infinitepay" ? Boolean(row.ip_handle) : false;
   return { row, method, ready: Boolean(ready) };
 }
+/** A rede (Admin ou DeltaTV) tem uma forma de recebimento pronta? */
+export const networkPaymentReady = async (networkId) => (await paymentOf(networkId)).ready;
 export const receiverContact = async (receiverId) => (await rowOf(receiverId))?.contact ?? "";
 
 /** Quem esta conta paga, e se ele já pode receber por aqui. */
@@ -238,18 +241,34 @@ export async function createOrder({ partner, user, actor, credits, kind: wanted 
   // Mensalidade (própria renovação do painel) e crédito têm valores diferentes: o painel paga a mensalidade; o crédito é para a rede.
   const unit = kind === "credits" ? unitPriceOf(await creditTable(partner, settings), credits)
     : feeFor(partner, settings) + (await appRenewAddon(partner)).addonCents; // renovação pelo app (só soma no Master principal)
-  const amount = unit * credits;
+  const label = `${kind === "credits" ? `${credits} crédito(s)` : kind === "monthly" ? `Mensalidade (${credits} mês(es))` : `${credits} mês(es) de painel`} Revenda Pro`;
+  return placeOrder({ partner, user, actor, row, method, seller, kind, credits, amount: unit * credits, label });
+}
+
+/** Painel IPTV extra: vai direto para a rede (Admin ou DeltaTV), nunca para o Master acima, em qualquer degrau. */
+export async function createExtraPanelOrder({ partner, user, actor, panelId, months }) {
+  if (["cancelled", "blocked"].includes(partner.status)) throw new AppError(409, "INVALID_STATE", "Este cadastro não pode fazer pagamentos.");
+  const due = await quoteExtra(partner.id, panelId, months);
+  const { row, method, ready } = await paymentOf(networkIdOf(partner.ownerAdminId));
+  if (!ready) throw new AppError(422, "PAYMENT_NOT_CONFIGURED", "A sua rede ainda não configurou como receber. Fale com o suporte.");
+  const extra = { panelId, panelUntil: due.until };
+  if (method === "platform") return { ...pix.chargeView(await pix.createExtraPanelCharge({ partner, user, actor, months, amountCents: due.amountCents, unitCents: due.unitCents, name: due.name, ...extra })), method, kind: "panel_extra", credits: months };
+  return placeOrder({ partner, user, actor, row, method, seller: null, kind: "panel_extra", credits: months, amount: due.amountCents, label: `Painel IPTV extra (${months} mês(es)) Revenda Pro`, extra });
+}
+
+/** Abre a cobrança no meio de pagamento de quem recebe e guarda o pedido. */
+async function placeOrder({ partner, user, actor, row, method, seller, kind, credits, amount, label, extra = {} }) {
   const open = await select(`SELECT * FROM revenda_pro_orders WHERE partner_id=:partner AND status IN ('pending','claimed')
     AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC`, { partner: partner.id });
   const receiver = seller?.id ?? networkIdOf(partner.ownerAdminId);
-  const same = open.find((o) => o.method === method && o.kind === kind && o.amount_cents === amount && o.credits === credits && receiverOfOrder(o) === receiver);
+  const same = open.find((o) => o.method === method && o.kind === kind && o.amount_cents === amount && o.credits === credits && receiverOfOrder(o) === receiver && (o.panel_id ?? null) === (extra.panelId ?? null)
+    && (!extra.panelUntil || new Date(o.panel_until).getTime() === extra.panelUntil.getTime()));
   if (same) return view(same, payee(row, same)); // duplo clique ou tela reaberta: mesmo pedido
   if (open.length >= MAX_OPEN_ORDERS) throw new AppError(429, "TOO_MANY_PENDING", "Você já tem vários pedidos aguardando pagamento.");
 
   const id = crypto.randomUUID();
-  const label = `${kind === "credits" ? `${credits} crédito(s)` : kind === "monthly" ? `Mensalidade (${credits} mês(es))` : `${credits} mês(es) de painel`} Revenda Pro`;
   const order = { id, network: networkIdOf(partner.ownerAdminId), seller: seller?.id ?? null, kind, partner: partner.id, credits, amount, method,
-    qr: null, qrImage: null, ref: null, token: null, expires: null, payUrl: null, handle: null, ipKey: null };
+    qr: null, qrImage: null, ref: null, token: null, expires: null, payUrl: null, handle: null, ipKey: null, panelId: extra.panelId ?? null, panelUntil: extra.panelUntil ?? null };
   if (method === "pix_key") {
     order.qr = buildPixPayload({ key: row.pix_key, name: row.pix_name, city: row.pix_city, amountCents: amount, txid: txidOf(id) });
   } else if (method === "infinitepay") {
@@ -272,8 +291,8 @@ export async function createOrder({ partner, user, actor, credits, kind: wanted 
     });
     Object.assign(order, { qr: charge.qrCode, qrImage: charge.qrCodeBase64, ref: charge.providerRef, token: row.mp_token_enc, expires: charge.expiresAt ?? expiresAt });
   }
-  await execute(`INSERT INTO revenda_pro_orders(id,network_id,seller_partner_id,kind,partner_id,credits,amount_cents,method,qr_code,qr_base64,provider_ref,mp_token_enc,expires_at,pay_url,ip_handle,ip_key_enc)
-    VALUES(:id,:network,:seller,:kind,:partner,:credits,:amount,:method,:qr,:qrImage,:ref,:token,:expires,:payUrl,:handle,:ipKey)`, order);
+  await execute(`INSERT INTO revenda_pro_orders(id,network_id,seller_partner_id,kind,partner_id,credits,amount_cents,method,qr_code,qr_base64,provider_ref,mp_token_enc,expires_at,pay_url,ip_handle,ip_key_enc,panel_id,panel_until)
+    VALUES(:id,:network,:seller,:kind,:partner,:credits,:amount,:method,:qr,:qrImage,:ref,:token,:expires,:payUrl,:handle,:ipKey,:panelId,:panelUntil)`, order);
   await audit({ actor, action: "revenda.order.create", entityType: "revenda_order", entityId: id, metadata: { credits, kind, sellerId: order.seller, amountCents: amount, method } });
   return view(await orderById(id), payee(row, { method }));
 }
@@ -295,7 +314,12 @@ async function settle(id, { actor, decidedBy = null, from, automatic = false }) 
     if (!from.includes(o.status)) throw new AppError(409, "INVALID_STATE", "Este pedido não pode mais ser confirmado.");
     const by = { id: null, name: actor?.name ?? "Admin" };
     const code = o.id.slice(0, 8);
-    if (o.kind === "monthly" || (o.kind === "renewal" && !o.seller_partner_id)) {
+    let note = null;
+    if (o.kind === "panel_extra") {
+      const done = await applyExtra(transaction, { partnerId: o.partner_id, panelId: o.panel_id, months: o.credits, until: o.panel_until });
+      if (!done) note = "O painel extra foi removido antes de o pagamento cair. Combine com a revenda.";
+      o.panel = done;
+    } else if (o.kind === "monthly" || (o.kind === "renewal" && !o.seller_partner_id)) {
       const buyer = await Partner.findByPk(o.partner_id, { transaction, lock: transaction.LOCK.UPDATE });
       const settings = await getPanelSettings(buyer.ownerAdminId, transaction);
       await buyer.update({ endsAt: renewalEnd(buyer, o.credits), panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null }, { transaction });
@@ -325,7 +349,7 @@ async function settle(id, { actor, decidedBy = null, from, automatic = false }) 
         await creditMove(transaction, { partnerId: buyer.id, delta: o.credits, kind: "transfer_in", quantity: o.credits, note: `Compra de ${seller.name} (pedido ${code})`, actor: by });
       }
     }
-    await execute(`UPDATE revenda_pro_orders SET status='paid', paid_at=COALESCE(paid_at,now()), decided_by=:by WHERE id=:id`, { id, by: decidedBy }, transaction);
+    await execute(`UPDATE revenda_pro_orders SET status='paid', paid_at=COALESCE(paid_at,now()), decided_by=:by, note=COALESCE(:note,note) WHERE id=:id`, { id, by: decidedBy, note }, transaction);
     await audit({ actor, action: "revenda.order.paid", entityType: "revenda_order", entityId: id,
       metadata: { partnerId: o.partner_id, sellerId: o.seller_partner_id, kind: o.kind, credits: o.credits, amountCents: o.amount_cents, method: o.method }, transaction });
     return { ...o, status: "paid" };
@@ -335,7 +359,7 @@ async function settle(id, { actor, decidedBy = null, from, automatic = false }) 
   return result;
 }
 
-const orderWhat = (o) => (o.kind === "credits" ? nCredits(o.credits) : o.kind === "monthly" ? `mensalidade (${nMonths(o.credits)})` : `${nMonths(o.credits)} de painel`);
+const orderWhat = (o) => (o.kind === "panel_extra" ? `painel extra (${nMonths(o.credits)})` : o.kind === "credits" ? nCredits(o.credits) : o.kind === "monthly" ? `mensalidade (${nMonths(o.credits)})` : `${nMonths(o.credits)} de painel`);
 
 /** Sino: quem pagou vê a confirmação; quem vendeu (Master acima) vê o dinheiro que entrou. Uma vez por pedido. */
 async function orderAlerts(o) {
@@ -352,6 +376,11 @@ async function orderAlerts(o) {
     if (seller) alertLater(seller.id, { kind: "payment", severity: "warning", link: "#/creditos", key: `order-waiting:${o.id}`,
       title: "Pagamento recebido: falta crédito para entregar",
       message: `${buyer?.name || "Uma revenda"} pagou ${money(o.amount_cents)} (${orderWhat(o)}), mas você não tem créditos suficientes. Compre créditos: a entrega é feita sozinha.` });
+    return;
+  }
+  if (o.kind === "panel_extra") {
+    alertLater(o.partner_id, { kind: "payment", severity: "success", link: "#/paineis", key: `order-paid:${o.id}`, title: "Pagamento confirmado: painel extra",
+      message: `Recebemos ${money(o.amount_cents)} (pedido ${code}). ${o.panel ? `O painel “${o.panel.name}” está liberado até ${day(o.panel.until)}.` : "O painel já tinha sido removido: fale com o suporte da sua rede."}` });
     return;
   }
   const renewal = o.kind !== "credits";
@@ -415,7 +444,7 @@ export async function getCharge(partnerId, id) {
   const order = await orderById(id);
   if (!order) {
     const charge = pix.chargeView(await pix.getChargeFor({ partnerId, id }));
-    return { ...charge, method: "platform", kind: charge.purpose === "panel" ? "monthly" : "credits", credits: charge.quantity };
+    return { ...charge, method: "platform", kind: charge.purpose === "panel" ? "monthly" : charge.purpose === "extra" ? "panel_extra" : "credits", credits: charge.quantity };
   }
   if (order.partner_id !== partnerId) throw notFound("Pedido");
   const current = await refreshOrder(order);
@@ -482,8 +511,8 @@ export async function rejectOrder(by, id, reason, actor) {
   const row = Array.isArray(changed) ? changed[0] : changed;
   if (!row) throw new AppError(409, "INVALID_STATE", "Este pedido não está aguardando pagamento.");
   await audit({ actor, action: "revenda.order.reject", entityType: "revenda_order", entityId: id, metadata: { reason } });
-  alertLater(row.partner_id, { kind: "payment", severity: "warning", link: "#/creditos", key: `order-reject:${id}`,
+  alertLater(row.partner_id, { kind: "payment", severity: "warning", link: row.kind === "panel_extra" ? "#/paineis" : "#/creditos", key: `order-reject:${id}`,
     title: "Pagamento não confirmado",
-    message: `O pedido de ${money(row.amount_cents)} (${orderWhat(row)}) foi recusado${reason ? `: ${reason}` : "."} Se você já pagou, fale com quem está acima de você.` });
+    message: `O pedido de ${money(row.amount_cents)} (${orderWhat(row)}) foi recusado${reason ? `: ${reason}` : "."} Se você já pagou, fale com ${row.kind === "panel_extra" ? "o suporte da sua rede" : "quem está acima de você"}.` });
   return view(row);
 }

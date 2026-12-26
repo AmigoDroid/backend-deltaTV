@@ -11,6 +11,7 @@ import * as svc from "./revenda-pro.service.js";
 import { networkRouter, noImpersonation } from "./network.routes.js";
 import { DELTATV_NETWORK } from "./network.service.js";
 import { cleanupSettings, previewCleanup, runCleanup, saveCleanup } from "./cleanup.service.js";
+import { extraSettings, releaseExtra, saveExtra } from "./extra-panel.service.js";
 import { SORTS, STATES, photosOf, summaryOf } from "./network-stats.service.js";
 import { manageRouter } from "./manage.routes.js";
 import * as manage from "./manage.service.js";
@@ -68,12 +69,24 @@ const cleanupRoutes = (router, ownerOfReq, allow) => {
   });
 };
 
+// Painel IPTV extra: valor e dia de vencimento de cada rede. priceCents null = ninguém adiciona o segundo painel.
+const extraBody = z.object({ priceCents: price.nullable(), dueDay: z.number().int().min(1).max(28), graceDays: z.number().int().min(0).max(15) }).strict();
+const extraRoutes = (router, ownerOfReq, allow) => {
+  router.get("/extra-panels", async (req, res) => res.json(await extraSettings(ownerOfReq(req))));
+  router.put("/extra-panels", validate({ body: extraBody }), async (req, res) => { allow(req); res.json(await saveExtra(ownerOfReq(req), req.valid.body, actorOf(req))); });
+  router.post("/extra-panels/:id/release", validate({ params: id, body: z.object({ months: z.number().int().min(1).max(12) }).strict() }), async (req, res) => {
+    allow(req);
+    res.json(await releaseExtra(ownerOfReq(req), req.valid.params.id, req.valid.body.months, actorOf(req)));
+  });
+};
+
 /* ---------- Superadmin: /api/v1/admin/revenda-pro ---------- */
 export const superadminRevenda = Router();
 superadminRevenda.use(requirePermission("override"), (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
 superadminRevenda.get("/settings", async (_req, res) => res.json(await getPanelSettings(null)));
 superadminRevenda.put("/settings", validate({ body: settingsBody }), async (req, res) => res.json(await savePanelSettings(req.valid.body, actorOf(req))));
 cleanupRoutes(superadminRevenda, () => null, noImpersonation);
+extraRoutes(superadminRevenda, () => null, noImpersonation);
 superadminRevenda.get("/accounts", validate({ query: accountsInput.extend(networkInput) }), async (req, res) => {
   const { network, ...query } = req.valid.query;
   res.json(await svc.listAccounts({ ...query, ownerAdminId: ownerOf(network) }));
@@ -130,6 +143,7 @@ workspaceRevenda.put("/settings", validate({ body: settingsBody }), async (req, 
   res.json(await savePanelSettings(req.valid.body, actorOf(req), ownNetwork(req)));
 });
 cleanupRoutes(workspaceRevenda, ownNetwork, titular);
+extraRoutes(workspaceRevenda, ownNetwork, titular);
 workspaceRevenda.get("/accounts", validate({ query: accountsInput }), async (req, res) =>
   res.json(await svc.listAccounts({ ...req.valid.query, ownerAdminId: req.networkOwnerId })));
 workspaceRevenda.post("/photos", validate({ body: photosBody }), async (req, res) => res.set("Cache-Control", "private, no-store").json(await photosOf([...new Set(req.valid.body.ids)], ownNetwork(req))));

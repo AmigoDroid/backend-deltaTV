@@ -49,6 +49,7 @@ import { providerQuality, recentQualityAlerts } from "../provider-monitor/qualit
 import { dnsHealthDetail, dnsHealthExtras } from "./dns-health.service.js";
 import { migrateTvs, migrationTvs, previewMigration } from "./dns-migrate.service.js";
 import * as panelRenew from "./panel-renew.service.js";
+import { quoteExtra } from "./extra-panel.service.js";
 import * as iptvPanels from "./iptv-panel.service.js";
 import * as panelClient from "./panel-client.service.js";
 import * as trialGen from "./trial-generator.service.js";
@@ -447,6 +448,11 @@ router.patch("/panels/:panelId", macWriteLimiter, noImpersonation, validate({ pa
   noStore(res).json(await iptvPanels.savePanel(req.user.partnerId, req.valid.params.panelId, req.valid.body, actorOf(req))));
 router.delete("/panels/:panelId", macWriteLimiter, noImpersonation, validate({ params: panelParams }), async (req, res) =>
   noStore(res).json(await iptvPanels.removePanel(req.user.partnerId, req.valid.params.panelId, actorOf(req))));
+// Painel extra: o valor e a data são calculados no servidor e o dinheiro vai para a rede, nunca para o Master acima.
+router.post("/panels/:panelId/pay", pixCreateLimiter, noImpersonation, validate({ params: panelParams, body: z.object({ months: z.number().int().min(1).max(12) }).strict() }), async (req, res) =>
+  noStore(res).status(201).json(await network.createExtraPanelOrder({ partner: req.panel, user: req.user, actor: actorOf(req), panelId: req.valid.params.panelId, months: req.valid.body.months })));
+router.get("/panels/:panelId/quote", validate({ params: panelParams, query: z.object({ months: z.coerce.number().int().min(1).max(12).default(1) }) }), async (req, res) =>
+  noStore(res).json(await quoteExtra(req.user.partnerId, req.valid.params.panelId, req.valid.query.months)));
 router.post("/panels/:panelId/check", panelReadLimiter, noImpersonation, validate({ params: panelParams, body: z.object({ fresh: z.boolean().default(false) }) }), async (req, res) =>
   noStore(res).json(await iptvPanels.checkPanel(req.user.partnerId, req.valid.params.panelId, req.valid.body)));
 router.post("/panels/:panelId/domains", panelReadLimiter, noImpersonation, validate({ params: panelParams, body: z.object({ join: z.boolean().default(false) }).strict() }), async (req, res) =>

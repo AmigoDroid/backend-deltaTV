@@ -75,9 +75,9 @@ export async function accountDetail(id, scope) {
       FROM credit_ledger WHERE partner_id=:id ORDER BY created_at DESC, id DESC LIMIT 50`, { id }),
     select(`SELECT
         (SELECT COALESCE(sum(price_cents),0)::bigint FROM reseller_clients WHERE partner_id=:id AND (group_id IS NULL OR group_id=id)) AS monthly,
-        (SELECT COALESCE(sum(amount_cents),0)::bigint FROM revenda_pro_orders WHERE partner_id=:id AND status='paid' AND kind<>'monthly') AS orders,
-        (SELECT COALESCE(sum(amount_cents),0)::bigint FROM revenda_pro_orders WHERE partner_id=:id AND status='paid' AND kind='monthly')
-          + (SELECT COALESCE(sum(amount_cents),0)::bigint FROM pix_charges WHERE partner_id=:id AND status='paid' AND purpose='panel') AS fees,
+        (SELECT COALESCE(sum(amount_cents),0)::bigint FROM revenda_pro_orders WHERE partner_id=:id AND status='paid' AND kind NOT IN ('monthly','panel_extra')) AS orders,
+        (SELECT COALESCE(sum(amount_cents),0)::bigint FROM revenda_pro_orders WHERE partner_id=:id AND status='paid' AND kind IN ('monthly','panel_extra'))
+          + (SELECT COALESCE(sum(amount_cents),0)::bigint FROM pix_charges WHERE partner_id=:id AND status='paid' AND purpose IN ('panel','extra')) AS fees,
         (SELECT COALESCE(sum(amount_cents),0)::bigint FROM pix_charges WHERE partner_id=:id AND status='paid' AND purpose='credit') AS pix`, { id }),
     p.parentPartnerId ? Partner.findByPk(p.parentPartnerId, { attributes: ["id", "name"] }) : null,
     select(`SELECT o.id, o.created_at AS at, o.kind, o.method, o.status, o.credits, o.amount_cents AS "amountCents",
@@ -506,12 +506,12 @@ export async function finance(networkId, { from, to }) {
   const period = (column) => `(${column} AT TIME ZONE 'America/Sao_Paulo')::date BETWEEN :from AND :to`;
   // Vendas = pedidos da rede + (na rede DeltaTV) o Pix da plataforma das contas do Revenda Pro.
   const sales = `
-    SELECT o.paid_at AS at, o.partner_id, CASE WHEN o.kind='monthly' THEN 0 ELSE o.credits END AS credits, o.amount_cents, o.method, o.kind FROM revenda_pro_orders o
+    SELECT o.paid_at AS at, o.partner_id, CASE WHEN o.kind IN ('monthly','panel_extra') THEN 0 ELSE o.credits END AS credits, o.amount_cents, o.method, o.kind FROM revenda_pro_orders o
       WHERE o.status='paid' AND o.network_id=:networkId AND o.seller_partner_id IS NULL
-    ${owner ? "" : `UNION ALL SELECT c.paid_at, c.partner_id, CASE WHEN c.purpose='panel' THEN 0 ELSE c.quantity END, c.amount_cents, 'platform',
-        CASE WHEN c.purpose='panel' THEN 'monthly' ELSE 'credits' END FROM pix_charges c
+    ${owner ? "" : `UNION ALL SELECT c.paid_at, c.partner_id, CASE WHEN c.purpose IN ('panel','extra') THEN 0 ELSE c.quantity END, c.amount_cents, 'platform',
+        CASE c.purpose WHEN 'panel' THEN 'monthly' WHEN 'extra' THEN 'panel_extra' ELSE 'credits' END FROM pix_charges c
       JOIN partners p ON p.id=c.partner_id AND p.panel_plan IS NOT NULL AND p.owner_admin_id IS NULL
-      WHERE c.status='paid' AND c.purpose IN ('credit','panel')`}`;
+      WHERE c.status='paid' AND c.purpose IN ('credit','panel','extra')`}`;
   const mine = `p.panel_plan IS NOT NULL AND p.status<>'deleted' AND p.owner_admin_id IS NOT DISTINCT FROM :owner`;
   const [statement, months, [open], [ledger], [now]] = await Promise.all([
     select(`SELECT s.at, p.name AS account, s.credits, s.amount_cents::bigint AS "amountCents", s.method, s.kind FROM (${sales}) s

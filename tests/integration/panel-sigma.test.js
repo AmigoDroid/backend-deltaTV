@@ -21,6 +21,7 @@ const msg = (r) => JSON.stringify(r.body); const at = (p = "") => `/revenda-pro/
 const sent = (m, re) => S.calls.filter((c) => c.m === m && re.test(c.p)); const days = (iso) => Math.round((Date.parse(iso) - Date.now()) / 86400e3);
 before(async () => {
   [{ id: partnerId }] = await sql(`INSERT INTO partners (name, slug, starts_at, ends_at, kind, distribution_role, panel_plan) VALUES ('S', :s, now() - interval '1 day', now() + interval '60 days', 'reseller', 'master', 'paid') RETURNING id`, { s: `sg-${sfx}` });
+  await sql(`UPDATE partners SET revenda_house=true WHERE id=:partnerId`, { partnerId }); // conta própria: sem a trava de 1 painel (testada em extra-panel.test.js)
   await db.AdminUser.create({ name: "D", email: `sg-${sfx}@example.test`, passwordHash: await hashPassword(password), role: "partner", partnerId });
   [{ id: providerId }] = await sql(`INSERT INTO partner_providers (partner_id, name, base_url, status) VALUES (:partnerId, 'DNS A', 'http://dns-srva.example.test:8080', 'active') RETURNING id`, { partnerId });
   server = createApp().listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r)); base = `http://127.0.0.1:${server.address().port}`;

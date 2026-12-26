@@ -126,6 +126,7 @@ const run = async (months = 1) => (await call(`${pn()}/renewal/test`, "POST", { 
 
 before(async () => {
   [{ id: partnerId }] = await sql(`INSERT INTO partners (name, slug, starts_at, ends_at, kind, distribution_role, panel_plan, app_renew_enabled) VALUES ('R', :s, now() - interval '1 day', now() + interval '60 days', 'reseller', 'master', 'paid', true) RETURNING id`, { s: `pr-${sfx}` });
+  await sql(`UPDATE partners SET revenda_house=true WHERE id=:partnerId`, { partnerId }); // conta própria: sem a trava de 1 painel (testada em extra-panel.test.js)
   await db.AdminUser.create({ name: "Dono", email: `pr-${sfx}@example.test`, passwordHash: await hashPassword(password), role: "partner", partnerId });
   await sql(`INSERT INTO whatsapp_bots (partner_id, instance_name, webhook_secret, mp_token_enc) VALUES (:p, :i, 'x', :t)`, { p: partnerId, i: `pr-${sfx}`, t: encryptSecret("T") });
   providerId = (await db.PartnerProvider.create({ partnerId, name: "DNS 1", baseUrl: P, playlistTemplate: "{base}/get.php?username={username}&password={password}", status: "active" })).id;

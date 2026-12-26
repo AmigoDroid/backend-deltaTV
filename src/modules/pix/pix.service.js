@@ -21,6 +21,7 @@ import { creditMove } from "../credits/credit-ledger.js";
 import { getPanelSettings } from "../revenda-pro/settings.service.js";
 import { unitPriceOf, feeFor, isTopAccount, renewalEnd } from "../revenda-pro/panel.policy.js";
 import { creditTable } from "../revenda-pro/credit-price.service.js";
+import { applyExtra } from "../revenda-pro/extra-panel.service.js";
 import { appRenewAddon } from "../whatsapp/app-renew.service.js";
 import { rateFor, MAX_CREDIT_RECHARGE } from "../credits/credit.service.js";
 
@@ -203,6 +204,14 @@ export async function createPanelCharge({ partner, user, actor, months }) {
   });
 }
 
+/** Painel IPTV extra pago à DeltaTV. Quem calcula o valor e a data é extra-panel.service.js. `quantity` = meses. */
+export async function createExtraPanelCharge({ partner, user, actor, months, amountCents, unitCents, name, panelId, panelUntil }) {
+  const provider = await getProvider();
+  assertCanPay(partner);
+  const fields = { purpose: "extra", quantity: months, unitPriceCents: unitCents, panelId, panelUntil };
+  return openCharge({ provider, partner, user, actor, description: `Painel IPTV extra ${name} (${months} mês(es)) - ${partner.name}`.slice(0, 200), fields: { ...fields, amountCents }, reuseWhere: fields });
+}
+
 /* ---------- Estado e entrega ---------- */
 
 // O provedor da cobrança precisa ser o que está configurado agora (trocar PIX_PROVIDER não pode confundir cobranças antigas).
@@ -269,6 +278,9 @@ async function fulfil(chargeId, info, actor) {
         const settings = await getPanelSettings(partner.ownerAdminId, t);
         await partner.update({ endsAt: renewalEnd(partner, c.quantity), panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null }, { transaction: t });
         reactivated = true; // os clientes voltam na hora
+      } else if (c.purpose === "extra") {
+        const done = await applyExtra(t, { partnerId: c.partnerId, panelId: c.panelId, months: c.quantity, until: c.panelUntil });
+        if (!done) throw new AppError(409, "PANEL_REMOVED", "O painel extra foi removido antes de o pagamento cair. Combine com a revenda ou devolva.");
       } else {
         const partner = await Partner.findByPk(c.partnerId, { transaction: t, lock: t.LOCK.UPDATE });
         // A provider may confirm a formerly expired/cancelled Pix after this account joined a Master.
@@ -318,7 +330,11 @@ async function fulfil(chargeId, info, actor) {
 
 /** Sino: Pix da plataforma confirmado (créditos ou painel). Uma vez por cobrança. */
 async function pixAlert(c) {
-  if (!c || c.status !== "paid" || !["credit", "panel"].includes(c.purpose)) return;
+  if (!c || c.status !== "paid" || !["credit", "panel", "extra"].includes(c.purpose)) return;
+  if (c.purpose === "extra") {
+    alertLater(c.partnerId, { kind: "payment", severity: "success", link: "#/paineis", key: `pix-paid:${c.id}`, title: "Pagamento confirmado: painel extra", message: `Recebemos o seu Pix de ${money(c.amountCents)}. O painel extra está liberado${c.panelUntil ? ` até ${day(c.panelUntil)}` : ""}.` });
+    return;
+  }
   if (c.purpose === "credit") {
     alertLater(c.partnerId, { kind: "payment", severity: "success", link: "#/creditos", key: `pix-paid:${c.id}`,
       title: `Pagamento confirmado: ${nCredits(c.quantity)}`, message: `Recebemos o seu Pix de ${money(c.amountCents)}. ${nCredits(c.quantity)} já ${Number(c.quantity) === 1 ? "está" : "estão"} na sua conta.` });
@@ -364,6 +380,8 @@ async function applyRefund(chargeId, actor) {
       } else unresolved = "Estoque já utilizado: cobrança devolvida; ajuste financeiro/recuperação de dívida obrigatório.";
     } else if (c.purpose === "panel") {
       unresolved = "Mensalidade já aplicada ao painel: ajuste o vencimento da conta manualmente.";
+    } else if (c.purpose === "extra") {
+      unresolved = "Painel extra já liberado: combine a devolução com a revenda.";
     } else if (c.purpose === "license") {
       unresolved = "Licença já entregue: decisão administrativa necessária sobre manutenção, bloqueio ou cobrança do benefício.";
     } else {
