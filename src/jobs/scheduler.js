@@ -81,6 +81,12 @@ export function startScheduler() {
     .catch(e=>console.warn('[jobs] limpeza de temas:',e.message));
   after(themeCleanup,120_000);
   every(themeCleanup,24*60*60*1000);
+  // Revenda Pro: apaga as revendas vencidas das redes que ligaram a limpeza automática (uma vez no dia marcado, depois das 4h).
+  const revendaCleanup=()=>import("../modules/revenda-pro/cleanup.service.js").then((m)=>m.runDueCleanups())
+    .then((r)=>{for(const x of r)if(x.deleted||x.failed)console.log(`[jobs] limpeza de revendas (${x.owner||'DeltaTV'}): ${x.deleted} apagadas, ${x.failed} falhas`);})
+    .catch(e=>console.warn('[jobs] limpeza de revendas:',e.message));
+  after(revendaCleanup,150_000);
+  every(revendaCleanup,60*60*1000);
   // Livro financeiro: copia os pagamentos de hora em hora, mesmo sem ninguém abrir o balanço.
   const financeBook=()=>import("../modules/finance-report/finance-report.service.js").then((m)=>m.keepBook()).catch(e=>console.warn('[jobs] livro financeiro:',e.message));
   after(financeBook,70_000);

@@ -10,6 +10,7 @@ import { getPanelSettings, savePanelSettings } from "./settings.service.js";
 import * as svc from "./revenda-pro.service.js";
 import { networkRouter, noImpersonation } from "./network.routes.js";
 import { DELTATV_NETWORK } from "./network.service.js";
+import { cleanupSettings, previewCleanup, runCleanup, saveCleanup } from "./cleanup.service.js";
 import { SORTS, STATES, photosOf, summaryOf } from "./network-stats.service.js";
 import { manageRouter } from "./manage.routes.js";
 import * as manage from "./manage.service.js";
@@ -51,11 +52,28 @@ const networkPriceBody = z.object({ canPrice: z.boolean().nullable(), resetMarku
   rule: z.object({ mode: z.enum(["off", "fixed", "percent"]), value: z.number().int().min(0).max(1_000_000), maxCents: price.nullable() }).strict().nullable(),
 }).partial().strict().refine((b) => Object.keys(b).length > 0, "Informe o que mudar.");
 
+// Limpeza automática das revendas vencidas. Dias null = esse tipo de conta não é apagado.
+const cleanupDays = z.number().int().min(1).max(730).nullable();
+const cleanupBody = z.object({ enabled: z.boolean(), everyDays: z.number().int().min(1).max(365), trialDays: cleanupDays, paidDays: cleanupDays, wipe: z.boolean() }).strict();
+const cleanupQuery = z.object({ trialDays: z.coerce.number().int().min(1).max(730).optional(), paidDays: z.coerce.number().int().min(1).max(730).optional() });
+/** As mesmas rotas para a rede DeltaTV e para a rede do Admin; muda de quem é a rede e quem pode mexer. */
+const cleanupRoutes = (router, ownerOfReq, allow) => {
+  router.get("/cleanup", async (req, res) => res.json(await cleanupSettings(ownerOfReq(req))));
+  router.get("/cleanup/preview", validate({ query: cleanupQuery }), async (req, res) => res.json(await previewCleanup(ownerOfReq(req), req.valid.query)));
+  router.put("/cleanup", validate({ body: cleanupBody }), async (req, res) => { allow(req); res.json(await saveCleanup(ownerOfReq(req), req.valid.body, actorOf(req))); });
+  router.post("/cleanup/run", validate({ body: z.object({ confirm: z.literal("APAGAR") }).strict() }), async (req, res) => {
+    allow(req);
+    const result = await runCleanup(ownerOfReq(req), { actor: actorOf(req), manual: true });
+    res.json({ ...result, settings: await cleanupSettings(ownerOfReq(req)) });
+  });
+};
+
 /* ---------- Superadmin: /api/v1/admin/revenda-pro ---------- */
 export const superadminRevenda = Router();
 superadminRevenda.use(requirePermission("override"), (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
 superadminRevenda.get("/settings", async (_req, res) => res.json(await getPanelSettings(null)));
 superadminRevenda.put("/settings", validate({ body: settingsBody }), async (req, res) => res.json(await savePanelSettings(req.valid.body, actorOf(req))));
+cleanupRoutes(superadminRevenda, () => null, noImpersonation);
 superadminRevenda.get("/accounts", validate({ query: accountsInput.extend(networkInput) }), async (req, res) => {
   const { network, ...query } = req.valid.query;
   res.json(await svc.listAccounts({ ...query, ownerAdminId: ownerOf(network) }));
@@ -111,6 +129,7 @@ workspaceRevenda.put("/settings", validate({ body: settingsBody }), async (req, 
   titular(req);
   res.json(await savePanelSettings(req.valid.body, actorOf(req), ownNetwork(req)));
 });
+cleanupRoutes(workspaceRevenda, ownNetwork, titular);
 workspaceRevenda.get("/accounts", validate({ query: accountsInput }), async (req, res) =>
   res.json(await svc.listAccounts({ ...req.valid.query, ownerAdminId: req.networkOwnerId })));
 workspaceRevenda.post("/photos", validate({ body: photosBody }), async (req, res) => res.set("Cache-Control", "private, no-store").json(await photosOf([...new Set(req.valid.body.ids)], ownNetwork(req))));

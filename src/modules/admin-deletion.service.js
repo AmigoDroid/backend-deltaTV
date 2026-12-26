@@ -60,7 +60,7 @@ export async function partnerDeletionPreview(id, actor, scopeOwnerId = undefined
  * upline = { masterId }: a revenda de cima apagando uma conta EM TESTE da própria rede (link de convite / cadastro).
  * A checagem de dono e de "em teste, sem revendas abaixo" é refeita aqui dentro, com a linha travada.
  */
-export async function deletePartnerAsSuper(id, { confirmation, confirmSlug, deleteClients = false, deleteDevices = false, reason }, actor, scopeOwnerId = undefined, upline = null) {
+export async function deletePartnerAsSuper(id, { confirmation, confirmSlug, deleteClients = false, deleteDevices = false, reason }, actor, scopeOwnerId = undefined, upline = null, guard = null) {
   if (!upline) checkDeletionAuthority(actor,scopeOwnerId);
   const result = await sequelize.transaction(async (transaction) => {
     const partner = await Partner.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
@@ -74,6 +74,7 @@ export async function deletePartnerAsSuper(id, { confirmation, confirmSlug, dele
     }
     if (!matchesPartnerDeletionConfirmation(confirmation ?? confirmSlug, partner)) throw new AppError(422, "CONFIRMATION_MISMATCH", "Confirme o nome ou identificador da revenda ou parceiro mostrado no formulário.");
     if (partner.status === "deleted") throw new AppError(409, "ALREADY_DELETED", "Esta parceria já foi excluída da operação.");
+    if (guard) await guard(partner, transaction); // conferência final de quem chamou, já com a linha travada
     if (!reason?.trim() || reason.trim().length < 8) throw new AppError(422, "REASON_REQUIRED", "Informe o motivo da exclusão (mínimo de 8 caracteres).");
     // Fotografa os estados ANTES de revogar/desativar, para permitir restauração fiel.
     // Os IDs são mantidos, mas nenhuma senha nem token é salvo na lixeira.
