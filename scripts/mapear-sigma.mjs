@@ -27,14 +27,17 @@ class Stop extends Error {}
 
 /* ---------- rotas dentro do JavaScript ---------- */
 const VERBS = "get|post|put|patch|delete";
-const CALL = new RegExp(`([\\w$]+(?:\\.[\\w$]+)*)\\.(${VERBS})\\(\\s*(["'\`])((?:\\\\.|(?!\\3)[^\\\\\\n])*)\\3`, "g");
+const CALL = new RegExp(`(?:(?<![\\w$.])([\\w$]{1,40}(?:\\.[\\w$]{1,40}){0,5})|\\))\\.(${VERBS})\\(\\s*(["'\`])((?:\\\\.|(?!\\3)[^\\\\\\n]){0,300})\\3`, "g");
 const OBJ = new RegExp(`(?:url|path|endpoint)\\s*:\\s*(["'\`])((?:\\\\.|(?!\\1)[^\\\\\\n]){2,200})\\1`, "g");
 const LITERAL = /(["'`])(\/?api\/[A-Za-z0-9_\-./${}?=&]{2,160})\1/g;
+/** Fontes e imagens embutidas (textos enormes sem espaço) não têm rota e deixavam a leitura lenta a ponto de travar. */
+const light = (js) => js.replace(/[A-Za-z0-9+/=_-]{400,}/g, "~");
 /** `/customers/${e.id}/renew` vira /customers/{id}/renew. */
 export const plainPath = (raw) => raw.replace(/\$\{((?:[^{}]|\{[^{}]*\})*)\}/g, (_, x) => `{${(x.match(/([A-Za-z_]\w{1,})\W*$/) || [, "x"])[1]}}`).replace(/\\u002F|\\\//g, "/");
 const okPath = (p) => /^(https?:\/\/[^/]+)?\/?[A-Za-z][\w\-./{}?=&:%,[\]]*$/.test(p) && !/\.(js|css|png|svg|jpe?g|webp|woff2?|json|vue|ico|mp[34])(\?|$)/i.test(p) && !/\.\.\//.test(p);
-export function routesIn(js) {
-  const found = [], calls = [...js.matchAll(CALL)].map((m) => ({ who: m[1], method: m[2].toUpperCase(), path: plainPath(m[4]), at: m.index, end: m.index + m[0].length })).filter((c) => okPath(c.path));
+export function routesIn(source) {
+  const js = light(source);
+  const found = [], calls = [...js.matchAll(CALL)].map((m) => ({ who: m[1] ?? "()", method: m[2].toUpperCase(), path: plainPath(m[4]), at: m.index, end: m.index + m[0].length })).filter((c) => okPath(c.path));
   const clients = new Set(calls.filter((c) => c.path.includes("/")).map((c) => c.who)); // Map.get("x") não é rota: só vale quem também chama algo com barra
   for (const c of calls) if (c.path.includes("/") || clients.has(c.who)) found.push({ method: c.method, path: c.path, near: js.slice(Math.max(0, c.at - 260), c.end + 260) });
   for (const m of js.matchAll(OBJ)) {
@@ -45,7 +48,7 @@ export function routesIn(js) {
   return found;
 }
 /** Outros arquivos citados por este: import("./x.js"), "assets/x.js", chunks do Vite e do webpack. */
-export const scriptsIn = (text, base) => [...new Set([...text.matchAll(/["'`(=]\s*((?:https?:\/\/|\.{0,2}\/)?[\w\-./@~%]+\.m?js)(?:\?[\w=.&-]*)?\s*["'`)>]/g)].flatMap((m) => {
+export const scriptsIn = (text, base) => [...new Set([...light(text).matchAll(/["'`(=]\s*((?:https?:\/\/|\.{0,2}\/)?[\w\-./@~%]{1,200}\.m?js)(?:\?[\w=.&-]*)?\s*["'`)>]/g)].flatMap((m) => {
   const raw = m[1], root = new URL(base).origin;
   return (/^(https?:|\/|\.)/.test(raw) ? [raw] : [`/${raw}`, `./${raw}`]).map((x) => { try { return new URL(x, base).href; } catch { return ""; } }).filter((u) => u.startsWith(root));
 }))];
@@ -131,7 +134,7 @@ export async function mapear({ address, username, password, askCode = async () =
       for (const u of scriptsIn(r.text, r.url)) if (!seen.has(u)) { seen.add(u); queue.push(u); }
     }
   }
-  const everything = files.map((f) => f.text).join("\n");
+  const everything = files.map((f) => light(f.text)).join("\n");
   const captchas = captchaIn(everything); report.painel.captchaNoCodigo = captchas;
   const map = new Map();
   for (const f of files) for (const r of routesIn(f.text)) { const k = `${r.method} ${r.path}`; if (!map.has(k)) map.set(k, { ...r, vezes: 0 }); map.get(k).vezes += 1; }
@@ -213,7 +216,7 @@ export function clean(report, { origin, api = origin, username, password, secret
   let text = JSON.stringify(report, null, 1);
   const hide = [[origin, "<painel>"], [api, "<painel>"], [new URL(origin).host, "<painel>"], [new URL(api).host, "<painel>"], [password, "<senha>"], [username, "<usuario>"], ...secrets.map((s) => [s, "<token>"])];
   for (const [value, mark] of hide.filter(([v]) => v && v.length > 2).sort((a, b) => b[0].length - a[0].length)) for (const v of new Set([value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value)])) text = text.split(v).join(mark);
-  text = text.replace(/[\w.+-]+@[\w-]+\.[\w.]{2,}/g, "<email>").replace(/eyJ[\w-]{10,}\.[\w-]+\.[\w-]*/g, "<token>");
+  text = text.replace(/[\w.+-]{1,64}@[\w-]{1,64}\.[\w.]{2,40}/g, "<email>").replace(/eyJ[\w-]{10,}\.[\w-]+\.[\w-]*/g, "<token>");
   return JSON.parse(text);
 }
 

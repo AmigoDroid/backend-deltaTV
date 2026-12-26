@@ -46,6 +46,10 @@ test("acha as rotas no código, inclusive nos arquivos carregados depois", () =>
   assert.ok(!routesIn(MAIN).some((r) => r.path === "abc")); assert.ok(routesIn(PACK).some((r) => r.method === "POST" && r.path === "/customers"));
   assert.ok(scriptsIn(MAIN, "https://p.example/assets/index-1.js").includes("https://p.example/assets/customers-9f.js")); assert.deepEqual(scriptsIn('import("https://outro.example/x.js")', "https://p.example/"), []);
 });
+test("código pesado, com fonte embutida, não trava", () => {
+  let big = ""; while (big.length < 2_000_000) big += Math.random().toString(36).slice(2);
+  const began = Date.now(), found = routesIn(`(0,e.z)().get("/packages");const f="data:font/woff2;base64,${big}";c.get("/customers")`); assert.deepEqual(found.map((r) => r.path), ["/packages", "/customers"]); assert.ok(Date.now() - began < 2000);
+});
 test("entra, lê só consultas, nunca altera e não vaza nada", async () => {
   const r = await run(); assert.equal(r.ok, true, JSON.stringify(r.report.avisos)); assert.equal(r.report.login.rota, "/api/auth/login"); assert.match(r.report.login.sessao, /Bearer/); assert.equal(logins(r).length, 1);
   assert.deepEqual([...new Set(r.calls.filter((c) => c.m !== "GET").map((c) => `${c.m} ${c.p}`))], ["POST /api/auth/login", "POST /api/auth/logout"]); // nenhuma outra escrita

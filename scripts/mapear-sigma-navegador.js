@@ -12,18 +12,21 @@
  */
 (() => {
 if (window.__deltaMapa) { window.__deltaMapa.show(); return; }
-const STORE = "__delta_mapa", PAUSE = 400, MAX_READS = 70, MAX_JS = 500;
+const STORE = "__delta_mapa", PAUSE = 250, MAX_READS = 60, MAX_JS = 400, WAIT = 12_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /* ---------- rotas dentro do JavaScript ---------- */
 const VERBS = "get|post|put|patch|delete";
-const CALL = new RegExp(`([\\w$]+(?:\\.[\\w$]+)*)\\.(${VERBS})\\(\\s*(["'\`])((?:\\\\.|(?!\\3)[^\\\\\\n])*)\\3`, "g");
+const CALL = new RegExp(`(?:(?<![\\w$.])([\\w$]{1,40}(?:\\.[\\w$]{1,40}){0,5})|\\))\\.(${VERBS})\\(\\s*(["'\`])((?:\\\\.|(?!\\3)[^\\\\\\n]){0,300})\\3`, "g");
 const OBJ = new RegExp(`(?:url|path|endpoint)\\s*:\\s*(["'\`])((?:\\\\.|(?!\\1)[^\\\\\\n]){2,200})\\1`, "g");
 const LITERAL = /(["'`])(\/?api\/[A-Za-z0-9_\-./${}?=&]{2,160})\1/g;
+/** Fontes e imagens embutidas (textos enormes sem espaço) não têm rota e deixavam a leitura lenta a ponto de travar. */
+const light = (js) => js.replace(/[A-Za-z0-9+/=_-]{400,}/g, "~");
 /** `/customers/${e.id}/renew` vira /customers/{id}/renew. */
 const plainPath = (raw) => raw.replace(/\$\{((?:[^{}]|\{[^{}]*\})*)\}/g, (_, x) => `{${(x.match(/([A-Za-z_]\w{1,})\W*$/) || [, "x"])[1]}}`).replace(/\\u002F|\\\//g, "/");
 const okPath = (p) => /^(https?:\/\/[^/]+)?\/?[A-Za-z][\w\-./{}?=&:%,[\]]*$/.test(p) && !/\.(js|css|png|svg|jpe?g|webp|woff2?|json|vue|ico|mp[34])(\?|$)/i.test(p) && !/\.\.\//.test(p);
-function routesIn(js) {
-  const found = [], calls = [...js.matchAll(CALL)].map((m) => ({ who: m[1], method: m[2].toUpperCase(), path: plainPath(m[4]), at: m.index, end: m.index + m[0].length })).filter((c) => okPath(c.path));
+function routesIn(source) {
+  const js = light(source);
+  const found = [], calls = [...js.matchAll(CALL)].map((m) => ({ who: m[1] ?? "()", method: m[2].toUpperCase(), path: plainPath(m[4]), at: m.index, end: m.index + m[0].length })).filter((c) => okPath(c.path));
   const clients = new Set(calls.filter((c) => c.path.includes("/")).map((c) => c.who)); // Map.get("x") não é rota: só vale quem também chama algo com barra
   for (const c of calls) if (c.path.includes("/") || clients.has(c.who)) found.push({ method: c.method, path: c.path, near: js.slice(Math.max(0, c.at - 260), c.end + 260) });
   for (const m of js.matchAll(OBJ)) {
@@ -34,7 +37,7 @@ function routesIn(js) {
   return found;
 }
 /** Outros arquivos citados por este: import("./x.js"), "assets/x.js", chunks do Vite e do webpack. */
-const scriptsIn = (text, base) => [...new Set([...text.matchAll(/["'`(=]\s*((?:https?:\/\/|\.{0,2}\/)?[\w\-./@~%]+\.m?js)(?:\?[\w=.&-]*)?\s*["'`)>]/g)].flatMap((m) => {
+const scriptsIn = (text, base) => [...new Set([...light(text).matchAll(/["'`(=]\s*((?:https?:\/\/|\.{0,2}\/)?[\w\-./@~%]{1,200}\.m?js)(?:\?[\w=.&-]*)?\s*["'`)>]/g)].flatMap((m) => {
   const raw = m[1], root = new URL(base).origin;
   return (/^(https?:|\/|\.)/.test(raw) ? [raw] : [`/${raw}`, `./${raw}`]).map((x) => { try { return new URL(x, base).href; } catch { return ""; } }).filter((u) => u.startsWith(root));
 }))];
@@ -118,20 +121,22 @@ window.fetch = async function (input, init = {}) {
 };
 
 /* ---------- gerar o mapa ---------- */
-const get = (url) => real.fetch.call(window, url, { headers: { accept: "application/json", "x-requested-with": "XMLHttpRequest", ...(new URL(url, location.href).origin === apiOrigin ? auth : {}) }, credentials: "include" });
+const get = (url) => real.fetch.call(window, url, { headers: { accept: "application/json", "x-requested-with": "XMLHttpRequest", ...(new URL(url, location.href).origin === apiOrigin ? auth : {}) }, credentials: "include", signal: AbortSignal.timeout(WAIT) });
 async function build(step) {
+  const began = Date.now(), late = (ms) => Date.now() - began > ms; // no pior caso o mapa sai com o que já juntou
   const files = [], html = document.documentElement.outerHTML;
   const first = [...[...document.scripts].map((s) => s.src), ...[...document.querySelectorAll("link[rel=modulepreload]")].map((l) => l.href), ...performance.getEntriesByType("resource").map((e) => e.name).filter((n) => /\.m?js(\?|$)/.test(n)), ...scriptsIn(html, location.href)].filter((u) => /^https?:/.test(u));
   const queue = [...new Set(first)], known = new Set(queue), inline = [...document.scripts].filter((s) => !s.src).map((s) => s.textContent).join("\n");
-  while (queue.length && files.length < MAX_JS) {
+  while (queue.length && files.length < MAX_JS && !late(60_000)) {
     step(`Lendo o código do painel (${files.length})...`);
-    for (const r of await Promise.all(queue.splice(0, 6).map(async (u) => { try { const a = await real.fetch.call(window, u); return a.ok ? { url: a.url || u, text: await a.text() } : null; } catch { return null; } }))) {
+    for (const r of await Promise.all(queue.splice(0, 6).map(async (u) => { try { const a = await real.fetch.call(window, u, { signal: AbortSignal.timeout(WAIT) }); return a.ok ? { url: a.url || u, text: await a.text() } : null; } catch { return null; } }))) {
       if (!r || /^\s*</.test(r.text)) continue;
       files.push(r); if (new URL(r.url).origin === location.origin) for (const u of scriptsIn(r.text, r.url)) if (!known.has(u)) { known.add(u); queue.push(u); }
     }
   }
-  const everything = [inline, ...files.map((f) => f.text)].join("\n"), map = new Map();
-  for (const f of [{ text: inline }, ...files]) for (const r of routesIn(f.text)) { const k = `${r.method} ${r.path}`; if (!map.has(k)) map.set(k, { ...r, vezes: 0 }); map.get(k).vezes += 1; }
+  const everything = [inline, ...files.map((f) => light(f.text))].join("\n"), map = new Map();
+  step("Procurando as rotas...");
+  for (const f of [{ text: inline }, ...files]) { await sleep(0); for (const r of routesIn(f.text)) { const k = `${r.method} ${r.path}`; if (!map.has(k)) map.set(k, { ...r, vezes: 0 }); map.get(k).vezes += 1; } }
   for (const [k, r] of [...map]) if (r.method === "?" && [...map.values()].some((x) => x.method !== "?" && (x.path === r.path || `/api${x.path}` === r.path || `api${x.path}` === r.path))) map.delete(k);
   const routes = [...map.values()].sort((a, b) => a.path.localeCompare(b.path));
   const bases = [...new Set([...everything.matchAll(/(?:baseURL|baseUrl|apiUrl|API_URL)["']?\s*[:=]\s*["'`]([^"'`\s]{1,200})["'`]/g)].map((m) => m[1]))];
@@ -141,7 +146,7 @@ async function build(step) {
   const full = (p) => { const x = p.startsWith("/") ? p : `/${p}`; return prefix && !x.startsWith(`${prefix}/`) ? prefix + x : x; };
   const extra = [], ids = {}, done = new Set(Object.values(seen).filter((c) => c.metodo === "GET" && c.status < 300).map((c) => c.rota)); let stop = !calls.length;
   const read = async (path, target = path) => {
-    if (stop || extra.length >= MAX_READS) return null;
+    if (stop || extra.length >= MAX_READS || late(110_000)) return null;
     await sleep(PAUSE);
     try {
       const r = await get(apiOrigin + target); if (r.status === 429) { stop = true; return null; }
@@ -151,8 +156,9 @@ async function build(step) {
     } catch { return null; }
   };
   const reads = [...new Set([...KNOWN, ...routes.filter((r) => ["GET", "?"].includes(r.method)).map((r) => r.path.split("?")[0])])].filter((p) => !RISKY.test(p) && !/^https?:/.test(p));
+  let turn = 0;
   for (const p of reads.filter((x) => !x.includes("{"))) {
-    step(`Lendo consultas (${extra.length})...`);
+    step(`Lendo consultas (${(turn += 1)} de ${reads.length})...`);
     const again = done.has(full(p)); if (again && !/(customers?|packages?|servers?)$/.test(p)) continue; // já visto: só relê para achar um id
     const j = await read(full(p)), rows = Array.isArray(j) ? j : Array.isArray(j?.data) ? j.data : Array.isArray(j?.data?.data) ? j.data.data : [];
     const id = rows.find((x) => x && typeof x === "object" && x.id != null)?.id; if (id != null) ids[p.split("/").filter(Boolean).pop()] = id;
@@ -176,7 +182,7 @@ function clean(report) {
   let text = JSON.stringify(report, null, 1);
   const marks = [[location.origin, "<painel>"], [apiOrigin, "<painel>"], [location.host, "<painel>"], [new URL(apiOrigin).host, "<painel>"], ...[...secrets].map((s) => [s, "<escondido>"])];
   for (const [value, mark] of marks.filter(([v]) => v && v.length > 3).sort((a, b) => b[0].length - a[0].length)) for (const v of new Set([value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value)])) text = text.split(v).join(mark);
-  return text.replace(/[\w.+-]+@[\w-]+\.[\w.]{2,}/g, "<email>").replace(/eyJ[\w-]{10,}\.[\w-]+\.[\w-]*/g, "<token>");
+  return text.replace(/[\w.+-]{1,64}@[\w-]{1,64}\.[\w.]{2,40}/g, "<email>").replace(/eyJ[\w-]{10,}\.[\w-]+\.[\w-]*/g, "<token>");
 }
 
 /* ---------- caixinha na tela ---------- */
@@ -198,7 +204,7 @@ go.onclick = async () => {
   try {
     const text = await build((t) => { info.textContent = t; }), a = document.createElement("a");
     window.__deltaMapa.last = text; a.href = URL.createObjectURL(new Blob([text], { type: "application/json" })); a.download = `sigma-mapa-${new Date().toISOString().slice(0, 16).replace(/\D/g, "")}.json`; document.body.append(a); a.click(); a.remove();
-    info.textContent = "Pronto! O arquivo sigma-mapa foi baixado. Mande ele no chat do DeltaTV.";
+    info.textContent = "Pronto! O arquivo sigma-mapa foi baixado (veja em Downloads). Mande ele no chat do DeltaTV.";
   } catch (e) { info.textContent = `Não deu certo: ${e.message}`; }
   go.disabled = false; go.style.opacity = "1";
 };
