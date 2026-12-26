@@ -4,7 +4,7 @@ import { AppError } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { money } from "../notifications/alerts.service.js";
 import { getPanelSettings } from "./settings.service.js";
-import { PRICE_CEILING, addMarkup, canBuyCredits, canSetPrice, cascade, isHouse, isTopAccount, priceRuleFor } from "./panel.policy.js";
+import { PRICE_CEILING, addMarkup, canBuyCredits, canSetPrice, cascade, unitPriceOf, isHouse, isTopAccount, priceRuleFor } from "./panel.policy.js";
 
 /** Preço do crédito em cada degrau da rede. As contas ficam em panel.policy.js (cascade); aqui, o banco e as permissões. */
 
@@ -34,26 +34,49 @@ export async function creditPrices(partner, settings, transaction) {
   const sell = cascade([...chain, {}], settings, house);
   const own = canSetPrice(partner, settings) ? partner.panelMarkup ?? null : null;
   return { buy, selling: {
-    canEdit: canSetPrice(partner, settings), markup: own, rule: { mode: buy.rule.mode, value: buy.rule.value ?? 0 }, capCents: buy.capCents,
-    costCents: buy.base, sellCents: sell.base, tiers: buy.tiers.map((t) => ({ min: t.min, costCents: t.priceCents, sellCents: sell.tiers.find((x) => x.min === t.min)?.priceCents ?? sell.base })),
+    canEdit: canSetPrice(partner, settings), markup: own?.mode ? { mode: own.mode, value: own.value } : null, ownTiers: own?.tiers ?? [], rule: { mode: buy.rule.mode, value: buy.rule.value ?? 0 }, capCents: buy.capCents,
+    costCents: buy.base, sellCents: sell.base, tiers: sell.tiers.map((t) => ({ min: t.min, costCents: unitPriceOf(buy, t.min), sellCents: t.priceCents })),
   } };
 }
 
-/** A revenda define o próprio lucro por crédito; null volta ao padrão da rede. Nunca passa do preço máximo. */
-export async function saveMarkup(partner, markup, actor) {
+/** Faixas da própria revenda: entre o que ela paga e o preço máximo, sem ficar mais cara quem compra mais. */
+function assertOwnTiers(own, buy, sell, cap) {
+  let last = sell.base;
+  for (const { min, priceCents } of own) {
+    const cost = unitPriceOf(buy, min), where = `Faixa de ${min} créditos:`;
+    if (priceCents < cost) throw new AppError(422, "TIER_BELOW_COST", `${where} você paga ${money(cost)} por crédito nessa quantidade. Venda por esse valor ou mais.`);
+    if (priceCents > cap) throw new AppError(422, "PRICE_ABOVE_MAX", `${where} o preço máximo na sua rede é ${money(cap)}.`);
+    if (priceCents > last) throw new AppError(422, "TIER_TOO_EXPENSIVE", `${where} quem compra mais não pode pagar mais caro. Use até ${money(last)}.`);
+    last = priceCents;
+  }
+}
+
+/**
+ * A revenda define o próprio lucro por crédito (`markup`) e as próprias faixas por quantidade (`tiers`) para quem está
+ * abaixo. Só muda o que vier; null volta ao padrão da rede. Nunca passa do preço máximo.
+ */
+export async function saveSelling(partner, { markup, tiers }, actor) {
   const settings = await getPanelSettings(partner.ownerAdminId);
   if (!canBuyCredits(partner)) throw new AppError(403, "MASTER_REQUIRED", "Esta conta ainda não vende créditos.");
   if (isHouse(partner)) throw new AppError(422, "HOUSE_ACCOUNT", "Quem está abaixo de uma conta própria paga direto à DeltaTV.");
   if (!canSetPrice(partner, settings)) throw new AppError(403, "PRICE_LOCKED", "A mudança de preço não está liberada para a sua conta. Fale com quem administra a rede.");
-  if (markup) {
-    const { base, capCents } = await creditTable(partner, settings);
-    const cap = capCents ?? PRICE_CEILING;
-    if (addMarkup(base, markup) > cap) throw new AppError(422, "PRICE_ABOVE_MAX",
-      cap <= base ? `Você já compra pelo preço máximo da rede (${money(cap)}).` : `O preço máximo na sua rede é ${money(cap)}. O seu lucro pode ir até ${money(cap - base)} por crédito.`);
-  }
   await sequelize.transaction(async (transaction) => {
-    await partner.update({ panelMarkup: markup }, { transaction });
-    await audit({ actor, action: "revenda.price.markup", entityType: "partner", entityId: partner.id, metadata: { markup }, transaction });
+    await partner.reload({ transaction, lock: transaction.LOCK.UPDATE });
+    const old = partner.panelMarkup ?? {};
+    const profit = markup === undefined ? (old.mode ? { mode: old.mode, value: old.value } : null) : markup;
+    const own = tiers === undefined ? old.tiers ?? [] : tiers ?? [];
+    const next = profit || own.length ? { ...(profit ?? {}), ...(own.length ? { tiers: own } : {}) } : null;
+    const { chain, house } = await chainOf(partner, transaction);
+    const buy = cascade(chain, settings, house);
+    const cap = buy.capCents ?? PRICE_CEILING;
+    if (markup && addMarkup(buy.base, markup) > cap) throw new AppError(422, "PRICE_ABOVE_MAX",
+      cap <= buy.base ? `Você já compra pelo preço máximo da rede (${money(cap)}).` : `O preço máximo na sua rede é ${money(cap)}. O seu lucro pode ir até ${money(cap - buy.base)} por crédito.`);
+    if (own.length) {
+      const me = { ...chain[chain.length - 1], panelMarkup: profit };
+      assertOwnTiers(own, buy, cascade([...chain.slice(0, -1), me, {}], settings, house), cap);
+    }
+    await partner.update({ panelMarkup: next }, { transaction });
+    await audit({ actor, action: "revenda.price.markup", entityType: "partner", entityId: partner.id, metadata: { previous: old, markup: next }, transaction });
   });
   return (await creditPrices(partner, settings)).selling;
 }

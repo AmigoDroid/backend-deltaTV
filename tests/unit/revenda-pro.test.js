@@ -94,3 +94,15 @@ test("faixa por quantidade nunca escapa do lucro do degrau", () => {
   // degraus desligados: o combinado vale como sempre
   assert.equal(at([{}, { panelPriceTiers: [{ min: 50, priceCents: 700 }] }], 50, net({ priceTiers: tiers })), 700);
 });
+test("faixas montadas pela revenda: somam às da rede, sem prejuízo e sem ficar mais caro comprar mais", () => {
+  const s = net({ stepMode: "fixed", stepValue: 200, maxPriceCents: 9000, resellerPricing: true, priceTiers: [{ min: 50, priceCents: 800 }] });
+  const at = (own, set = s) => { const t = cascade([{ panelMarkup: own }, {}], set); return [1, 29, 30, 50, 100].map((n) => unitPriceOf(t, n)); };
+  assert.deepEqual(at(null), [1200, 1200, 1200, 1000, 1000]);
+  assert.deepEqual(at({ tiers: [{ min: 30, priceCents: 1100 }, { min: 100, priceCents: 900 }] }), [1200, 1200, 1100, 1000, 900]); // lucro continua o da rede
+  assert.deepEqual(at({ mode: "fixed", value: 500, tiers: [{ min: 50, priceCents: 1200 }] }), [1500, 1500, 1500, 1200, 1200]); // mesma quantidade: vale a dela
+  assert.deepEqual(at({ tiers: [{ min: 30, priceCents: 1000 }, { min: 50, priceCents: 100 }] }), [1200, 1200, 1000, 800, 800]); // abaixo do custo: vende pelo custo
+  assert.equal(at({ mode: "fixed", value: 600, tiers: [{ min: 30, priceCents: 1050 }] })[3], 1050); // faixa de 50 da rede (1400) acompanha a de 30
+  assert.deepEqual(at({ tiers: [{ min: 30, priceCents: 1100 }] }, { ...s, resellerPricing: false }), [1200, 1200, 1200, 1000, 1000]); // sem liberação não vale
+  // o degrau seguinte parte das faixas de quem vendeu para ele
+  const t = cascade([{ panelMarkup: { tiers: [{ min: 30, priceCents: 1100 }] } }, {}, {}], s); assert.deepEqual([unitPriceOf(t, 1), unitPriceOf(t, 30)], [1400, 1300]);
+});

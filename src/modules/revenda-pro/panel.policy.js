@@ -38,6 +38,20 @@ export const priceRuleFor = (root, settings, house = null) => root.panelPriceRul
   ?? { mode: settings.stepMode, value: settings.stepValue, maxCents: settings.maxPriceCents };
 
 /**
+ * Faixas que a própria revenda montou para quem está abaixo, junto com as da rede (na mesma quantidade vale a dela).
+ * `cost` = o que ela paga: a faixa nunca sai por menos que isso, nem mais cara que comprar 1 crédito.
+ */
+function withOwnTiers({ base, tiers }, own, cost) {
+  const mine = own.map((t) => ({ min: t.min, priceCents: Math.max(Math.min(t.priceCents, base), unitPriceOf(cost, t.min)) }));
+  const rest = tiers.filter((t) => !mine.some((m) => m.min === t.min)).map((t) => {
+    // Comprar mais não pode custar mais: a faixa da rede acompanha a faixa menor que a revenda baixou.
+    const lower = mine.filter((m) => m.min < t.min).map((m) => m.priceCents);
+    return { min: t.min, priceCents: Math.max(Math.min(t.priceCents, ...lower), unitPriceOf(cost, t.min)) };
+  });
+  return { base, tiers: [...mine, ...rest].sort((x, y) => x.min - y.min) };
+}
+
+/**
  * Quanto a última conta de `chain` paga por crédito. `chain` vai do topo (quem compra do admin/DeltaTV) até a conta.
  * Cada degrau soma o lucro de quem vende ao que ele próprio paga (as faixas por quantidade sobem junto) e nada passa do
  * preço máximo. Sem degraus nem lucro próprio, todos pagam a tabela da rede.
@@ -49,7 +63,8 @@ export function cascade(chain, settings, house = null) {
   let table = limit(priceTableFor(chain[0], settings)), stepped = false;
   for (let i = 1; i < chain.length; i += 1) {
     const seller = chain[i - 1], account = chain[i];
-    const markup = canSetPrice(seller, settings) && seller.panelMarkup ? seller.panelMarkup : rule.mode === "off" ? null : rule;
+    const own = canSetPrice(seller, settings) ? seller.panelMarkup : null;
+    const markup = own?.mode ? own : rule.mode === "off" ? null : rule;
     let next;
     if (markup) {
       next = { base: addMarkup(table.base, markup), tiers: table.tiers.map((t) => ({ min: t.min, priceCents: addMarkup(t.priceCents, markup) })) };
@@ -58,6 +73,10 @@ export function cascade(chain, settings, house = null) {
       next = { base: settings.priceCents, tiers: settings.priceTiers ?? [] };
       // Alguém acima já somou lucro: quem vende daqui para baixo não pode vender por menos do que pagou.
       if (stepped) next = { base: Math.max(next.base, table.base), tiers: next.tiers.map((t) => ({ min: t.min, priceCents: Math.max(t.priceCents, table.base) })) };
+    }
+    if (own?.tiers?.length) {
+      next = withOwnTiers(next, own.tiers, table);
+      stepped = true;
     }
     // Valor combinado com esta conta pela administração: passa por cima do degrau. Com lucro por degrau valendo, só as faixas
     // combinadas (sem preço de 1 crédito) não furam o degrau, e nenhum valor combinado faz quem vende perder dinheiro.

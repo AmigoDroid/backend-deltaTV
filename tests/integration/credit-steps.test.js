@@ -102,3 +102,25 @@ test("50 créditos: a tela e a cobrança somam o lucro, e a rede com preço pró
   assert.deepEqual([await buy(b, 1), await buy(b, 50)], [1500, 50 * 1300]);
   assert.deepEqual((await a.me()).selling.tiers, [{ min: 50, costCents: 800, sellCents: 1300 }]);
 });
+
+test("a revenda monta as próprias faixas: valem na cobrança, com os limites", async () => {
+  await admin.call("PUT", S, { priceCents: 1000, priceTiers: [{ min: 50, priceCents: 800 }], stepMode: "fixed", stepValue: 200, maxPriceCents: 1500, resellerPricing: true });
+  const a = await account(), b = await account(a), c = await account(b);
+  const put = (x, body) => x.call("PUT", "/credits/selling", body); const t = (...rows) => rows.map(([min, priceCents]) => ({ min, priceCents }));
+  const buy = async (x, credits) => (await x.call("POST", "/credits", { credits, kind: "credits" })).body.amountCents / credits;
+  let r = await put(a, { tiers: t([100, 900], [30, 1100]) }); assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual([r.body.markup, r.body.sellCents, r.body.ownTiers], [null, 1200, t([30, 1100], [100, 900])]);
+  assert.deepEqual(r.body.tiers.map((x) => [x.min, x.costCents, x.sellCents]), [[30, 1000, 1100], [50, 800, 1000], [100, 800, 900]]);
+  assert.deepEqual([await buy(b, 1), await buy(b, 30), await buy(b, 50), await buy(b, 100)], [1200, 1100, 1000, 900]);
+  assert.equal(await buy(c, 30), 1300);
+  for (const [tiers, code] of [[t([30, 999]), "TIER_BELOW_COST"], [t([50, 799]), "TIER_BELOW_COST"], [t([30, 1501]), "PRICE_ABOVE_MAX"], [t([30, 1300]), "TIER_TOO_EXPENSIVE"], [t([30, 1050], [60, 1100]), "TIER_TOO_EXPENSIVE"]])
+    assert.equal((await put(a, { tiers })).body.code, code, JSON.stringify(tiers));
+  for (const bad of [{}, { tiers: t([30, 1100], [30, 1050]) }, { tiers: t([1, 1100]) }]) assert.equal((await put(a, bad)).status, 400);
+  // muda só o lucro: as faixas ficam; e o contrário
+  r = await put(a, { markup: { mode: "fixed", value: 400 } }); assert.deepEqual([r.body.sellCents, r.body.ownTiers.length], [1400, 2]);
+  r = await put(a, { tiers: null }); assert.deepEqual([r.body.sellCents, r.body.ownTiers, r.body.markup.value], [1400, [], 400]);
+  r = await put(a, { markup: null }); assert.deepEqual([r.body.sellCents, (await sql(`SELECT panel_markup AS m FROM partners WHERE id=:id`, { id: a.id }))[0].m], [1200, null]);
+  // bloqueou: as faixas dela param de valer
+  await put(a, { tiers: t([30, 1100]) }); assert.equal((await admin.call("PUT", net(a.id), { canPrice: false })).status, 200);
+  assert.deepEqual([await buy(b, 30), (await put(a, { tiers: null })).body.code], [1200, "PRICE_LOCKED"]);
+});
