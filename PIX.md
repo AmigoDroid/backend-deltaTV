@@ -48,3 +48,11 @@ Cada Admin abre **Financeiro → Pagar a DeltaTV**, digita o valor (R$ 1,00 a R$
 - Confirmação por webhook, pela tela aberta e pela conferência a cada 2 min. O mesmo Pix nunca é registrado como pago duas vezes.
 - Valor diferente do gerado fica **Em conferência** até o superadmin aceitar. Pix vencido e pago depois também é registrado. Devolução feita no Mercado Pago aparece como **Devolvido**.
 - O pagamento só registra o valor: não renova, libera nem bloqueia nada na conta do Admin.
+
+## Vendas dos Admins e a parte da DeltaTV
+- **Superadmin → Financeiro → Vendas dos Admins**: quanto cada um vendeu, a regra de cada um (porcentagem ou valor fixo por venda), o que já pagou e o saldo.
+- **Admin → Financeiro → Minhas vendas**: as próprias vendas, a parte da DeltaTV e o saldo; dali ele vai para "Pagar a DeltaTV".
+- Entram sozinhas: pedidos pagos do Revenda Pro e cobranças pagas da rede recebidos pelo Admin. Venda por fora é lançada à mão.
+- A regra nova vale dali em diante; dá para aplicar também às vendas desde uma data. O valor fixo nunca passa do valor da venda.
+- Só o superadmin cancela uma venda (com motivo). Ela continua no histórico, mas sai do total e do saldo.
+- Saldo = parte da DeltaTV − Pix confirmados do Admin. Tabelas `admin_sales` e `admin_share_rules`, migration `20270121000034`.

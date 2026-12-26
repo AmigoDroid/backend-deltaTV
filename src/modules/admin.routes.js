@@ -4,6 +4,7 @@ import { requirePermission } from "../middleware/authenticate.js";
 import { Partner } from "../db/models/index.js";
 import adminPaymentGateways from "./payment-gateways/admin.routes.js";
 import { superadminPayments } from "./admin-payments/admin-payments.routes.js";
+import { superadminSales } from "./admin-sales/admin-sales.routes.js";
 import workspaces from "./admin-workspaces/workspace.routes.js";
 import { superadminFinance } from "./network-finance/finance.routes.js";
 import { AppError } from "../shared/errors.js";
@@ -70,6 +71,7 @@ router.use("/broadcast", (req, _res, next) => { if (req.user?.role !== "superadm
   broadcastRouter(() => ({ global: true, partner: null })));
 router.use("/finance-networks",superadminFinance);
 router.use("/admin-payments",superadminPayments);
+router.use("/admin-sales",superadminSales);
 router.use("/revenda-pro",superadminRevenda);
 router.use("/payment-gateways",adminPaymentGateways);
 router.use("/service-packages",servicePackages);
