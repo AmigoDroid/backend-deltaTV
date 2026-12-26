@@ -569,7 +569,7 @@ router.post("/devices/:id/remove-list", macWriteLimiter,
 // Controle remoto da TV (tudo pelo WebSocket da TV; sem WebSocket cai no long-poll HTTPS automaticamente).
 // Atualizar catálogo, limpar cache e enviar mensagem. "Apagar lista" é POST /devices/:id/remove-list (acima).
 // Comunicado em massa: SOMENTE as TVs da própria conta (o id vem do token; revendas abaixo não são afetadas).
-router.use("/broadcast", broadcastRouter(req => ({ global: false, partner: req.user.partnerId })));
+router.use("/broadcast", broadcastRouter(req => ({ global: false, partner: req.user.partnerId }), { history: true }));
 router.get("/devices/:id/remote", validate({ params: id }), async (req, res) =>
   noStore(res).json(await remoteControlOverview(req.valid.params.id, req.user.partnerId)));
 router.post("/devices/:id/remote", macWriteLimiter,

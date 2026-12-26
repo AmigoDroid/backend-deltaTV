@@ -17,6 +17,7 @@ const SCOPE = `FROM activations a
   WHERE a.status <> 'revoked' AND a.device_id IS NOT NULL
     AND (CAST(:global AS boolean) OR a.partner_id=CAST(:partner AS uuid) OR COALESCE(g.owner_partner_id,l.owner_partner_id)=CAST(:partner AS uuid))`;
 const scopeParams = s => ({ global: !!s.global, partner: s.global ? null : s.partner });
+const MINE = `c.type='show-message' AND c.actor_id=:actorId AND (c.note IS NULL OR c.note LIKE 'broadcast:%')`;
 export const TTL_MINUTES = [10, 60, 360, 1440];
 
 export async function previewBroadcast(scope) {
@@ -60,6 +61,31 @@ export async function listBroadcasts(actor) {
     FROM device_remote_commands WHERE note LIKE 'broadcast:%' AND actor_id=:actorId
     GROUP BY note ORDER BY min(created_at) DESC LIMIT 20`, { actorId: String(actor?.id || 'unknown') });
   return { data };
+}
+
+/** Tudo o que esta conta mandou para as TVs: os comunicados e também as mensagens enviadas a uma TV só. */
+export async function listTvMessages(actor) {
+  const data = await q(`SELECT COALESCE(substring(c.note FROM 11), c.id::text) AS id, bool_and(c.note IS NULL) AS single,
+      min(c.created_at) AS "createdAt", max(c.payload->>'text') AS text, count(*)::int AS total,
+      count(*) FILTER (WHERE c.status='executed')::int AS shown,
+      count(*) FILTER (WHERE c.status IN ('failed','refused'))::int AS failed,
+      count(*) FILTER (WHERE c.status IN ('pending','delivered') AND c.expires_at>now())::int AS waiting,
+      count(*) FILTER (WHERE c.status='cancelled')::int AS cancelled,
+      max(c.expires_at) AS "expiresAt",
+      CASE WHEN bool_and(c.note IS NULL) THEN max(trim(a.mac)) END AS mac,
+      CASE WHEN bool_and(c.note IS NULL) THEN max((SELECT r.name FROM reseller_clients r WHERE r.partner_id=a.partner_id AND trim(r.mac)=trim(a.mac) LIMIT 1)) END AS client
+    FROM device_remote_commands c LEFT JOIN activations a ON a.id=c.activation_id
+    WHERE ${MINE} GROUP BY COALESCE(substring(c.note FROM 11), c.id::text) ORDER BY min(c.created_at) DESC LIMIT 50`, { actorId: String(actor?.id || 'unknown') });
+  return { data };
+}
+/** Apaga uma mensagem (`id`) ou todas da conta. A TV que ainda não recebeu deixa de receber. */
+export async function deleteTvMessages({ actor, id = null }) {
+  const [r] = await q(`WITH gone AS (DELETE FROM device_remote_commands c WHERE ${MINE}
+      AND (CAST(:id AS text) IS NULL OR COALESCE(substring(c.note FROM 11), c.id::text)=:id)
+      RETURNING COALESCE(substring(c.note FROM 11), c.id::text) AS message)
+    SELECT count(DISTINCT message)::int AS deleted FROM gone`, { actorId: String(actor?.id || 'unknown'), id });
+  if (r.deleted) await audit({ actor, action: id ? 'tv.message.deleted' : 'tv.message.cleared', entityType: 'tv_broadcast', entityId: id, metadata: { deleted: r.deleted } });
+  return { deleted: r.deleted };
 }
 
 export async function cancelBroadcast({ actor, id }) {
