@@ -3,6 +3,7 @@
  * separado, transacional e com bloqueio de cobranças/benefícios compartilhados.
  * Não tenta apagar dados de outra parceria, webhooks globais, backups ou provedores Pix.
  */
+import { detachPartner } from "./finance-report/finance-report.service.js";
 import { Op, QueryTypes, ForeignKeyConstraintError } from "sequelize";
 import { sequelize, Partner, AdminUser } from "../db/models/index.js";
 import { AppError, notFound } from "../shared/errors.js";
@@ -200,6 +201,8 @@ export async function permanentlyDeletePartner(id, input, actor) {
       await sequelize.query(`INSERT INTO deltatv_trash_devices (id)
         SELECT DISTINCT a.device_id FROM activations a WHERE ${OWN_ACTIVATION}
         UNION SELECT DISTINCT device_id FROM web_accesses WHERE partner_id = :id`, { replacements, transaction });
+      // O livro financeiro guarda nome, valor e data: o balanço de quem recebeu não pode mudar depois.
+      await detachPartner(id, transaction);
       const deleted = {};
       const run = async (key, sql) => { deleted[key] = await countDelete(sql, replacements, transaction); };
       // Cobrança e lançamentos - filhos antes dos pais.

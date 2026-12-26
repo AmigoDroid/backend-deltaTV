@@ -56,3 +56,15 @@ Cada Admin abre **Financeiro → Pagar a DeltaTV**, digita o valor (R$ 1,00 a R$
 - A regra nova vale dali em diante; dá para aplicar também às vendas desde uma data. O valor fixo nunca passa do valor da venda.
 - Só o superadmin cancela uma venda (com motivo). Ela continua no histórico, mas sai do total e do saldo.
 - Saldo = parte da DeltaTV − Pix confirmados do Admin. Tabelas `admin_sales` e `admin_share_rules`, migration `20270121000034`.
+
+## Balanço financeiro (Admin e superadmin)
+
+Tela **Financeiro → Balanço financeiro**. Junta todos os pagamentos do sistema: pedidos do Revenda Pro, Pix da plataforma,
+cobranças da rede, pagamentos dos Admins, vendas por fora, licenças, faturas e white label.
+
+- Rotas: `GET /admin/workspace/balance/*` (o Admin vê só a rede dele, pelo login) e `GET /admin/balance/*` (superadmin; com
+  `?adminId=` vê o mesmo que aquele Admin). Partes: `overview`, `months`, `entries`, `payers`, `payer`, `credits`, `export` e `admins`.
+- `finance_entries` é o livro: uma cópia de cada pagamento, atualizada ao abrir a tela e de hora em hora. Não some quando a
+  conta é apagada de vez na Lixeira: ficam nome, valor e data, sem e-mail.
+- DeltaTV, Admins e revendas aparecem separados e nunca são somados, porque o mesmo dinheiro passa por mais de um degrau.
+- Devolvido aparece no histórico e não conta no total. Cobrança aberta só entra depois de confirmada.

@@ -31,6 +31,7 @@ import { SIGNUP_PENDING_REASON } from "../partners/reseller-signup.service.js";
 import {scopedPlan,checkPlanCaps,provisionNetworkAccount,lockNetworkOwner} from "./account-provisioning.js";
 import networkInviteAdminRoutes from "./network-invite-admin.routes.js";
 import { workspaceFinance } from "../network-finance/finance.routes.js";
+import { workspaceBalance } from "../finance-report/finance-report.routes.js";
 import { workspaceSales } from "../admin-sales/admin-sales.routes.js";
 import { workspacePayments } from "../admin-payments/admin-payments.routes.js";
 import {confirmPendingContractFromWorkspace} from "../network-finance/finance.service.js";
@@ -72,6 +73,7 @@ router.use('/invitations',networkInviteAdminRoutes);
 router.use('/finance',workspaceFinance);
 router.use('/deltatv-payments',workspacePayments);
 router.use('/sales',workspaceSales);
+router.use('/balance',workspaceBalance);
 router.use('/revenda-pro',workspaceRevenda);
 // Admin delegado só gerencia parceiros que pertencem à sua própria rede.
 router.use('/partners/:id/emergency-dns',requireScope('network:resources:write'),

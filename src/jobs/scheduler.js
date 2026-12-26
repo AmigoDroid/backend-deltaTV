@@ -81,6 +81,10 @@ export function startScheduler() {
     .catch(e=>console.warn('[jobs] limpeza de temas:',e.message));
   after(themeCleanup,120_000);
   every(themeCleanup,24*60*60*1000);
+  // Livro financeiro: copia os pagamentos de hora em hora, mesmo sem ninguém abrir o balanço.
+  const financeBook=()=>import("../modules/finance-report/finance-report.service.js").then((m)=>m.keepBook()).catch(e=>console.warn('[jobs] livro financeiro:',e.message));
+  after(financeBook,70_000);
+  every(financeBook,60*60*1000);
   startMailWorker(); // fila de e-mails (só age se SMTP_HOST/MAIL_FROM estiverem definidos)
   return () => {stopped=true;for(const handle of timers){clearInterval(handle);clearTimeout(handle);}};
 }
