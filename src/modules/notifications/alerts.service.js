@@ -48,12 +48,31 @@ export const months = (n) => plural(Number(n), "mês", "meses");
 
 const ALERT_COLUMNS = `id, kind, title, message, severity, link, read_at AS "readAt", created_at AS "createdAt"`;
 
-export async function listAlerts(partnerId, limit) {
+// "Limpar avisos" só esconde o que veio até ali. Os avisos automáticos continuam gravados: se fossem apagados, a chave que evita
+// repetição iria junto e o mesmo aviso ("teste acabou", "painel vencendo") voltaria. A marca é uma linha com esta chave.
+const CLEARED = "alerts-cleared";
+/** Mostra só o que for deste instante em diante (null = a revenda nunca limpou). */
+export async function alertsSince(partnerId) {
+  const [row] = await sequelize.query(`SELECT created_at AS at FROM panel_alerts WHERE partner_id=:partnerId AND dedupe_key=:key`,
+    { type: QueryTypes.SELECT, replacements: { partnerId, key: CLEARED } });
+  return row ? new Date(new Date(row.at).getTime() + 1) : null;
+}
+/** Limpa o sino até `upTo` (o aviso mais novo que a revenda viu): o que chegar nesse meio tempo continua aparecendo. */
+export async function clearAlerts(partnerId, upTo = new Date()) {
+  const at = new Date(Math.min(upTo.getTime(), Date.now()));
+  await sequelize.query(`INSERT INTO panel_alerts (partner_id, kind, title, message, dedupe_key, read_at, created_at)
+    VALUES (:partnerId, 'cleared', 'Avisos limpos', 'Avisos limpos', :key, now(), :at)
+    ON CONFLICT (partner_id, dedupe_key) WHERE dedupe_key IS NOT NULL
+    DO UPDATE SET created_at=GREATEST(panel_alerts.created_at, EXCLUDED.created_at), updated_at=now()`, { replacements: { partnerId, key: CLEARED, at } });
+  return alertsSince(partnerId);
+}
+
+export async function listAlerts(partnerId, limit, since = null) {
   const [rows, [{ unread }]] = await Promise.all([
-    sequelize.query(`SELECT ${ALERT_COLUMNS} FROM panel_alerts WHERE partner_id=:partnerId ORDER BY created_at DESC LIMIT :limit`,
-      { type: QueryTypes.SELECT, replacements: { partnerId, limit } }),
-    sequelize.query(`SELECT count(*)::int AS unread FROM panel_alerts WHERE partner_id=:partnerId AND read_at IS NULL`,
-      { type: QueryTypes.SELECT, replacements: { partnerId } }),
+    sequelize.query(`SELECT ${ALERT_COLUMNS} FROM panel_alerts WHERE partner_id=:partnerId AND dedupe_key IS DISTINCT FROM '${CLEARED}' AND (CAST(:since AS timestamptz) IS NULL OR created_at >= :since) ORDER BY created_at DESC LIMIT :limit`,
+      { type: QueryTypes.SELECT, replacements: { partnerId, limit, since } }),
+    sequelize.query(`SELECT count(*)::int AS unread FROM panel_alerts WHERE partner_id=:partnerId AND read_at IS NULL AND (CAST(:since AS timestamptz) IS NULL OR created_at >= :since)`,
+      { type: QueryTypes.SELECT, replacements: { partnerId, since } }),
   ]);
   return { rows, unread };
 }

@@ -8,7 +8,7 @@ import { authenticate, requirePartnerRole } from "../../middleware/authenticate.
 import { validate } from "../../shared/validate.js";
 import { AppError } from "../../shared/errors.js";
 import { broadcastPartnerNotification, broadcastNotificationRefresh } from "../../realtime/socket.js";
-import { ensureExpiryAlerts, ensureTrialAlerts, listAlerts, readAlert, readAllAlerts } from "./alerts.service.js";
+import { alertsSince, clearAlerts, ensureExpiryAlerts, ensureTrialAlerts, listAlerts, readAlert, readAllAlerts } from "./alerts.service.js";
 
 export const adminNotificationRoutes = Router();
 adminNotificationRoutes.use(authenticate);
@@ -106,7 +106,8 @@ partnerNotificationRoutes.use(authenticate, requirePartnerRole);
  */
 partnerNotificationRoutes.get("/", validate({ query: z.object({ page: z.coerce.number().int().min(1).default(1), limit: z.coerce.number().int().min(1).max(50).default(20) }) }), async (req, res) => {
   const { page, limit } = req.valid.query;
-  const where = { partnerId: req.user.partnerId };
+  const since = await alertsSince(req.user.partnerId); // a revenda limpou o sino: só o que veio depois
+  const where = { partnerId: req.user.partnerId, ...(since ? { createdAt: { [Op.gte]: since } } : {}) };
   const partner = await Partner.findByPk(req.user.partnerId, { attributes: ["id", "status", "panelPlan", "endsAt", "panelGraceDays", "parentPartnerId", "revendaHouse"] });
   await ensureExpiryAlerts(partner).catch(() => {});
   await ensureTrialAlerts(req.user.partnerId).catch(() => {});
@@ -114,7 +115,7 @@ partnerNotificationRoutes.get("/", validate({ query: z.object({ page: z.coerce.n
   const [{ rows, count }, unread, alerts] = await Promise.all([
     PartnerNotification.findAndCountAll({ where, include: [{ model: NotificationCampaign, as: "campaign", required: true, attributes: ["title", "message", "severity"] }], limit: take, order: [["createdAt", "DESC"]] }),
     PartnerNotification.count({ where: { ...where, readAt: null } }),
-    listAlerts(req.user.partnerId, take),
+    listAlerts(req.user.partnerId, take, since),
   ]);
   const campaigns = rows.map(r => {
     const { campaign, ...delivery } = r.get({ plain: true });
@@ -130,6 +131,13 @@ partnerNotificationRoutes.patch("/:id/read", validate({ params: z.object({ id: z
     const exists = await PartnerNotification.findOne({ where: { id: req.valid.params.id, partnerId: req.user.partnerId } });
     if (!exists) throw new AppError(404, "NOT_FOUND", "Notificação não encontrada.");
   }
+  res.json({ ok: true });
+});
+/** Limpa o sino (comunicados e avisos automáticos) só para esta revenda. O histórico de envios da DeltaTV não muda. */
+partnerNotificationRoutes.post("/clear", validate({ body: z.object({ upTo: z.string().datetime().optional() }).strict() }), async (req, res) => {
+  const { upTo } = req.valid.body;
+  const since = await clearAlerts(req.user.partnerId, upTo ? new Date(upTo) : undefined);
+  await PartnerNotification.update({ readAt: new Date() }, { where: { partnerId: req.user.partnerId, readAt: null, createdAt: { [Op.lt]: since } } });
   res.json({ ok: true });
 });
 partnerNotificationRoutes.post("/read-all", async (req, res) => {
