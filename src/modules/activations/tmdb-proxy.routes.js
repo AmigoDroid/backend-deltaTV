@@ -8,7 +8,7 @@ import { getTmdbToken, tmdbRequest } from '../settings/tmdb-settings.service.js'
 
 export const tmdbProxy = Router();
 const query = validate({ query: z.object({
-  path: z.string().trim().regex(/^(configuration|search\/(movie|tv)|(movie|tv)\/[1-9]\d{0,12}|tv\/[1-9]\d{0,12}\/season\/\d{1,3}|watch\/providers\/(movie|tv)|trending\/(movie|tv)\/(day|week)|(movie|tv)\/(popular|top_rated))$/),
+  path: z.string().trim().regex(/^(configuration|search\/(movie|tv)|(movie|tv)\/[1-9]\d{0,12}(\/(recommendations|similar))?|tv\/[1-9]\d{0,12}\/season\/\d{1,3}|watch\/providers\/(movie|tv)|trending\/(movie|tv)\/(day|week)|(movie|tv)\/(popular|top_rated))$/),
   query: z.string().max(500).optional(),
 }).strict() });
 const cache = new Map();
