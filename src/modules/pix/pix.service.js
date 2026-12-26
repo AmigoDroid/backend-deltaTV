@@ -5,7 +5,8 @@ import { env } from "../../config/env.js";
 import { AppError, notFound } from "../../shared/errors.js";
 import { audit } from "../../shared/audit.js";
 import { pageOf, paged } from "../../shared/pagination.js";
-import { getProvider, pixEnabled, runtimePixConfig } from "./providers/index.js";
+import { getProvider, pixEnabled, runtimePixConfig, webhookUrlFor } from "./providers/index.js";
+import { applyNotification as applyAdminPayment } from "../admin-payments/admin-payments.service.js";
 import { confirmPaymentTx, refundPaymentTx } from "../billing/billing.service.js";
 import { STOCK_KINDS, move } from "../stock/stock-ledger.js";
 import { ensurePlan } from "../licenses/plan.service.js";
@@ -79,12 +80,6 @@ function assertCanPay(partner) {
   }
 }
 
-// Em desenvolvimento (localhost) o provedor não consegue chamar o webhook; sem URL pública o front confirma por consulta.
-function webhookUrlFor(providerName) {
-  const u = new URL(env.publicBaseUrl);
-  if (/^(localhost|127\.|0\.0\.0\.0|\[::1\])/.test(u.hostname)) return undefined;
-  return `${env.publicBaseUrl}/api/v1/webhooks/pix/${providerName}`;
-}
 export const webhookUrl = async () => ((await runtimePixConfig()).provider === "mercadopago" ? webhookUrlFor("mercadopago") : undefined);
 
 async function openCharge({ provider, partner, user, actor, fields, reuseWhere, description }) {
@@ -540,7 +535,11 @@ export async function handleNotification(providerName, paymentId, actor) {
   }
   if (!info.externalReference || !UUID.test(info.externalReference)) return { ignored: true };
   const charge = await PixCharge.findByPk(info.externalReference);
-  if (!charge || charge.provider !== provider.name) return { ignored: true };
+  if (!charge) { // não é de parceiro: pode ser o pagamento de um Admin à DeltaTV
+    const paid = await applyAdminPayment(provider.name, info, actor);
+    return paid ? { ignored: false, status: paid.status } : { ignored: true };
+  }
+  if (charge.provider !== provider.name) return { ignored: true };
   const after = await applyProviderState(charge.id, info, actor);
   return { ignored: false, status: after?.status };
 }

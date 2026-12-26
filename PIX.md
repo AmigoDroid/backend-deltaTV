@@ -39,3 +39,12 @@ Preço de **1 licença** por duração (ex.: 1 mês R$ 15, 12 meses R$ 120). Dá
 - Entrega atômica e idempotente (webhook repetido, polling e conciliação não entregam duas vezes).
 - Job a cada 2 min reconsulta Pix pendentes (se o webhook se perder) e expira os vencidos.
 - Valor pago diferente do cobrado, fatura já quitada ou cadastro bloqueado → cobrança vai para **Em conferência** (painel admin), nada é entregue "no escuro".
+
+## Pagamentos dos Admins à DeltaTV
+Cada Admin abre **Financeiro → Pagar a DeltaTV**, digita o valor (R$ 1,00 a R$ 100.000,00) e recebe o QR Code e o copia e cola. O dinheiro cai no mesmo Mercado Pago configurado acima; não há webhook nem chave nova para cadastrar.
+
+- O superadmin acompanha tudo em **Financeiro → Pagamentos dos Admins** (pagamentos, movimentações e total por Admin).
+- Tabelas: `admin_payments` (estado do Pix) e `admin_payment_events` (extrato, só recebe inserções). Migration `20270121000033`.
+- Confirmação por webhook, pela tela aberta e pela conferência a cada 2 min. O mesmo Pix nunca é registrado como pago duas vezes.
+- Valor diferente do gerado fica **Em conferência** até o superadmin aceitar. Pix vencido e pago depois também é registrado. Devolução feita no Mercado Pago aparece como **Devolvido**.
+- O pagamento só registra o valor: não renova, libera nem bloqueia nada na conta do Admin.

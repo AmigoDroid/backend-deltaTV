@@ -1,5 +1,6 @@
 import { reconcile as reconcilePix } from "../modules/pix/pix.service.js";
 import { reconcilePending as reconcileMasterPix } from "../modules/distribution/master-pix.service.js";
+import { reconcile as reconcileAdminPayments } from "../modules/admin-payments/admin-payments.service.js";
 import { generateForAll, sweepDelinquency, lastClosedCompetence, recoverMissedInvoices } from "../modules/billing/billing.service.js";
 import { startMailWorker } from "../modules/mail/mail.worker.js";
 import {cleanupUsage} from "../modules/partner-portal-usage/usage.service.js";
@@ -25,6 +26,8 @@ export async function runPixJobs() {
   const r = await reconcilePix();
   const m = await reconcileMasterPix();
   if (m.checked || m.errors) console.log(`[jobs] pix master: ${m.checked} conferidos, ${m.paid} pagos, ${m.errors} erros`);
+  const a = await reconcileAdminPayments();
+  if (a.checked) console.log(`[jobs] pagamentos de admins: ${a.checked} conferidos, ${a.paid} pagos`);
   if (r.checked || r.paid || r.expired) console.log(`[jobs] pix conferidos: ${r.checked}; pagos: ${r.paid}; expirados: ${r.expired}`);
 }
 

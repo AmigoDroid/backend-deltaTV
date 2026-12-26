@@ -31,6 +31,7 @@ import { SIGNUP_PENDING_REASON } from "../partners/reseller-signup.service.js";
 import {scopedPlan,checkPlanCaps,provisionNetworkAccount,lockNetworkOwner} from "./account-provisioning.js";
 import networkInviteAdminRoutes from "./network-invite-admin.routes.js";
 import { workspaceFinance } from "../network-finance/finance.routes.js";
+import { workspacePayments } from "../admin-payments/admin-payments.routes.js";
 import {confirmPendingContractFromWorkspace} from "../network-finance/finance.service.js";
 import {partnerDeletionPreview,deletePartnerAsSuper} from "../admin-deletion.service.js";
 import {listPartnerTrash,restorePartnerFromTrash} from "../partner-trash.service.js";
@@ -68,6 +69,7 @@ const tenant = req => req.networkOwnerId;
 // Convites usam o mesmo escopo de sessão e as mesmas permissões do cadastro direto.
 router.use('/invitations',networkInviteAdminRoutes);
 router.use('/finance',workspaceFinance);
+router.use('/deltatv-payments',workspacePayments);
 router.use('/revenda-pro',workspaceRevenda);
 // Admin delegado só gerencia parceiros que pertencem à sua própria rede.
 router.use('/partners/:id/emergency-dns',requireScope('network:resources:write'),

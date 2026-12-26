@@ -11,3 +11,9 @@ export async function runtimePixConfig(){
 }
 export const pixEnabled=async()=>Boolean((await runtimePixConfig()).provider);
 export async function getProvider(){const config=await runtimePixConfig();if(!config.provider)throw new AppError(503,'PIX_DISABLED','Pagamento por Pix não está habilitado. Fale com a plataforma.');const next=sha256(JSON.stringify(config));if(!instance||signature!==next){instance=config.provider==='mock'?createMock():createMercadoPago({accessToken:config.accessToken,webhookSecret:config.webhookSecret});signature=next}return instance;}
+// Em desenvolvimento (localhost) o provedor não consegue chamar o webhook; sem URL pública o front confirma por consulta.
+export function webhookUrlFor(providerName) {
+  const u = new URL(env.publicBaseUrl);
+  if (/^(localhost|127\.|0\.0\.0\.0|\[::1\])/.test(u.hostname)) return undefined;
+  return `${env.publicBaseUrl}/api/v1/webhooks/pix/${providerName}`;
+}
