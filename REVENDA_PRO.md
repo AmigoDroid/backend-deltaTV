@@ -164,3 +164,13 @@ node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --esquecer #
 - **CAP:** roda sozinho na página. Se recusar o navegador automatizado, o programa para e diz o motivo. O navegador não se disfarça.
 - **403 antes do login:** é bloqueio do servidor ou da Cloudflare do Sigma, não do CAP. Na VPS, a tela agora mostra `PANEL_BLOCKED` em vez de “captcha” ou “endereço incompatível”.
 - **Testes:** `tests/unit/sigma-local.test.js` (as partes com navegador são puladas sem o Chrome).
+
+## Sigma Integração Residencial (worker no PC de casa)
+
+Novidade `integracao-sigma` (começa em beta), **em paralelo** ao de cima, sem tocá-lo. Um worker instalado num PC da casa da revenda (repo `integracao-sigma`) faz o login no Sigma pela conexão residencial; a VPS só orquestra e nunca entra no Sigma. Módulo: `integracao-sigma.{service,routes}.js`; migração aditiva `20270122000040-sigma-integracao` (tabelas `sigma_workers`, `sigma_panels`, `sigma_tasks`).
+
+- **Painéis (`sigma_panels`):** cadastrados pela tela com nome, URL, usuário e senha; a credencial fica cifrada com a `ENCRYPTION_KEY` (como `iptv_panels`). A senha nunca volta ao front nem entra em log/auditoria. CRUD em `/panels/integracao-sigma/paineis`.
+- **Worker (`sigma_workers`):** pareado por código de uso único (guardamos só o hash), com token próprio revogável. Rotas de chave própria em `/panels/integracao-sigma/worker` (`/parear`, `/sinal`, `/tarefa/:id/estado`, `/tarefa/:id/resultado`), montadas antes do login do painel.
+- **Entrega da credencial:** no sinal de vida, a tarefa leva a credencial **decifrada** do painel, só para o worker pareado da conta, por HTTPS. A VPS não guarda sessão do Sigma.
+- **Tarefas (`sigma_tasks`):** nesta etapa só `validar_login`. Id vem da tela (idempotente); uma ativa por worker (índice único). Estados da seção 7 do projeto: `aguardando`, `em_execucao`, `autenticacao_concluida`, `falha_autenticacao`, `verificacao_humana`, `bloqueado`, `erro_comunicacao`, `concluido`, `cancelado`. Tarefa abandonada vira `erro_comunicacao`.
+- **Testes:** `tests/integration/integracao-sigma.test.js` (worker simulado por HTTP). O worker em si tem testes no próprio repo, com Chromium real e Sigma simulado.

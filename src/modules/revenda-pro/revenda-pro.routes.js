@@ -55,6 +55,7 @@ import * as iptvPanels from "./iptv-panel.service.js";
 import { requireFeature } from "../features/features.service.js";
 import { runIntegrationStep, STEPS } from "./integration-test.service.js";
 import { sigmaPrograma, sigmaTela } from "./sigma-navegador.routes.js";
+import { integracaoWorker, integracaoTela } from "./integracao-sigma.routes.js";
 import * as panelClient from "./panel-client.service.js";
 import * as trialGen from "./trial-generator.service.js";
 import { whatsappPanel } from "../whatsapp/whatsapp.routes.js";
@@ -68,6 +69,7 @@ import { QueryTypes } from "sequelize";
  */
 const router = Router();
 router.use("/panels/navegador/programa", sigmaPrograma); // programa no computador da revenda: tem chave própria, não usa o login do painel
+router.use("/panels/integracao-sigma/worker", integracaoWorker); // worker residencial: chave própria, antes do login do painel
 router.use(authenticate, requirePartnerRole, portalPermissionGate);
 router.use(async (req, _res, next) => {
   req.panel = await svc.loadPanelAccount(req.user.partnerId);
@@ -447,6 +449,7 @@ const lineBody = { username: z.string().trim().min(1).max(128), months: z.number
 const panelParams = z.object({ panelId: z.string().uuid() });
 const panelBody = z.object({ name: z.string().trim().min(2).max(60), config: renewalBody, providerIds: z.array(z.string().uuid()).max(200).optional() }).strict();
 router.use("/panels/navegador", sigmaTela); // antes de /panels/:panelId
+router.use("/panels/integracao-sigma", integracaoTela); // antes de /panels/:panelId
 router.get("/panels", async (req, res) => noStore(res).json(await iptvPanels.listPanels(req.user.partnerId)));
 router.post("/panels", macWriteLimiter, noImpersonation, validate({ body: panelBody }), async (req, res) =>
   noStore(res).status(201).json(await iptvPanels.savePanel(req.user.partnerId, null, req.valid.body, actorOf(req))));
