@@ -52,6 +52,8 @@ import * as panelRenew from "./panel-renew.service.js";
 import { featuresOf } from "../features/features.service.js";
 import { quoteExtra } from "./extra-panel.service.js";
 import * as iptvPanels from "./iptv-panel.service.js";
+import { requireFeature } from "../features/features.service.js";
+import { runIntegrationStep, STEPS } from "./integration-test.service.js";
 import * as panelClient from "./panel-client.service.js";
 import * as trialGen from "./trial-generator.service.js";
 import { whatsappPanel } from "../whatsapp/whatsapp.routes.js";
@@ -452,6 +454,11 @@ router.delete("/panels/:panelId", macWriteLimiter, noImpersonation, validate({ p
 // Painel extra: o valor e a data são calculados no servidor e o dinheiro vai para a rede, nunca para o Master acima.
 router.post("/panels/:panelId/pay", pixCreateLimiter, noImpersonation, validate({ params: panelParams, body: z.object({ months: z.number().int().min(1).max(12) }).strict() }), async (req, res) =>
   noStore(res).status(201).json(await network.createExtraPanelOrder({ partner: req.panel, user: req.user, actor: actorOf(req), panelId: req.valid.params.panelId, months: req.valid.body.months })));
+// Teste de integração (novidade): uma etapa por chamada. "create" e "renew" mexem no painel e exigem a confirmação da tela.
+router.post("/panels/integration", panelReadLimiter, noImpersonation, requireFeature("teste-integracao"), validate({ body: z.object({ panelId: z.string().uuid().optional(), config: renewalBody.optional(), step: z.enum(STEPS),
+  username: z.string().trim().max(128).optional(), months: z.number().int().min(1).max(12).optional(), confirm: z.boolean().optional() }).strict()
+  .refine((v) => v.panelId || v.config, "Escolha o painel.").refine((v) => v.confirm || !["create", "renew"].includes(v.step), "Confirme antes de testar esta parte.") }), async (req, res) =>
+  noStore(res).json(await runIntegrationStep(req.user.partnerId, req.valid.body, actorOf(req))));
 router.get("/panels/:panelId/quote", validate({ params: panelParams, query: z.object({ months: z.coerce.number().int().min(1).max(12).default(1) }) }), async (req, res) =>
   noStore(res).json(await quoteExtra(req.user.partnerId, req.valid.params.panelId, req.valid.query.months)));
 router.post("/panels/:panelId/check", panelReadLimiter, noImpersonation, validate({ params: panelParams, body: z.object({ fresh: z.boolean().default(false) }) }), async (req, res) =>

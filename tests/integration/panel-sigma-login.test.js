@@ -83,3 +83,22 @@ test("desligar a novidade pausa quem já usa; o token continua disponível", asy
   await setFeature("sigma-login", { state: "off" }, actor); const off = await call(at("/check"), "POST", {}); assert.equal(off.body.code, "PANEL_PAUSED");
   const swap = await call(at(), "PATCH", { config: { type: "sigma", url: P, apiKey: "TOK-SIGMA" } }); assert.equal(swap.status, 200, msg(swap)); assert.equal((await call(at("/check"), "POST", {})).status, 200);
 });
+
+test("teste de integração: cada etapa, relatório sem segredos, e só mexe no painel com confirmação", async () => {
+  const step = (name, o = {}) => call("/revenda-pro/panels/integration", "POST", { panelId, step: name, ...o });
+  await setBeta(partnerId, false, actor); assert.equal((await step("login")).status, 403); await setBeta(partnerId, true, actor);
+  await setFeature("sigma-login", { state: "beta" }, actor); let r = await call(at(), "PATCH", { config: cfg({ apiKey: "outra" }) }); assert.equal(r.status, 200, msg(r));
+  const c = S.add({ username: "cliente-secreto", name: "Fulana de Tal", whatsapp: "5585988887777" }); const all = []; const go = async (name, o) => { const x = await step(name, o); assert.equal(x.status, 200, msg(x)); all.push(x.body); return x.body; };
+  r = await go("login"); assert.equal(r.status, "ok", r.summary); assert.match(r.summary, /50 créditos/); assert.ok(r.calls.some((x) => x.path === "/api/auth/login" && x.status === 200 && x.sent.includes("password")));
+  r = await go("clients"); assert.equal(r.status, "ok", r.summary); assert.equal(r.sample, "cliente-secreto"); delete r.sample; assert.match(r.calls[0].fields.join(" "), /data\[1\]: .*expires_at/);
+  assert.match((await go("packages")).summary, /4 pacotes · períodos: 1, 3/); assert.match((await go("domains")).summary, /2 DNS/);
+  const before = c.expires_at; r = await go("plan", { username: "cliente-secreto" }); assert.equal(r.status, "ok", r.summary); assert.equal(c.expires_at, before); assert.equal(sent("POST", /customers/).length, 0);
+  assert.equal((await step("create")).status, 400); assert.equal((await step("renew", { username: "cliente-secreto" })).status, 400); assert.equal(sent("POST", /customers/).length, 0);
+  r = await go("create", { confirm: true }); assert.equal(r.status, "ok", r.summary); assert.equal(sent("POST", /customers$/)[0].b.trial_hours, 4); assert.equal(S.credits, 50); assert.match(r.summary, /vence sozinho/);
+  r = await go("renew", { username: "cliente-secreto", confirm: true }); assert.equal(r.status, "ok", r.summary); assert.equal(S.credits, 49); assert.ok(r.calls.some((x) => x.path === "/api/customers/{x}/renew" && x.sent.join() === "package_id,connections"));
+  L.pass = "mudou-de-novo"; r = await go("login"); assert.equal(r.status, "fail"); assert.equal(r.code, "RENEW_LOGIN"); assert.match(r.calls.at(-1).said, /credentials/);
+  assert.doesNotMatch(JSON.stringify(all), /cliente-secreto|Fulana|98888|outra|mudou-de|sess-|127\.0\.0\.1|Cst\d|"rev"|get\.php/);
+  // acesso digitado e ainda não salvo: só a entrada, com o motivo no relatório
+  L.mode = "captcha"; const raw = await call("/revenda-pro/panels/integration", "POST", { config: cfg(), step: "login" }); assert.equal(raw.body.code, "PANEL_CAPTCHA"); assert.deepEqual(raw.body.calls[0].refused, ["cap-token"]);
+  assert.equal((await call("/revenda-pro/panels/integration", "POST", { config: cfg(), step: "clients" })).status, 422);
+});

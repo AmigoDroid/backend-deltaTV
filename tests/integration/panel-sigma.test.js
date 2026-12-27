@@ -105,3 +105,9 @@ test("DNS do Sigma: reconhece o cadastrado e sugere os outros com o endereço co
   const r = await call(at("/domains"), "POST", { join: true }); assert.equal(r.status, 200, msg(r)); const [a, b] = r.body.domains;
   assert.equal(a.host, "dns-srva.example.test"); assert.equal(a.dns[0].here, true); assert.equal(b.name, "Servidor B"); assert.equal(b.suggested, "http://dns-srvb.example.test");
 });
+
+test("teste de integração pelo token: cria um teste sem gastar crédito e já apaga", async () => {
+  const { setBeta } = await import("../../src/modules/features/features.service.js"); await setBeta(partnerId, true, { type: "system" });
+  const r = await call("/revenda-pro/panels/integration", "POST", { panelId, step: "create", confirm: true }); assert.equal(r.body.status, "ok", msg(r)); assert.match(r.body.summary, /já apagou/);
+  assert.equal(S.credits, 50); assert.ok(S.customers.at(-1).deleted_at); await setBeta(partnerId, false, { type: "system" });
+});

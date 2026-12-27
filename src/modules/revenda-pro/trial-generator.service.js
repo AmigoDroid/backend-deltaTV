@@ -29,6 +29,7 @@ import { assertPublicUrl, parseHttpUrl, safeLookup } from "../../shared/ssrf.js"
 import * as reseller from "../devices/reseller-devices.service.js";
 import * as clientSvc from "../clients/client.service.js";
 import { renewConfigOf } from "./panel-renew.types.js";
+import { trace } from "./panel-trace.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const MAX_BODY = 256 * 1024;
@@ -102,7 +103,8 @@ export function parseCredentials(raw) {
 
 /* ------------------------------------------------------------------ chamada HTTP segura */
 
-export function request({ method, url, headers = {}, body = null, maxBody = MAX_BODY, timeoutMs = TIMEOUT_MS }, redirects = 2) {
+export const request = (options, redirects = 2) => trace(options, send(options, redirects)); // trace: só anota durante o teste de integração
+function send({ method, url, headers = {}, body = null, maxBody = MAX_BODY, timeoutMs = TIMEOUT_MS }, redirects) {
   return new Promise((resolve, reject) => {
     let u;
     try { u = parseHttpUrl(url); } catch (e) { return reject(e); }
@@ -116,7 +118,7 @@ export function request({ method, url, headers = {}, body = null, maxBody = MAX_
         const keep = res.statusCode === 307 || res.statusCode === 308;
         const h = { ...headers };
         if (next.origin !== u.origin) delete h.authorization;
-        return request({ method: keep ? method : "GET", url: next.href, headers: h, body: keep ? body : null, maxBody, timeoutMs }, redirects - 1).then(resolve, reject);
+        return send({ method: keep ? method : "GET", url: next.href, headers: h, body: keep ? body : null, maxBody, timeoutMs }, redirects - 1).then(resolve, reject);
       }
       let size = 0;
       const chunks = [];

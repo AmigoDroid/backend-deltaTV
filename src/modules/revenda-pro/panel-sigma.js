@@ -75,11 +75,14 @@ function monthsOf({ duration, duration_in: unit }) {
   return null;
 }
 const known = new Map();
+const packKey = (cfg) => crypto.createHash("sha256").update(`${cfg.url}|${cfg.userId || ""}|${cfg.apiKey}`).digest("hex");
+/** O teste de integração lê os pacotes de novo, sem usar o que está guardado. */
+export const sigmaForget = (cfg) => known.delete(packKey(cfg));
 /** Pacotes da conta, por 5 minutos. */
 async function packages(cfg) {
-  const key = crypto.createHash("sha256").update(`${cfg.url}|${cfg.userId || ""}|${cfg.apiKey}`).digest("hex");
+  const key = packKey(cfg);
   const hit = known.get(key); if (hit && hit.at > Date.now() - 300_000) return hit.list;
-  const list = (await all(cfg, "/packages", "a consulta de pacotes", "packages.read")).map((p) => ({ id: String(p.id), serverId: String(p.server_id ?? ""), server: String(p.server || ""), name: String(p.name || p.id), months: monthsOf(p),
+  const list = (await all(cfg, "/packages", "a consulta de pacotes", "packages.read")).map((p) => ({ id: String(p.id), serverId: String(p.server_id ?? ""), server: String(p.server || ""), name: String(p.name || p.id), months: monthsOf(p), hours: /^hour|^hora/i.test(p.duration_in || "") ? Number(p.duration) || 1 : 1,
     credits: Number(p.credits) || 0, screens: Number(p.connections) || 1, trial: p.is_trial === "YES", adult: !!p.is_adult, active: !/^(inactive|disabled|inativo)$/i.test(String(p.status || "")) }));
   if (known.size > 500) known.clear();
   known.set(key, { at: Date.now(), list }); return list;
@@ -188,19 +191,28 @@ export async function sigmaRenew(cfg, { username, months, paidUntil = 0, retry =
 }
 
 /* ---------- criar, editar, apagar ---------- */
-export async function sigmaCreate(cfg, { name, phone = "", packageName: packageId, connections = 1, waits = [0, 2_000] }) {
-  const p = (await packages(cfg)).find((x) => x.id === String(packageId) && x.active && !x.trial);
+export async function sigmaCreate(cfg, { name, phone = "", packageName: packageId, connections = 1, waits = [0, 2_000], trial = false }) {
+  const p = (await packages(cfg)).find((x) => x.id === String(packageId) && x.active && x.trial === trial);
   if (!p) throw new AppError(422, "PANEL_BAD_PACKAGE", "Escolha um pacote da lista.");
   const username = `dtv${crypto.randomInt(10_000_000, 99_999_999)}`; const password = crypto.randomBytes(12).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 10).padEnd(10, "7");
   let r = null;
-  try { r = await api(cfg, "POST", "/customers", { body: { server_id: p.serverId, package_id: p.id, username, password, connections, name, ...(phone ? { whatsapp: withDdi(phone) } : {}), note: "Criado pelo DeltaTV", ...(bySigmaLogin(cfg) ? { trial_hours: 1 } : {}) /* a tela do Sigma sempre manda; só vale para pacote de teste */ } }); } catch { /* sem resposta: a busca diz se criou */ }
+  try { r = await api(cfg, "POST", "/customers", { body: { server_id: p.serverId, package_id: p.id, username, password, connections, name, ...(phone ? { whatsapp: withDdi(phone) } : {}), note: "Criado pelo DeltaTV", ...(trial ? { trial_hours: p.hours } : bySigmaLogin(cfg) ? { trial_hours: 1 } : {}) /* a tela do Sigma sempre manda; só vale para pacote de teste */ } }); } catch { /* sem resposta: a busca diz se criou */ }
   if (r && !r.ok && r.status < 500) throw refusal(r, "o cadastro", "customers.create");
   let c = r?.ok && r.data?.expires_at ? r.data : null;
   for (const w of c ? [] : waits) { if (w) await sleep(w); c = await byUsername(cfg, String(r?.data?.username || username)).catch(() => null); if (c) break; }
   if (!c) throw new AppError(502, "PANEL_CREATE_UNCONFIRMED", `O Sigma não confirmou o cadastro. Antes de tentar de novo, procure o usuário ${username} no painel, para não criar duas vezes.`);
   const until = seconds(c.expires_at);
   if (!until) throw new AppError(502, "PANEL_CREATE_UNCONFIRMED", `O cliente ${c.username} foi criado, mas o Sigma não informou o vencimento. Veja no painel; não crie de novo.`);
-  return { username: String(c.username || username), password: String(c.password || password), until, warning: Number(c.connections) && Number(c.connections) !== connections ? `O Sigma criou com ${c.connections} tela(s), e não ${connections}.` : null };
+  return { id: String(c.id || ""), sameAccess: String(c.username) === username && String(c.password) === password, username: String(c.username || username), password: String(c.password || password), until, warning: Number(c.connections) && Number(c.connections) !== connections ? `O Sigma criou com ${c.connections} tela(s), e não ${connections}.` : null };
+}
+
+/** Teste de integração: cria um cliente num pacote de teste que não gasta crédito. Pelo token, já apaga; por usuário e senha, ele vence sozinho. */
+export async function sigmaTrial(cfg) {
+  const p = (await packages(cfg)).find((x) => x.trial && x.active && x.credits === 0);
+  if (!p) throw new AppError(409, "PANEL_UNSUPPORTED", "Não achei um pacote de teste sem custo neste Sigma. Teste criando um cliente à mão em Clientes → Novo cliente.");
+  const made = await sigmaCreate(cfg, { name: "Teste DeltaTV", packageName: p.id, connections: p.screens || 1, trial: true, ...(test() ? { waits: [0] } : {}) });
+  const removed = !bySigmaLogin(cfg) && !!made.id && await sigmaDelete(cfg, { id: made.id, username: made.username }).then(() => true, () => false);
+  return { ...made, removed };
 }
 
 /** Uma mudança que devolve o cliente. Sem resposta, relê e confere com `done`. */
