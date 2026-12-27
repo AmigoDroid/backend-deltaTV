@@ -244,7 +244,21 @@ export async function sigmaUpdate(cfg, { id, username, patch, waits }) {
     try { last = await run(); said.push(what); }
     catch (e) { if (!said.length) throw e; throw new AppError(e.status || 502, e.code || "PANEL_REFUSED", `Mudei ${said.join(" e ")}, mas não ${what}. ${e.message}`); }
   }
+  if (bySigmaLogin(cfg) && said.length) { // a tela regrava a ficha toda: confere que nada além do pedido mudou
+    const after = await read(cfg, id).catch(() => null); const names = { plan_price: "o preço", package_id: "o pacote", connections: "as telas", expires_at: "o vencimento", username: "o usuário", password: "a senha", status: "a situação" };
+    const odd = after ? Object.keys(names).filter((k) => String(after[k] ?? "") !== String(c[k] ?? "")).map((k) => names[k]) : [];
+    if (odd.length) throw new AppError(502, "PANEL_UPDATE_SIDE_EFFECT", `O Sigma salvou, mas também mudou ${odd.join(", ")} deste cliente. Confira a ficha dele no painel.`);
+  }
   return { until: seconds(last.expires_at) };
+}
+/** Bloqueia ou libera, pela tela do Sigma. O botão de lá só inverte: por isso lê antes e não repete. */
+export async function sigmaBlock(cfg, { id, username, on }) {
+  const want = on ? "INACTIVE" : "ACTIVE"; const c = await exact(cfg, { id, username });
+  if (c.status === want) return { ok: true };
+  let r = null; try { r = await api(cfg, "PUT", `/customers/${encodeURIComponent(id)}/toggle-status`); } catch { /* confere abaixo */ }
+  if (r && !r.ok && r.status < 500) throw refusal(r, on ? "o bloqueio" : "a liberação", "customers.update");
+  if ((await read(cfg, id).catch(() => null))?.status !== want) throw new AppError(502, "PANEL_UPDATE_UNCONFIRMED", "O Sigma não confirmou. Atualize a lista e confira.");
+  return { ok: true };
 }
 /** Dias de cortesia: soma ao vencimento. */
 export async function sigmaCourtesy(cfg, { id, username, days, waits }) {

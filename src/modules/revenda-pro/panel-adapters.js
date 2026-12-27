@@ -6,7 +6,7 @@
 import crypto from "node:crypto";
 import { AppError } from "../../shared/errors.js";
 import { neeyAccess, neeyDomains, neeyCheck, neeyClients, neeyCreate, neeyDelete, neeyEndSession, neeyPackages, neeyUpdate } from "./panel-neey.js";
-import { sigmaAccess, sigmaCheck, sigmaClient, sigmaClients, sigmaCourtesy, sigmaCreate, sigmaDelete, sigmaDomains, sigmaPackages, sigmaResync, sigmaUpdate } from "./panel-sigma.js";
+import { sigmaAccess, sigmaBlock, sigmaCheck, sigmaClient, sigmaClients, sigmaCourtesy, sigmaCreate, sigmaDelete, sigmaDomains, sigmaPackages, sigmaResync, sigmaUpdate } from "./panel-sigma.js";
 import { sigmaEndSession } from "./panel-sigma-login.js";
 import { addMonthsSec, byLogin, bySigma, bySigmaLogin, sleep } from "./panel-renew.util.js";
 import { xuiAccess, xuiBlock, xuiCheck, xuiClients, xuiCreate, xuiDelete, xuiPackages, xuiUpdate } from "./panel-xui.js";
@@ -21,8 +21,8 @@ export const CAPS = {
   activation: { ...NONE, create: true, packages: true, months: [1, 3, 6, 12], check: true },
   // `spends`: o painel pode descontar crédito nessas mudanças.
   sigma: { ...NONE, source: "panel", create: true, packages: true, screens: true, period: "package", edit: ["name", "phone", "packageName", "connections", "notes"], spends: true, purge: true, check: true, domains: true, courtesy: true, resync: true },
-  // Pela tela do Sigma: só o que já foi mapeado. Editar, cortesia e apagar continuam no token.
-  sigma_login: { ...NONE, source: "panel", create: true, packages: true, screens: true, period: "package", check: true, domains: true },
+  // Pela tela do Sigma: só o que o mapa de rotas mostrou. Trocar pacote e telas e dar cortesia continuam no token.
+  sigma_login: { ...NONE, source: "panel", create: true, packages: true, screens: true, period: "package", edit: ["name", "phone", "notes"], purge: true, block: true, check: true, domains: true },
   client_api: NONE, chatbot: NONE, custom: NONE,
 };
 export const capsOf = (cfg) => {
@@ -142,7 +142,7 @@ export async function removeFrom(cfg, { id, username, purge }) {
 }
 export async function courtesyOn(cfg, { waits, ...ref }) { need(capsOf(cfg).courtesy, "dar dias de cortesia"); return sigmaCourtesy(cfg, { ...ref, ...(waits ? { waits } : {}) }); }
 export async function resyncOn(cfg, ref) { need(capsOf(cfg).resync, "sincronizar o cliente"); return sigmaResync(cfg, ref); }
-export async function blockOn(cfg, ref) { need(capsOf(cfg).block, "bloquear clientes"); return xuiBlock(cfg, ref); }
+export async function blockOn(cfg, ref) { need(capsOf(cfg).block, "bloquear clientes"); return bySigma(cfg) ? sigmaBlock(cfg, ref) : xuiBlock(cfg, ref); }
 export async function accessOn(cfg, { id, username }) {
   if (cfg.type === "xui") return xuiAccess(cfg, { id, username });
   if (bySigma(cfg)) return sigmaAccess(cfg, { id, username });

@@ -109,5 +109,11 @@ export async function sigmaPanel(cfg, method, path, { query = {}, body = null } 
   }
   if (path === "/customers" && method === "GET") return answer(await call(cfg, "GET", "/customers", { query: pages(query) }));
   if ((path === "/customers" && method === "POST") || (root === "customers" && id && ((method === "GET" && !act) || (method === "POST" && act === "renew")))) return answer(await call(cfg, method, path, { body }));
+  if (root === "customers" && id && ((method === "DELETE" && !act) || (method === "PUT" && act === "toggle-status"))) return answer(await call(cfg, method, path, { body: method === "PUT" ? {} : null }));
+  if (root === "customers" && id && method === "PUT" && !act) { // a tela grava a ficha inteira: lê a de agora e troca só o que mudou
+    const now = await call(cfg, "GET", path); if (!now.ok || !now.json?.data?.id) return answer(now, { ok: false });
+    const { plan_price: _price, ...card } = now.json.data; // o preço volta em outro formato: sem mandar, ele fica como está (sigmaUpdate confere)
+    return answer(await call(cfg, "PUT", path, { body: { ...card, ...body } }));
+  }
   throw new AppError(409, "PANEL_UNSUPPORTED", "Isso só funciona com o Sigma ligado pelo token da API de Revenda.");
 }

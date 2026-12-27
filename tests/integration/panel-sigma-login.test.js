@@ -37,7 +37,7 @@ test("só quem tem a novidade vê e usa", async () => {
   assert.equal((await call("/revenda-pro/panels")).body.types.sigma_login, undefined);
   const no = await connect(); assert.equal(no.status, 403, msg(no)); assert.equal(L.logins, 0);
   await setBeta(partnerId, true, actor); const { types } = (await call("/revenda-pro/panels")).body;
-  assert.equal(types.sigma_login.caps.source, "panel"); assert.deepEqual(types.sigma_login.caps.edit, []);
+  assert.equal(types.sigma_login.caps.source, "panel"); assert.deepEqual(types.sigma_login.caps.edit, ["name", "phone", "notes"]);
 });
 
 test("captcha, duas etapas e senha errada: para, explica e não insiste sozinho", async () => {
@@ -67,6 +67,18 @@ test("renovar: usuário exato, uma vez só, e confere o vencimento", async () =>
   S.stuck = true; r = await run(); assert.equal(r.status, "manual"); S.stuck = false;
   S.credits = 0; r = await run(); assert.equal(r.status, "failed"); assert.match(r.reason, /Insufficient credits/); S.credits = 50;
   assert.match((await run({ username: "an" })).reason, /não encontrou/);
+});
+
+test("editar, bloquear e apagar pela tela: manda a ficha inteira, sem o preço, e confere", async () => {
+  const c = S.add({ username: "edu", name: "Edu", whatsapp: "5585911112222", note: "velha" }); const ref = { panelClientId: c.id, username: "edu" }; const was = { ...c };
+  let r = await call(at("/clients"), "PATCH", { ...ref, patch: { name: "Eduardo", notes: "nova" } }); assert.equal(r.status, 200, msg(r)); assert.equal(c.name, "Eduardo"); assert.equal(c.note, "nova");
+  const body = sent("PUT", /customers/)[0].b; assert.equal("plan_price" in body, false); assert.equal(body.package_id, was.package_id); for (const k of ["whatsapp", "plan_price", "expires_at", "password", "connections"]) assert.equal(c[k], was[k], k);
+  assert.equal((await call(at("/clients"), "PATCH", { ...ref, patch: { connections: 3 } })).status, 409); assert.equal(sent("PUT", /customers/).length, 1);
+  L.odd = true; r = await call(at("/clients"), "PATCH", { ...ref, patch: { name: "Edu" } }); assert.match(msg(r), /também mudou o preço/); L.odd = false;
+  const block = (on) => call(at("/clients/block"), "POST", { ...ref, on, confirm: true }); r = await block(true); assert.equal(r.status, 200, msg(r)); assert.equal(c.status, "INACTIVE");
+  await block(true); assert.equal(c.status, "INACTIVE"); assert.equal(sent("PUT", /toggle/).length, 1); /* já bloqueado: não inverte */ await block(false); assert.equal(c.status, "ACTIVE");
+  r = await call(at("/clients/purge"), "POST", { ...ref, username: "outro", confirm: true }); assert.equal(r.status, 404); assert.equal(c.deleted_at, null);
+  r = await call(at("/clients/purge"), "POST", { ...ref, confirm: true }); assert.equal(r.status, 200, msg(r)); assert.ok(c.deleted_at);
 });
 
 test("sessão caiu: entra de novo uma vez; senha trocada no Sigma: não fica tentando", async () => {

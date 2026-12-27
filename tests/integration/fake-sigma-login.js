@@ -3,7 +3,7 @@ import { fakeSigma } from "./fake-sigma.js";
 export function fakeSigmaLogin() {
   const inner = fakeSigma();
   const s = { inner, user: "rev", pass: "senha-forte-1", mode: "", logins: 0, logouts: 0, live: new Set(), calls: [], n: 0 };
-  s.reset = () => { inner.reset(); Object.assign(s, { mode: "", logins: 0, logouts: 0, calls: [] }); };
+  s.reset = () => { inner.reset(); Object.assign(s, { mode: "", odd: false, logins: 0, logouts: 0, calls: [] }); };
   s.handle = (req, res, raw) => {
     const u = new URL(req.url, "http://x"); if (!u.pathname.startsWith("/api/") || u.pathname.startsWith("/api/reseller-api")) return false;
     const p = u.pathname.slice(4); const m = req.method; const b = raw ? JSON.parse(raw) : {}; s.calls.push({ m, p, b, q: Object.fromEntries(u.searchParams), h: req.headers });
@@ -22,6 +22,9 @@ export function fakeSigmaLogin() {
     if (p === "/servers") return send(200, { data: ["SrvA", "SrvB"].map((id) => ({ id, name: id === "SrvA" ? "Servidor A" : "Servidor B", status: "ACTIVE", dns_list: `http://dns-${id.toLowerCase()}.example.test`, packages: inner.packages.filter((x) => x.server_id === id) })), meta: { current_page: 1, last_page: 1, total: 2 } });
     const [root, id, act] = p.split("/").filter(Boolean); if (root !== "customers") return send(404, { message: "Not found" });
     if (m === "GET" && !id && u.searchParams.get("username")) { const hit = inner.customers.filter((c) => c.username.includes(u.searchParams.get("username"))); return send(200, { data: hit, meta: { current_page: 1, last_page: 1, total: hit.length } }); }
+    const c = inner.customers.find((x) => x.id === id && !x.deleted_at);
+    if (m === "PUT" && act === "toggle-status" && c) { c.status = c.status === "ACTIVE" ? "INACTIVE" : "ACTIVE"; return send(200, { data: c }); }
+    if (m === "PUT" && !act && c) { if (!b.server_id || !b.package_id || !b.username) return send(422, { message: "The server id field is required." }); Object.assign(c, b, s.odd ? { plan_price: 1 } : {}); return send(200, { data: c }); }
     // O resto tem a mesma resposta: reaproveita o painel simulado, trocando o nome do tamanho da página.
     const q = new URLSearchParams(u.searchParams); if (q.has("perPage")) { q.set("per_page", q.get("perPage")); q.delete("perPage"); }
     return inner.handle({ ...req, method: m, url: `/api/reseller-api/v1${p}${q.size ? `?${q}` : ""}`, headers: { authorization: `Bearer ${inner.token}` }, socket: req.socket }, res, raw);
