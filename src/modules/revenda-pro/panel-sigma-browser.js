@@ -16,6 +16,7 @@ import { env } from "../../config/env.js";
 import { AppError } from "../../shared/errors.js";
 import { isPrivateAddress, parseHttpUrl, safeLookup } from "../../shared/ssrf.js";
 import { sleep } from "./panel-renew.util.js";
+import { blockedAt } from "./sigma-local/estado.js";
 
 export const KEY_DELAY_MS = 300; // entre um caractere e o próximo
 export const CLICK_DELAY_MS = 5_000; // depois de preencher, antes de apertar o botão
@@ -67,7 +68,7 @@ const next = () => { const go = line.shift(); if (go) go(); else open -= 1; }; /
 async function launch(proxy) {
   try {
     const { chromium } = await import("playwright-core");
-    const own = Object.fromEntries(["PATH", "HOME", "LANG", "TMPDIR"].filter((k) => process.env[k]).map((k) => [k, process.env[k]])); // sem os segredos do .env
+    const own = Object.fromEntries(["PATH", "HOME", "LANG", "TMPDIR", "DISPLAY", "XAUTHORITY"].filter((k) => process.env[k]).map((k) => [k, process.env[k]])); // sem os segredos do .env
     return await chromium.launch({ headless: !HUMAN_CAPTCHA, executablePath: process.env.PANEL_CHROMIUM_PATH || undefined, chromiumSandbox: process.env.PANEL_CHROMIUM_SANDBOX !== "off", env: own, timeout: OPEN_MS,
       proxy: { server: proxy.server, username: proxy.username, password: proxy.password }, args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
       handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }); // quem encerra o processo é o server.js
@@ -107,8 +108,12 @@ async function type(field, text) {
 }
 
 async function enter(page, { origin, username, password }) {
-  try { await page.goto(`${origin}/#/sign-in`, { waitUntil: "domcontentloaded", timeout: OPEN_MS }); }
+  let first = null;
+  try { first = await page.goto(`${origin}/#/sign-in`, { waitUntil: "domcontentloaded", timeout: OPEN_MS }); }
   catch { throw new AppError(502, "TRIAL_UNREACHABLE", "Não foi possível conectar ao painel IPTV."); }
+  // Barrado antes da tela de login: não é captcha nem senha. Diz o motivo na hora, em vez de esperar um formulário que não virá.
+  const block = first && blockedAt(first.status(), first.headers());
+  if (block) throw new AppError(block.kind === "fora_do_ar" ? 502 : 422, "PANEL_BLOCKED", `${block.text}${block.kind === "fora_do_ar" ? "" : " Aconteceu a partir do servidor DeltaTV; no seu computador pode abrir normalmente."}`);
   const secret = page.locator('input[type="password"]:visible').first();
   try { await secret.waitFor({ timeout: FORM_MS }); }
   catch { throw await wantsHuman(page) ? captchaError() : strange("Este endereço não mostrou a tela de entrada do Sigma."); }

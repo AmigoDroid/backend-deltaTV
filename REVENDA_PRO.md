@@ -134,3 +134,17 @@ Repita o segundo comando quando a versão do `playwright-core` mudar.
 - **Memória:** até 2 navegadores ao mesmo tempo; os outros pedidos esperam a vez.
 - **Nginx:** deixe `proxy_read_timeout` em 90s ou mais na rota da API.
 - **Testes:** `tests/integration/panel-sigma-login.test.js` precisa do Chromium instalado.
+
+## Sigma no navegador do administrador (programa local)
+Roda no **computador do administrador**, não na VPS. Abre o Chrome instalado, a pessoa entra no Sigma pela janela, e a sessão fica só nesse computador (pasta `.deltatv/sigma` do usuário). O programa não pede, não lê e não envia a senha.
+
+Precisa do Node 22 ou mais novo e do Google Chrome (ou Edge, com `--edge`). Na pasta do backend, depois de `npm ci`:
+```
+node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma            # entra e mostra o diagnóstico
+node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --mapa     # também anota as telas que você abrir
+node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --esquecer # apaga a sessão deste computador
+```
+- **Mapa:** durante ele, o navegador barra todo pedido que não seja leitura. O arquivo `sigma-mapa-*.json` sai sem senha, sessão, endereço e conteúdo de tabelas; leia antes de mandar.
+- **CAP:** roda sozinho na página. Se recusar o navegador automatizado, o programa para e diz o motivo. O navegador não se disfarça.
+- **403 antes do login:** é bloqueio do servidor ou da Cloudflare do Sigma, não do CAP. Na VPS, a tela agora mostra `PANEL_BLOCKED` em vez de “captcha” ou “endereço incompatível”.
+- **Testes:** `tests/unit/sigma-local.test.js` (as partes com navegador são puladas sem o Chrome).

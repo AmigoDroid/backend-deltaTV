@@ -53,6 +53,15 @@ test("captcha, duas etapas e senha errada: para, explica e não insiste sozinho"
   r = await connect({ url: `${P}/api/chatbot/abc/def` }); assert.match(msg(r), /link de teste do chatbot/);
 });
 
+test("403 antes da tela de login: diz que foi bloqueio, na hora, sem chamar de captcha", async () => {
+  const { sigmaEndSession } = await import("../../src/modules/revenda-pro/panel-sigma-login.js");
+  for (const [mode, said] of [["403", /servidor do Sigma recusou.*403/], ["cloudflare", /Cloudflare do Sigma pediu/]]) {
+    L.reset(); L.mode = mode; await sigmaEndSession(cfg({ url: P })); const t = Date.now(); const r = await connect();
+    assert.equal(r.status, 422); assert.equal(r.body.code, "PANEL_BLOCKED", msg(r)); assert.match(msg(r), said); assert.equal(L.logins, 0); assert.ok(Date.now() - t < 10_000);
+  }
+  await sigmaEndSession(cfg({ url: P }));
+});
+
 test("ligar, listar e criar", async () => {
   const r = await connect(); assert.equal(L.pages, 1); assert.equal(L.calls[0].b.password, L.pass); assert.equal(JSON.parse(L.calls[0].h["x-pace"]).keys.length, L.user.length + L.pass.length); // digitou tecla por tecla
   assert.equal(r.status, 201, msg(r)); panelId = r.body.id; assert.equal(r.body.check.credits, 50); assert.equal(r.body.check.dueDate, "2030-02-10"); assert.equal(r.body.check.member, true);

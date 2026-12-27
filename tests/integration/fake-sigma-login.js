@@ -11,7 +11,7 @@ export function fakeSigmaLogin() {
   const s = { inner, user: "rev", pass: "senha-forte-1", mode: "", pages: 0, logins: 0, logouts: 0, live: new Set(), calls: [], n: 0 };
   s.reset = () => { inner.reset(); Object.assign(s, { mode: "", odd: false, pages: 0, logins: 0, logouts: 0, calls: [] }); };
   s.handle = (req, res, raw) => {
-    const u = new URL(req.url, "http://x"); if (u.pathname === "/") { s.pages += 1; res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(PAGE(s.mode)); return true; }
+    const u = new URL(req.url, "http://x"); if (u.pathname === "/") { s.pages += 1; if (s.mode === "403" || s.mode === "cloudflare") { res.writeHead(403, { "content-type": "text/html", ...(s.mode === "cloudflare" ? { "cf-mitigated": "challenge" } : {}) }); res.end("<title>Just a moment...</title>"); return true; } res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(PAGE(s.mode)); return true; }
     if (!u.pathname.startsWith("/api/") || u.pathname.startsWith("/api/reseller-api")) return false;
     const p = u.pathname.slice(4); const m = req.method; const b = raw ? JSON.parse(raw) : {}; s.calls.push({ m, p, b, q: Object.fromEntries(u.searchParams), h: req.headers });
     const send = (st, o) => { res.writeHead(st, { "content-type": "application/json" }); res.end(JSON.stringify(o)); return true; };
