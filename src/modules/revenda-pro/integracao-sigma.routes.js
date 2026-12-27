@@ -15,11 +15,17 @@ const text = (n) => z.string().trim().max(n);
 const idParam = z.object({ id: z.string().uuid() });
 const url = z.string().max(300).refine((v) => { try { const u = new URL(v); return u.origin === v && (u.protocol === "https:" || (env.allowPrivateSources && u.protocol === "http:")); } catch { return false; } }, "URL inválida.");
 const acesso = { url, username: z.string().trim().min(1).max(128), password: z.string().min(1).max(200) };
-const painel = { name: z.string().trim().min(2).max(80), ...acesso, status: z.enum(["ativo", "inativo"]).default("ativo"), executor: text(80).optional() };
+const autoRenovar = z.boolean(); const cap = z.number().int().min(0).max(500);
+const painel = { name: z.string().trim().min(2).max(80), ...acesso, status: z.enum(["ativo", "inativo"]).default("ativo"), executor: text(80).optional(), autoRenovar: autoRenovar.optional(), cap: cap.optional() };
+const cliMotivo = z.object({ u: text(128), motivo: text(400) }).partial().strict();
+const sync = z.object({
+  clientes: z.number().int().max(1_000_000), vencidos: z.number().int().max(1_000_000), fila: z.number().int().max(1_000_000),
+  renovados: z.array(text(128)).max(5000), incertos: z.array(cliMotivo).max(5000), falhas: z.array(cliMotivo).max(5000),
+}).partial().strict();
 const report = z.object({
   document: z.number().int().nullable(), block: text(40).nullable(),
   cap: z.object({ element: z.boolean(), asked: z.number().int().max(999), approved: z.number().int().max(999), refused: text(60).nullable(), unreachable: z.boolean() }).partial(),
-  login: z.number().int().nullable(), loginFields: z.array(text(40)).max(20), me: z.number().int().nullable(),
+  login: z.number().int().nullable(), loginFields: z.array(text(40)).max(20), me: z.number().int().nullable(), sync,
 }).partial().strict();
 
 /* ---------- worker (chave própria) ---------- */
@@ -39,7 +45,8 @@ integracaoTela.get("/", async (req, res) => noStore(res).json(await svc.overview
 integracaoTela.post("/executores/codigo", panelReadLimiter, async (req, res) => noStore(res).status(201).json(await svc.startPairing(req.user.partnerId, actorOf(req))));
 integracaoTela.delete("/executores", async (req, res) => noStore(res).json(await svc.disconnect(req.user.partnerId, actorOf(req))));
 integracaoTela.post("/paineis", panelReadLimiter, validate({ body: z.object(painel).strict() }), async (req, res) => noStore(res).status(201).json(await svc.createPanel(req.user.partnerId, req.valid.body, actorOf(req))));
-integracaoTela.patch("/paineis/:id", panelReadLimiter, validate({ params: idParam, body: z.object({ name: painel.name, url, username: acesso.username, password: acesso.password, status: z.enum(["ativo", "inativo"]), executor: text(80) }).partial().strict() }), async (req, res) => noStore(res).json(await svc.updatePanel(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req))));
+integracaoTela.patch("/paineis/:id", panelReadLimiter, validate({ params: idParam, body: z.object({ name: painel.name, url, username: acesso.username, password: acesso.password, status: z.enum(["ativo", "inativo"]), executor: text(80), autoRenovar, cap }).partial().strict() }), async (req, res) => noStore(res).json(await svc.updatePanel(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req))));
 integracaoTela.delete("/paineis/:id", validate({ params: idParam }), async (req, res) => noStore(res).json(await svc.deletePanel(req.user.partnerId, req.valid.params.id, actorOf(req))));
 integracaoTela.post("/paineis/:id/validar", panelReadLimiter, validate({ params: idParam, body: z.object({ id: z.string().uuid() }).strict() }), async (req, res) => noStore(res).status(202).json(await svc.requestLogin(req.user.partnerId, req.valid.params.id, req.valid.body, actorOf(req))));
+integracaoTela.post("/paineis/:id/abrir", panelReadLimiter, validate({ params: idParam }), async (req, res) => noStore(res).json(await svc.abrir(req.user.partnerId, req.valid.params.id, actorOf(req))));
 integracaoTela.get("/tarefas/:id", validate({ params: idParam }), async (req, res) => noStore(res).json(await svc.task(req.user.partnerId, req.valid.params.id)));

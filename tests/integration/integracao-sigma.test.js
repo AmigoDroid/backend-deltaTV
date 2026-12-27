@@ -105,3 +105,39 @@ test("desligar revoga o worker: a chave dele para de valer", async () => {
   assert.equal((await call(`${TAT}/executores`, "DELETE")).status, 200);
   assert.equal((await sinal(wt)).body.code, "SIGMA_WORKER_OFF");
 });
+
+const abrir = (id) => call(`${TAT}/paineis/${id}/abrir`, "POST", {});
+
+test("abrir com worker online enfileira sincronizar; o beat entrega autoRenovar, cap e o evitar vindo do histórico", async () => {
+  const { body: p } = await novoPainel({ autoRenovar: true, cap: 10 });
+  assert.equal(p.autoRenovar, true); assert.equal(p.cap, 10);
+  const wt = await parear();
+  const ab = await abrir(p.id);
+  assert.equal(ab.body.modo, "worker"); assert.equal(ab.body.tarefa.kind, "sincronizar");
+  const t1 = (await sinal(wt)).body.tarefa;
+  assert.equal(t1.kind, "sincronizar"); assert.equal(t1.autoRenovar, true); assert.equal(t1.cap, 10); assert.deepEqual(t1.evitar, []);
+  await resultado(wt, t1.id, { estado: "concluido", report: { sync: { renovados: ["cli-x"], incertos: [], falhas: [] } } });
+  await abrir(p.id); // nova sincronização: o evitar agora traz quem foi renovado há pouco
+  const t2 = (await sinal(wt)).body.tarefa;
+  assert.equal(t2.kind, "sincronizar"); assert.deepEqual(t2.evitar, ["cli-x"]);
+});
+
+test("abrir com worker desligado devolve modo navegador com o acesso e os parâmetros", async () => {
+  const { body: p } = await novoPainel({ autoRenovar: true, cap: 7 });
+  const ab = await abrir(p.id);
+  assert.equal(ab.body.modo, "navegador");
+  assert.deepEqual(ab.body.acesso, { url: "https://sigma.example.test", username: "rev", password: SIGMA_PASS });
+  assert.equal(ab.body.autoRenovar, true); assert.equal(ab.body.cap, 7); assert.deepEqual(ab.body.evitar, []);
+});
+
+test("painel inativo não abre", async () => {
+  const { body: p } = await novoPainel({ status: "inativo" });
+  assert.equal((await abrir(p.id)).body.code, "SIGMA_PANEL_INATIVO");
+});
+
+test("editar liga o auto-renovar e muda o teto", async () => {
+  const { body: p } = await novoPainel();
+  assert.equal(p.autoRenovar, false);
+  const { body: up } = await call(`${TAT}/paineis/${p.id}`, "PATCH", { autoRenovar: true, cap: 25 });
+  assert.equal(up.autoRenovar, true); assert.equal(up.cap, 25);
+});
