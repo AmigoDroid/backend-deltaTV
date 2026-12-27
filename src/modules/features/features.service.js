@@ -36,6 +36,8 @@ export async function featuresOf(partnerId) {
   return { beta, features: keys, testing: beta ? keys.filter((k) => stateIn(value, k) === "beta").map((key) => ({ key, title: FEATURES[key].title, description: FEATURES[key].description })) : [] };
 }
 export const featureOn = async (key, partnerId) => (await featuresOf(partnerId)).features.includes(key);
+/** Situação geral: "off", "beta" ou "all". */
+export const featureState = async (key) => stateIn(await current(), key);
 /** Trava a rota no servidor: esconder o botão na tela não basta. */
 export const requireFeature = (key) => async (req, _res, next) => {
   if (!(await featureOn(key, req.user.partnerId))) throw new AppError(403, "FEATURE_NOT_AVAILABLE", "Esta novidade ainda não está liberada para a sua conta.");

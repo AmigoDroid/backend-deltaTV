@@ -10,6 +10,7 @@ import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
 import { assertPublicUrl } from "../../shared/ssrf.js";
 import { capsOf, checkOn, domainsOf, endSession } from "./panel-adapters.js";
 import { assertCanAdd, assertUsable, extraView } from "./extra-panel.service.js";
+import { featureOn, featureState } from "../features/features.service.js";
 import { bySigma } from "./panel-renew.util.js";
 import { mergeRenewConfig, RENEW_TYPES, renewConfigOf, renewTypesView, renewView, sameLink } from "./panel-renew.types.js";
 
@@ -34,6 +35,8 @@ export async function panelById(partnerId, panelId) {
   const p = await load(partnerId, panelId);
   await assertUsable(partnerId, panelId); // painel extra sem pagamento não renova nem entra no painel IPTV
   if (!p.cfg) throw new AppError(409, "PANEL_CONFIG_UNREADABLE", `Não consegui ler o acesso do painel “${p.name}”. Edite o painel e digite de novo.`);
+  const { feature } = RENEW_TYPES[p.cfg.type] || {}; // jeito de ligar que ainda é novidade: "Desligar" no painel do admin para de usar na hora
+  if (feature && (await featureState(feature)) === "off") throw new AppError(409, "PANEL_PAUSED", `A ligação do painel “${p.name}” por usuário e senha está pausada pelo DeltaTV. Ligue pelo token ou aguarde.`);
   return { ...p, dns: await dnsOf(partnerId, panelId) };
 }
 
@@ -84,7 +87,9 @@ export async function listPanels(partnerId) {
     q(`SELECT id, name, type, config_enc AS enc FROM iptv_panels WHERE partner_id = :partnerId ORDER BY created_at, name`, { partnerId }),
     q(`SELECT id, name, panel_id AS "panelId" FROM partner_providers WHERE partner_id = :partnerId AND panel_id IS NOT NULL AND deleted_at IS NULL ORDER BY created_at`, { partnerId }),
   ]);
-  const types = Object.fromEntries(Object.entries(renewTypesView()).map(([type, t]) => [type, { ...t, caps: capsOf({ type }) }]));
+  // Tipo que ainda é novidade só aparece para quem já tem a novidade, ou para quem já tem um painel ligado assim.
+  const shown = await Promise.all(Object.entries(renewTypesView()).map(async ([type, t]) => !t.feature || panels.some((p) => p.type === type) || featureOn(t.feature, partnerId)));
+  const types = Object.fromEntries(Object.entries(renewTypesView()).filter((_, i) => shown[i]).map(([type, t]) => [type, { ...t, caps: capsOf({ type }) }]));
   return { types, extra, panels: panels.map((p) => {
     const cfg = open(p.enc);
     return { ...(cfg ? renewView({ renew: cfg }) : { configured: false, type: p.type, label: RENEW_TYPES[p.type]?.label || p.type, saved: {}, packages: {}, unreadable: true }),
@@ -98,11 +103,13 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
   if (!id) await assertCanAdd(partnerId); // antes de entrar no painel IPTV; confere de novo com a conta travada
   // Painel por usuário e senha: só guarda se o endereço for compatível e o login entrar. Mudar só o nome ou os DNS não depende disso.
   let check = null;
-  if (config?.type === "login" || config?.type === "sigma") {
+  const { feature } = RENEW_TYPES[config?.type] || {};
+  if (feature && !(await featureOn(feature, partnerId)) && !(id && (await load(partnerId, id)).type === config.type)) throw new AppError(403, "FEATURE_NOT_AVAILABLE", "Este jeito de ligar o painel ainda não está liberado para a sua conta.");
+  if (["login", "sigma", "sigma_login"].includes(config?.type)) {
     const old = id ? (await load(partnerId, id)).cfg : null;
     const out = mergeRenewConfig(config, old);
     if (out.error) throw new AppError(422, "RENEW_CONFIG_INVALID", out.error);
-    if ((out.cfg.type === "login" || bySigma(out.cfg)) && (!old || !sameAccess(old, out.cfg))) { await assertPublicUrl(out.cfg.url); check = await checkOn(out.cfg); }
+    if ((out.cfg.type === "login" || bySigma(out.cfg)) && (!old || !sameAccess(old, out.cfg))) { await assertPublicUrl(out.cfg.url); if (out.cfg.type === "sigma_login") await endSession(out.cfg); check = await checkOn(out.cfg); }
   }
   const saved = await sequelize.transaction(async (t) => {
     await lock(partnerId, t);

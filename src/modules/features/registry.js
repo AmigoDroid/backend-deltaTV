@@ -6,5 +6,6 @@
  *   link (opcional): tela aberta pelo aviso. demo: só para conferir o funcionamento, nunca vai para todos.
  */
 export const FEATURES = {
+  "sigma-login": { title: "Sigma com usuário e senha", description: "Ligue o seu painel Sigma com o mesmo usuário e senha que você usa para entrar nele. Se o seu Sigma pedir captcha, a tela mostra como ligar pelo token.", link: "#/paineis" },
   "exemplo-beta": { title: "Faixa de exemplo", description: "Mostra uma faixa no topo do painel de quem é beta. Serve só para conferir que o beta está funcionando.", demo: true },
 };

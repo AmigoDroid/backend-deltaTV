@@ -4,7 +4,7 @@
  * Cada painel renova de um jeito. A revenda escolhe o tipo por DNS e preenche só os campos dele. Nenhum tipo é tratado como
  * "deu certo" só porque o painel respondeu: a renovação é conferida no vencimento da própria linha (ver panel-renew.service.js).
  */
-import { byLogin, bySigma } from "./panel-renew.util.js";
+import { byLogin, bySigma, bySigmaLogin } from "./panel-renew.util.js";
 import { panelSays, parseCredentials } from "./trial-generator.service.js";
 
 export const PERIODS = [1, 3, 6, 12];
@@ -27,6 +27,9 @@ export const RENEW_TYPES = {
     scopes: [["me.read", "seus créditos e vencimento"], ["me.dns.read", "seus DNS"], ["packages.read", "pacotes"], ["servers.read", "servidores"], ["customers.read", "ver clientes"], ["customers.renew", "renovar"], ["customers.create", "criar"], ["customers.update", "editar"],
       ["customers.change-package", "trocar o pacote"], ["customers.change-connections", "trocar as telas"], ["customers.delete", "apagar"], ["customers.courtesy-days", "dias de cortesia"], ["customers.resync", "sincronizar"]],
     labels: { url: "Endereço do painel Sigma", apiKey: "Token da API de Revenda" } },
+  sigma_login: { label: "Sigma (usuário e senha)", fields: ["url", "userId", "apiKey", "packages"], feature: "sigma-login",
+    help: "Digite o endereço, o usuário e a senha com que você entra no seu Sigma. O DeltaTV testa na hora. Se o seu Sigma pedir captcha para entrar, a ligação é pelo token.",
+    labels: { url: "Endereço do painel Sigma", userId: "Usuário do Sigma", apiKey: "Senha do Sigma" } },
   chatbot: { label: "Link de renovação do Chatbot", fields: ["url", "method", "message"],
     help: "Para painéis que têm um link de chatbot SÓ para renovar (kOffice, PlayFast, Warez, GOAT, Club e outros, quando o painel oferece). Não use o link de teste.",
     labels: { url: "Link de renovação (com o token)" } },
@@ -91,18 +94,19 @@ export function mergeRenewConfig(input, old, trialCfg = {}, trialType = "") {
   if (!cfg.url) return { error: "Informe o endereço (URL) para renovar." };
   if (!/^https?:\/\//i.test(cfg.url)) return { error: "O endereço precisa começar com http:// ou https://." };
   for (const f of ["apiKey", "secret"]) if (def.fields.includes(f) && !cfg[f]) return { error: `Preencha “${def.labels[f]}”.` };
-  if (["neey", "login"].includes(input.type) && !cfg.userId) return { error: `Preencha “${def.labels.userId}”.` };
+  if (["neey", "login", "sigma_login"].includes(input.type) && !cfg.userId) return { error: `Preencha “${def.labels.userId}”.` };
   if (byLogin(input)) {
     try { cfg.url = new URL(cfg.url).origin; } catch { return { error: "Endereço do painel inválido." }; }
     // A senha salva nunca é enviada a outro endereço nem usada com outro usuário sem ser digitada de novo.
     if (prev.apiKey && !input.apiKey && (originOf(prev.url) !== cfg.url || prev.userId !== cfg.userId)) return { error: "Você mudou o usuário ou o endereço: digite a senha do painel de novo." };
     if (input.type === "neey" && cfg.url.startsWith("http:") && process.env.ALLOW_PRIVATE_SOURCES !== "true") return { error: "Use o endereço com https://, para a sua senha ir protegida." };
   }
-  if (/\/api\/chatbot\/[^/]+\/[^/]+\/?$/i.test(cfg.url.split("?")[0]) && input.type === "sigma") return { error: "Este é o link de teste do chatbot. Informe só o endereço do painel Sigma e o token da API de Revenda." };
+  if (/\/api\/chatbot\/[^/]+\/[^/]+\/?$/i.test(cfg.url.split("?")[0]) && ["sigma", "sigma_login"].includes(input.type)) return { error: `Este é o link de teste do chatbot. Informe só o endereço do painel Sigma${input.type === "sigma" ? " e o token da API de Revenda" : ""}.` };
   if (bySigma(cfg)) {
     try { cfg.url = new URL(cfg.url).origin; } catch { return { error: "Endereço do painel inválido." }; }
+    if (bySigmaLogin(cfg) && prev.apiKey && !input.apiKey && (originOf(prev.url) !== cfg.url || prev.userId !== cfg.userId)) return { error: "Você mudou o usuário ou o endereço: digite a senha do painel de novo." };
     if (prev.apiKey && !input.apiKey && originOf(prev.url) !== cfg.url) return { error: "Você mudou o endereço: cole o token de novo." }; // o token nunca vai para outro endereço
-    if (cfg.url.startsWith("http:") && process.env.ALLOW_PRIVATE_SOURCES !== "true") return { error: "Use o endereço com https://, para o seu token ir protegido." };
+    if (cfg.url.startsWith("http:") && process.env.ALLOW_PRIVATE_SOURCES !== "true") return { error: `Use o endereço com https://, para ${bySigmaLogin(cfg) ? "a sua senha ir protegida" : "o seu token ir protegido"}.` };
   }
   if ((def.packagesRequired || oldSigma) && !Object.keys(cfg.packages).length) return { error: "Informe o ID do pacote de pelo menos um período." };
   if (input.type === "chatbot" && trialCfg.url && sameLink(cfg.url, trialCfg.url)) return { error: "Este é o link de TESTE: ele criaria um teste novo em vez de renovar. Use o link de renovação do seu painel." };

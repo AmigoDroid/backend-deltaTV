@@ -9,6 +9,7 @@ const db = await import("../../src/db/models/index.js");
 const { sequelize } = await import("../../src/db/sequelize.js");
 const { hashPassword } = await import("../../src/shared/crypto.js");
 const features = await import("../../src/modules/features/features.service.js");
+const registry = (await import("../../src/modules/features/registry.js")).FEATURES; for (const k of Object.keys(registry)) if (k !== "exemplo-beta") delete registry[k]; // as novidades de verdade mudam com o tempo
 const sql = async (t, replacements = {}) => (await sequelize.query(t, { replacements }))[0];
 const password = "Only-for-local-tests-2026!"; let server, base, boss, adm, one, two;
 async function login(fields, prefix) {

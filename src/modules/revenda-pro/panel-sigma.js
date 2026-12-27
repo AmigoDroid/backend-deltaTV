@@ -10,7 +10,8 @@
  */
 import crypto from "node:crypto";
 import { AppError } from "../../shared/errors.js";
-import { sleep, lineGone } from "./panel-renew.util.js";
+import { bySigmaLogin, sleep, lineGone } from "./panel-renew.util.js";
+import { sigmaPanel } from "./panel-sigma-login.js";
 import { mask, request } from "./trial-generator.service.js";
 
 const HALF_DAY = 43_200;
@@ -38,6 +39,7 @@ const refusal = (r, what, scope) => {
 };
 
 async function api(cfg, method, path, { query = {}, body = null } = {}) {
+  if (bySigmaLogin(cfg)) return sigmaPanel(cfg, method, path, { query, body });
   const u = new URL(`${new URL(cfg.url).origin}/api/reseller-api/v1${path}`);
   for (const [k, v] of Object.entries(query)) u.searchParams.set(k, String(v));
   for (let turn = 0; ; turn += 1) {
@@ -75,7 +77,7 @@ function monthsOf({ duration, duration_in: unit }) {
 const known = new Map();
 /** Pacotes da conta, por 5 minutos. */
 async function packages(cfg) {
-  const key = crypto.createHash("sha256").update(`${cfg.url}|${cfg.apiKey}`).digest("hex");
+  const key = crypto.createHash("sha256").update(`${cfg.url}|${cfg.userId || ""}|${cfg.apiKey}`).digest("hex");
   const hit = known.get(key); if (hit && hit.at > Date.now() - 300_000) return hit.list;
   const list = (await all(cfg, "/packages", "a consulta de pacotes", "packages.read")).map((p) => ({ id: String(p.id), serverId: String(p.server_id ?? ""), server: String(p.server || ""), name: String(p.name || p.id), months: monthsOf(p),
     credits: Number(p.credits) || 0, screens: Number(p.connections) || 1, trial: p.is_trial === "YES", adult: !!p.is_adult, active: !/^(inactive|disabled|inativo)$/i.test(String(p.status || "")) }));
@@ -173,7 +175,7 @@ export async function sigmaRenew(cfg, { username, months, paidUntil = 0, retry =
     const moved = (x) => { const u = seconds(x?.expires_at); return u && u >= Math.max(before, now()) + HALF_DAY ? u : null; };
     let r = null;
     sent = true;
-    try { r = await api(cfg, "POST", `/customers/${encodeURIComponent(c.id)}/renew`, { body: pick.id ? { package_id: pick.id } : {} }); } catch { /* sem resposta: o cliente relido diz se renovou */ }
+    try { r = await api(cfg, "POST", `/customers/${encodeURIComponent(c.id)}/renew`, { body: bySigmaLogin(cfg) ? { package_id: pick.id || c.package_id, connections: c.connections } : pick.id ? { package_id: pick.id } : {} }); } catch { /* sem resposta: o cliente relido diz se renovou */ }
     if (r && !r.ok && r.status < 500) return { status: "failed", reason: refusal(r, "a renovação", "customers.renew").message };
     let until = r?.ok ? moved(r.data) : null;
     for (const w of until ? [] : waits) { if (w) await sleep(w); until = moved(await read(cfg, c.id).catch(() => null)); if (until) break; }
@@ -191,7 +193,7 @@ export async function sigmaCreate(cfg, { name, phone = "", packageName: packageI
   if (!p) throw new AppError(422, "PANEL_BAD_PACKAGE", "Escolha um pacote da lista.");
   const username = `dtv${crypto.randomInt(10_000_000, 99_999_999)}`; const password = crypto.randomBytes(12).toString("base64").replace(/[^A-Za-z0-9]/g, "").slice(0, 10).padEnd(10, "7");
   let r = null;
-  try { r = await api(cfg, "POST", "/customers", { body: { server_id: p.serverId, package_id: p.id, username, password, connections, name, ...(phone ? { whatsapp: withDdi(phone) } : {}), note: "Criado pelo DeltaTV" } }); } catch { /* sem resposta: a busca diz se criou */ }
+  try { r = await api(cfg, "POST", "/customers", { body: { server_id: p.serverId, package_id: p.id, username, password, connections, name, ...(phone ? { whatsapp: withDdi(phone) } : {}), note: "Criado pelo DeltaTV", ...(bySigmaLogin(cfg) ? { trial_hours: 1 } : {}) /* a tela do Sigma sempre manda; só vale para pacote de teste */ } }); } catch { /* sem resposta: a busca diz se criou */ }
   if (r && !r.ok && r.status < 500) throw refusal(r, "o cadastro", "customers.create");
   let c = r?.ok && r.data?.expires_at ? r.data : null;
   for (const w of c ? [] : waits) { if (w) await sleep(w); c = await byUsername(cfg, String(r?.data?.username || username)).catch(() => null); if (c) break; }
