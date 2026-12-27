@@ -19,6 +19,7 @@ import { randomNumericCode } from "../partners/short-code.js";
 import { addCalendarMonths } from "./panel.policy.js";
 import { getPanelSettings } from "./settings.service.js";
 import * as accounts from "./revenda-pro.service.js";
+import { featuresOf } from "../features/features.service.js";
 import { DELTATV_NETWORK } from "./network.service.js";
 import { iconsOf, monthOf, networksOf, pathOf } from "./network-stats.service.js";
 
@@ -88,7 +89,7 @@ export async function accountDetail(id, scope) {
   const [networks, months, path, icons] = await Promise.all([networksOf([id]), monthOf([id]), pathOf(id), iconsOf([p])]);
   return {
     network: networks.get(id), month: months.get(id), path, // rede abaixo, por degrau; movimento do mês; do topo até quem está acima
-    account: { ...overview, credits, createdAt: p.createdAt, icon: icons.get(id), parent: parent ? { id: parent.id, name: parent.name } : null, networkId: p.ownerAdminId },
+    account: { ...overview, credits, createdAt: p.createdAt, icon: icons.get(id), beta: (await featuresOf(id)).beta, parent: parent ? { id: parent.id, name: parent.name } : null, networkId: p.ownerAdminId },
     finance: { clientsMonthlyCents: Number(money.monthly), creditsBoughtCents: Number(money.orders) + Number(money.pix), feesPaidCents: Number(money.fees) },
     children, providers, codes, devices, ledger, payments,
   };

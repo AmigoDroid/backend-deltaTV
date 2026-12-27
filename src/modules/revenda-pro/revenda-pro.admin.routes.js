@@ -11,6 +11,7 @@ import * as svc from "./revenda-pro.service.js";
 import { networkRouter, noImpersonation } from "./network.routes.js";
 import { DELTATV_NETWORK } from "./network.service.js";
 import { cleanupSettings, previewCleanup, runCleanup, saveCleanup } from "./cleanup.service.js";
+import { FEATURE_STATES, betaSettings, setBeta, setFeature } from "../features/features.service.js";
 import { extraSettings, releaseExtra, saveExtra } from "./extra-panel.service.js";
 import { SORTS, STATES, photosOf, summaryOf } from "./network-stats.service.js";
 import { manageRouter } from "./manage.routes.js";
@@ -87,6 +88,11 @@ superadminRevenda.get("/settings", async (_req, res) => res.json(await getPanelS
 superadminRevenda.put("/settings", validate({ body: settingsBody }), async (req, res) => res.json(await savePanelSettings(req.valid.body, actorOf(req))));
 cleanupRoutes(superadminRevenda, () => null, noImpersonation);
 extraRoutes(superadminRevenda, () => null, noImpersonation);
+// Usuários beta e novidades: só a DeltaTV, para contas de qualquer rede.
+superadminRevenda.get("/beta", async (_req, res) => res.json(await betaSettings()));
+superadminRevenda.put("/beta/accounts/:id", noImpersonationRoute, validate({ params: id, body: z.object({ enabled: z.boolean() }).strict() }), async (req, res) => res.json(await setBeta(req.valid.params.id, req.valid.body.enabled, actorOf(req))));
+superadminRevenda.put("/beta/features/:key", noImpersonationRoute, validate({ params: z.object({ key: z.string().regex(/^[a-z0-9-]{2,60}$/) }), body: z.object({ state: z.enum(FEATURE_STATES), notify: z.boolean().optional() }).strict() }),
+  async (req, res) => res.json(await setFeature(req.valid.params.key, req.valid.body, actorOf(req))));
 superadminRevenda.get("/accounts", validate({ query: accountsInput.extend(networkInput) }), async (req, res) => {
   const { network, ...query } = req.valid.query;
   res.json(await svc.listAccounts({ ...query, ownerAdminId: ownerOf(network) }));

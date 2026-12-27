@@ -49,6 +49,7 @@ import { providerQuality, recentQualityAlerts } from "../provider-monitor/qualit
 import { dnsHealthDetail, dnsHealthExtras } from "./dns-health.service.js";
 import { migrateTvs, migrationTvs, previewMigration } from "./dns-migrate.service.js";
 import * as panelRenew from "./panel-renew.service.js";
+import { featuresOf } from "../features/features.service.js";
 import { quoteExtra } from "./extra-panel.service.js";
 import * as iptvPanels from "./iptv-panel.service.js";
 import * as panelClient from "./panel-client.service.js";
@@ -83,7 +84,7 @@ const noImpersonation = (req, _res, next) => {
 
 const meOf = async (req) => {
   const [u] = await sequelize.query(`SELECT email FROM admin_users WHERE id = :id`, { replacements: { id: req.user.id }, type: QueryTypes.SELECT });
-  return { ...(await svc.overview(req.user.partnerId)), loginEmail: u?.email ?? null };
+  return { ...(await svc.overview(req.user.partnerId)), loginEmail: u?.email ?? null, ...(await featuresOf(req.user.partnerId)) };
 };
 router.get("/me", async (req, res) => noStore(res).json(await meOf(req)));
 router.patch("/me", profileSensitiveLimiter, noImpersonation, validate({ body: z.object({
