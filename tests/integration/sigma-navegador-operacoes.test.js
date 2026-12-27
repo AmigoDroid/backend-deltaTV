@@ -35,6 +35,14 @@ test("sem certeza nunca vira sucesso: cliente trocado, programa que some e respo
   ({ body: op } = await renew({ again: true })); await beat(); await sql(`UPDATE sigma_browsers SET last_seen_at=now()-interval '2 minutes' WHERE id=:id`, { id: browserId }); const lost = await get(op.id); assert.equal(lost.status, "unsure"); assert.match(lost.reason, /Confira no Sigma/);
   await answer(op.id, { ok: true, renewed: { username: "ana01", before: 100, until: 200 } }); assert.equal((await get(op.id)).status, "done"); await answer(op.id, { ok: false, reason: "atrasada" }); assert.equal((await get(op.id)).status, "done");
 });
+test("acesso salvo: cifrado no banco, só para o mesmo endereço e usuário, e sem senha na auditoria", async () => {
+  const a = { origin: "https://sigma.example.test", username: "rev" }; await call(`${at}/operacoes`, "POST", { id: randomUUID(), kind: "clientes" }); const use = (b) => call(`${at}/acesso/usar`, "POST", b);
+  assert.equal((await use(a)).status, 404); assert.equal((await call(`${at}/acesso`, "PUT", { ...a, password: "senha-do-sigma" })).status, 200);
+  const o = await call(at); assert.equal(o.status, 200); assert.ok(o.body.operations.length > 0); assert.deepEqual(o.body.saved, a); assert.doesNotMatch(JSON.stringify(o.body), /senha-do-sigma/); assert.equal((await use(a)).body.password, "senha-do-sigma");
+  assert.equal((await use({ ...a, origin: "https://outro.example.test" })).status, 404); assert.equal((await use({ ...a, username: "outro" })).status, 404); assert.equal((await call(`${at}/acesso`, "PUT", { ...a, origin: "https://x.test/caminho", password: "x" })).status, 400);
+  assert.doesNotMatch(JSON.stringify([await sql(`SELECT * FROM sigma_accesses`), await sql(`SELECT * FROM audit_logs WHERE action LIKE 'sigma_access.%'`)]), /senha-do-sigma/); const uses = async () => (await sql(`SELECT 1 FROM audit_logs WHERE action='sigma_access.use'`)).length; const n = await uses(); await use(a); assert.equal(await uses(), n + 1);
+  assert.equal((await call(`${at}/acesso`, "DELETE")).status, 200); assert.equal((await call(at)).body.saved, null); assert.equal((await use(a)).status, 404);
+});
 test("cadastro: criar, editar, bloquear e apagar exigem confirmação, guardam quem pediu e não deixam dados pessoais no pedido", async () => {
   const ask = (b) => call(`${at}/operacoes`, "POST", { id: randomUUID(), ...b }); const data = { name: "Maria Particular", phone: "85999990000", notes: "obs particular" }; const row = async (id) => (await sql(`SELECT * FROM sigma_operations WHERE id=:id`, { id }))[0];
   assert.equal((await ask({ kind: "criar", username: "maria01", packageId: "P1", data })).status, 400); assert.equal((await ask({ kind: "criar", username: "a b", packageId: "P1", data, confirm: true })).status, 400); assert.equal((await ask({ kind: "apagar", username: "ana01" })).status, 400);

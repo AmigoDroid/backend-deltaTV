@@ -15,7 +15,7 @@ import { randomInt } from "node:crypto";
 import { QueryTypes } from "sequelize";
 import { sequelize } from "../../db/sequelize.js";
 import { audit } from "../../shared/audit.js";
-import { randomToken, sha256 } from "../../shared/crypto.js";
+import { decryptSecret, encryptSecret, randomToken, sha256 } from "../../shared/crypto.js";
 import { AppError } from "../../shared/errors.js";
 import { featureOn } from "../features/features.service.js";
 
@@ -56,12 +56,33 @@ async function closeLost(partnerId) {
       OR (o.status='running' AND (o.started_at < now() - make_interval(secs => :run) OR b.last_seen_at < now() - make_interval(secs => 60) OR b.revoked_at IS NOT NULL))) RETURNING o.id`, { partnerId, queue: QUEUE_S, run: RUN_S, changes: CHANGES });
 }
 
+/* ---------- acesso salvo ---------- */
+// A VPS não entra no Sigma: guarda o acesso cifrado e devolve a senha só para a tela da própria conta, que faz o login pelo navegador.
+async function accessOf(partnerId) { const [r] = await q(`SELECT enc FROM sigma_accesses WHERE partner_id=:partnerId`, { partnerId }); try { return r ? JSON.parse(decryptSecret(r.enc)) : null; } catch { return null; } }
+const trail = (partnerId, actor, action, origin) => audit({ actor, action: `sigma_access.${action}`, entityType: "partner", entityId: partnerId, metadata: origin ? { host: new URL(origin).host } : {} });
+export async function saveAccess(partnerId, { origin, username, password }, actor) {
+  await q(`INSERT INTO sigma_accesses (partner_id, enc, saved_by) VALUES (:partnerId, :enc, :by) ON CONFLICT (partner_id) DO UPDATE SET enc=EXCLUDED.enc, saved_by=EXCLUDED.saved_by, updated_at=now() RETURNING partner_id`,
+    { partnerId, enc: encryptSecret(JSON.stringify({ origin, username, password })), by: actor?.id ? String(actor.id) : null });
+  await trail(partnerId, actor, "save", origin); return { ok: true };
+}
+/** Só para o mesmo endereço e usuário que foram salvos: a senha nunca sai para outro painel. */
+export async function useAccess(partnerId, { origin, username }, actor) {
+  const a = await accessOf(partnerId);
+  if (!a || a.origin !== origin || a.username !== username) throw new AppError(404, "SIGMA_NO_ACCESS", "Não há senha salva para este endereço e usuário. Digite a senha.");
+  await trail(partnerId, actor, "use", origin); return { password: a.password };
+}
+export async function forgetAccess(partnerId, actor) {
+  const rows = await q(`DELETE FROM sigma_accesses WHERE partner_id=:partnerId RETURNING partner_id`, { partnerId });
+  if (rows.length) await trail(partnerId, actor, "forget"); return { ok: true };
+}
+
 /* ---------- tela ---------- */
 export async function overview(partnerId) {
   await closeLost(partnerId);
   const b = await current(partnerId);
   const operations = await q(`SELECT ${OP} FROM sigma_operations WHERE partner_id=:partnerId ORDER BY created_at DESC LIMIT 30`, { partnerId });
-  return { browser: b && { host: new URL(b.origin).host, computer: b.computer, state: b.alive ? b.state : "desligado", text: b.alive ? b.stateText : null, lastSeenAt: b.lastSeenAt, pairedAt: b.pairedAt },
+  const access = await accessOf(partnerId).catch(() => null); // sem a tabela ainda (migração pendente), a tela segue sem o acesso salvo
+  return { saved: access && { origin: access.origin, username: access.username }, browser: b && { host: new URL(b.origin).host, computer: b.computer, state: b.alive ? b.state : "desligado", text: b.alive ? b.stateText : null, lastSeenAt: b.lastSeenAt, pairedAt: b.pairedAt },
     operations: operations.map((o) => ({ ...o, hasResult: !!kept(o.id) })) };
 }
 export async function startPairing(partnerId, actor) {

@@ -39,6 +39,11 @@ const noImpersonation = (req, _res, next) => next(req.impersonator ? new AppErro
 sigmaTela.use(requireFeature(svc.FEATURE), noImpersonation);
 sigmaTela.get("/", async (req, res) => noStore(res).json(await svc.overview(req.user.partnerId)));
 sigmaTela.post("/codigo", panelReadLimiter, async (req, res) => noStore(res).status(201).json(await svc.startPairing(req.user.partnerId, actorOf(req))));
+// Acesso salvo a pedido da pessoa. Senha só no corpo do pedido e da resposta, nunca no endereço.
+const access = { origin, username };
+sigmaTela.put("/acesso", panelReadLimiter, validate({ body: z.object({ ...access, password: z.string().min(1).max(200) }).strict() }), async (req, res) => noStore(res).json(await svc.saveAccess(req.user.partnerId, req.valid.body, actorOf(req))));
+sigmaTela.post("/acesso/usar", panelReadLimiter, validate({ body: z.object(access).strict() }), async (req, res) => noStore(res).json(await svc.useAccess(req.user.partnerId, req.valid.body, actorOf(req))));
+sigmaTela.delete("/acesso", panelReadLimiter, async (req, res) => noStore(res).json(await svc.forgetAccess(req.user.partnerId, actorOf(req))));
 sigmaTela.delete("/", async (req, res) => noStore(res).json(await svc.disconnect(req.user.partnerId, actorOf(req))));
 sigmaTela.post("/operacoes", panelReadLimiter, validate({ body: z.discriminatedUnion("kind", [
   z.object({ id: z.string().uuid(), kind: z.enum(["clientes", "testes", "pacotes"]) }).strict(),

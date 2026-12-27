@@ -149,6 +149,7 @@ node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --esquecer #
 
 - **Pedidos (`kind`):** consultas `clientes`, `testes` e `pacotes`; mudanças `renovar`, `teste`, `criar`, `editar` (nome, WhatsApp e observação), `bloquear` (`on`: bloqueia ou libera) e `apagar`. Toda mudança exige `confirm: true`.
 - **Conferência:** cada mudança relê o cliente no Sigma. Sem confirmação, fica `unsure` e não é repetida sozinha.
+- **Acesso salvo:** com a caixa marcada, URL, usuário e senha ficam em `sigma_accesses`, cifrados com a `ENCRYPTION_KEY`. A senha volta só para a tela da própria conta (`POST /panels/navegador/acesso/usar`), que faz o login; a VPS não entra no Sigma. Salvar, usar e apagar ficam na auditoria, sem a senha.
 - **Dados pessoais:** nome, WhatsApp e observação ficam em `params` só até o pedido terminar. A senha do cliente criado fica 15 minutos na memória.
 
 **Ligado ao Revenda Pro** (novidade `sigma-navegador`, começa em beta): em Painéis → Sigma no navegador, gere o comando e rode no computador. Nas próximas vezes basta `--conectar`, sem o código.

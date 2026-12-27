@@ -57,7 +57,7 @@ after(async () => { stop = true; await program?.catch(() => {}); await sql(`DELE
 test("só quem tem a novidade vê; código errado ou vencido não liga", async () => {
   assert.equal((await call(A, at)).status, 403); assert.equal((await call({}, at)).status, 401);
   await setBeta(A.id, true, actor); await setBeta(B.id, true, actor);
-  assert.deepEqual((await call(A, at)).body, { browser: null, operations: [] }); assert.equal((await ask()).body.code, "SIGMA_BROWSER_OFFLINE");
+  assert.deepEqual((await call(A, at)).body, { saved: null, browser: null, operations: [] }); assert.equal((await ask()).body.code, "SIGMA_BROWSER_OFFLINE");
   await assert.rejects(open("ABCDEFGH23"), /inválido ou vencido/);
   const { code } = (await call(A, `${at}/codigo`, "POST")).body; await sql(`UPDATE sigma_browsers SET pair_expires_at=now()-interval '1 minute' WHERE partner_id=:id`, { id: A.id }); await assert.rejects(open(code), /inválido ou vencido/);
   assert.equal((await call({ token: "x" }, `${at}/programa/sinal`, "POST", { state: "conectado" })).status, 401);
