@@ -28,7 +28,7 @@ export const RENEW_TYPES = {
       ["customers.change-package", "trocar o pacote"], ["customers.change-connections", "trocar as telas"], ["customers.delete", "apagar"], ["customers.courtesy-days", "dias de cortesia"], ["customers.resync", "sincronizar"]],
     labels: { url: "Endereço do painel Sigma", apiKey: "Token da API de Revenda" } },
   sigma_login: { label: "Sigma (usuário e senha)", fields: ["url", "userId", "apiKey", "packages"], feature: "sigma-login",
-    help: "Digite o endereço, o usuário e a senha com que você entra no seu Sigma. O DeltaTV testa na hora. Se o seu Sigma pedir captcha para entrar, a ligação é pelo token.",
+    help: "Digite o endereço, o usuário e a senha com que você entra no seu Sigma. O DeltaTV entra pela tela do painel para conferir, e isso pode levar até 1 minuto. Se o seu Sigma pedir captcha para entrar, a ligação é pelo token.",
     labels: { url: "Endereço do painel Sigma", userId: "Usuário do Sigma", apiKey: "Senha do Sigma" } },
   chatbot: { label: "Link de renovação do Chatbot", fields: ["url", "method", "message"],
     help: "Para painéis que têm um link de chatbot SÓ para renovar (kOffice, PlayFast, Warez, GOAT, Club e outros, quando o painel oferece). Não use o link de teste.",

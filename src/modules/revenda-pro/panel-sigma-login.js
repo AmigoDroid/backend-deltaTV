@@ -1,9 +1,9 @@
 /*
- * Sigma por usuário e senha: usa as mesmas rotas da tela do painel, com a sessão da própria revenda. Responde no mesmo formato da
- * API de Revenda, para o panel-sigma.js não precisar saber por onde está falando.
+ * Sigma por usuário e senha: entra pela tela de login num Chromium (panel-sigma-browser.js) e segue pelas mesmas rotas da tela do painel,
+ * com a sessão da própria revenda. Responde no mesmo formato da API de Revenda, para o panel-sigma.js não precisar saber por onde está falando.
  *
- * Só funciona no painel que aceita entrar SEM captcha. Se ele pedir captcha ou código em duas etapas, paramos e a tela oferece o token:
- * o DeltaTV não resolve nem contorna essa verificação.
+ * Se o painel pedir para a pessoa resolver um captcha ou um código em duas etapas, paramos e a tela oferece o token: o DeltaTV não
+ * resolve nem contorna essa verificação.
  *
  * A sessão fica só na memória deste processo por PANEL_SESSION_MINUTES minutos (padrão 30) e é encerrada depois. Um login recusado não é
  * repetido por 5 minutos com os mesmos dados, para tarefas automáticas não bloquearem a conta da revenda.
@@ -11,6 +11,8 @@
 import { createHash } from "node:crypto";
 import { AppError } from "../../shared/errors.js";
 import { sleep } from "./panel-renew.util.js";
+import { browserLogin, captchaError } from "./panel-sigma-browser.js";
+import { trace } from "./panel-trace.js";
 import { mask, request } from "./trial-generator.service.js";
 
 const test = () => process.env.NODE_ENV === "test";
@@ -25,16 +27,19 @@ async function send(cfg, method, path, { query = {}, body = null, token = "" } =
   for (const [k, v] of Object.entries(query)) u.searchParams.set(k, String(v));
   const res = await request({ method, url: u.href, maxBody: 12 * 1024 * 1024, body: body ? JSON.stringify(body) : null,
     headers: { accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { "content-type": "application/json" } : {}) } }, 0);
+  return parse(res, [cfg.apiKey, token]);
+}
+function parse(res, secrets) {
   let json = null; try { json = JSON.parse(res.text); } catch { /* página */ }
   if (!json || typeof json !== "object") json = null;
-  const said = mask(String(Object.values(json?.errors || {}).flat()[0] || json?.message || ""), [cfg.apiKey, token].filter(Boolean)).slice(0, 200);
+  const said = mask(String(Object.values(json?.errors || {}).flat()[0] || json?.message || ""), secrets.filter(Boolean)).slice(0, 200);
   return { ok: res.status >= 200 && res.status < 300, status: res.status, json, said, text: res.text || "", wait: Number(res.headers?.["retry-after"]) || 0 };
 }
 
 /** Por que o painel não deixou entrar. */
 function whyNot(r) {
   const all = r.json ? JSON.stringify(r.json) : r.text;
-  if (/cap[-_]token|captcha|turnstile|not a robot|n[ãa]o (é|sou) um rob[ôo]/i.test(all)) return new AppError(422, "PANEL_CAPTCHA", "Este Sigma pede uma verificação de captcha para entrar, então não dá para ligar só com usuário e senha.");
+  if (/cap[-_]token|captcha|turnstile|not a robot|n[ãa]o (é|sou) um rob[ôo]/i.test(all)) return captchaError();
   if (r.json && /two.?factor|2fa|duas etapas|dois fatores/i.test(all)) return new AppError(422, "PANEL_TWO_FACTOR", "A sua conta no Sigma pede um código em duas etapas, então não dá para ligar só com usuário e senha.");
   if (r.status === 429) return new AppError(503, "PANEL_BUSY", "O Sigma pediu para esperar: foram muitas tentativas de entrar. Tente de novo em alguns minutos.");
   if (r.json && [400, 401, 403, 422].includes(r.status)) return new AppError(422, "RENEW_LOGIN", "O Sigma não aceitou o usuário e a senha. Confira e digite de novo.");
@@ -44,13 +49,13 @@ function whyNot(r) {
 async function login(cfg) {
   const key = keyOf(cfg); const last = refused.get(key);
   if (last && last.at > Date.now() - COOL) throw last.error;
-  const r = await send(cfg, "POST", "/auth/login", { body: { username: cfg.userId, password: cfg.apiKey } });
+  const refuse = (error, status) => { if (refused.size > 500) refused.clear(); if (status < 500) refused.set(key, { at: Date.now(), error }); return error; };
+  const who = { username: cfg.userId, password: cfg.apiKey };
+  let r; try { r = parse(await trace({ method: "POST", url: `${new URL(cfg.url).origin}/api/auth/login`, body: JSON.stringify(who) }, browserLogin({ url: cfg.url, ...who })), [cfg.apiKey]); }
+  catch (e) { throw refuse(e, e.status || 500); }
   const token = r.ok ? r.json?.token || r.json?.data?.token : "";
   if (typeof token === "string" && token) { refused.delete(key); return { token, dns: (r.json.servers_dns || r.json.data?.servers_dns) ?? {} }; } // o DNS próprio de cada servidor só vem aqui
-  const error = whyNot(r);
-  if (refused.size > 500) refused.clear();
-  if (r.status < 500) refused.set(key, { at: Date.now(), error });
-  throw error;
+  throw refuse(whyNot(r), r.status);
 }
 const leave = (cfg, token) => send(cfg, "POST", "/auth/logout", { body: {}, token }).catch(() => {});
 

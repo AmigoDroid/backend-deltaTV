@@ -117,3 +117,20 @@ O Admin só enxerga a própria rede. Créditos, prazo, senha, exclusão e migra�
 Quem não foi migrado não entra no novo painel. Links antigos que apontam para esse endereço (convites de rede do menu
 "Links de convite" e de parceiro) deixam de funcionar. Para manter o painel antigo por um tempo, publique-o em outro
 endereço e coloque esse endereço em `RESELLER_PORTAL_URL`.
+
+## Sigma com usuário e senha (entrada pelo Chromium)
+A entrada abre a tela de login do Sigma num Chromium da VPS, digita com 300 ms entre as teclas, espera 5 segundos e aperta o botão. Depois disso o navegador é fechado e o resto segue pela sessão aberta (`PANEL_SESSION_MINUTES`, padrão 30 minutos). Se o Sigma pedir captcha ou código em duas etapas para a pessoa resolver, a entrada para e a tela oferece o token.
+
+Instalação na VPS, com o mesmo usuário que roda o PM2, na pasta do backend:
+```
+npm ci
+npx playwright-core install --with-deps --only-shell chromium
+pm2 restart DeltaTV-Server --update-env
+```
+Repita o segundo comando quando a versão do `playwright-core` mudar.
+
+- **Backend rodando como root:** o Chromium não abre com a proteção (sandbox) ligada. O melhor é rodar o PM2 com um usuário comum. Se não der, use `PANEL_CHROMIUM_SANDBOX=off` no `.env`: funciona, mas uma página maliciosa que explorasse uma falha do Chromium teria acesso de root à VPS.
+- **Ubuntu 23.10 ou mais novo:** o sistema pode bloquear a proteção também para usuário comum. O log mostra “Chromium sandboxing failed”.
+- **Memória:** até 2 navegadores ao mesmo tempo; os outros pedidos esperam a vez.
+- **Nginx:** deixe `proxy_read_timeout` em 90s ou mais na rota da API.
+- **Testes:** `tests/integration/panel-sigma-login.test.js` precisa do Chromium instalado.

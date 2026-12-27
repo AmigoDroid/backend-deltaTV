@@ -1,11 +1,18 @@
 // Sigma pela tela do painel (usuário e senha), nos formatos lidos do mapa de rotas. Os clientes e pacotes são os do fakeSigma.
 import { fakeSigma } from "./fake-sigma.js";
+// Tela de login: anota as teclas e o clique. Modo "widget": o botão só libera depois de uma verificação que a pessoa teria de resolver.
+const PAGE = (mode) => `<!doctype html><title>Sigma</title><form><input name="username"><input type="password" name="password">${mode === "widget" ? '<div class="cf-turnstile">Confirme que é humano</div>' : ""}
+<button type="button">Mostrar</button><button type="submit"${mode === "widget" ? " disabled" : ""}>Entrar</button></form><script>
+const f = document.querySelector("form"), keys = []; f.addEventListener("keydown", () => keys.push(performance.now()));
+f.addEventListener("submit", (e) => { e.preventDefault(); const at = performance.now(); fetch("/api/auth/login", { method: "POST", headers: { "content-type": "application/json", "x-pace": JSON.stringify({ keys, at }) },
+  body: JSON.stringify({ username: f.username.value, password: f.password.value }) }); });</script>`;
 export function fakeSigmaLogin() {
   const inner = fakeSigma();
-  const s = { inner, user: "rev", pass: "senha-forte-1", mode: "", logins: 0, logouts: 0, live: new Set(), calls: [], n: 0 };
-  s.reset = () => { inner.reset(); Object.assign(s, { mode: "", odd: false, logins: 0, logouts: 0, calls: [] }); };
+  const s = { inner, user: "rev", pass: "senha-forte-1", mode: "", pages: 0, logins: 0, logouts: 0, live: new Set(), calls: [], n: 0 };
+  s.reset = () => { inner.reset(); Object.assign(s, { mode: "", odd: false, pages: 0, logins: 0, logouts: 0, calls: [] }); };
   s.handle = (req, res, raw) => {
-    const u = new URL(req.url, "http://x"); if (!u.pathname.startsWith("/api/") || u.pathname.startsWith("/api/reseller-api")) return false;
+    const u = new URL(req.url, "http://x"); if (u.pathname === "/") { s.pages += 1; res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(PAGE(s.mode)); return true; }
+    if (!u.pathname.startsWith("/api/") || u.pathname.startsWith("/api/reseller-api")) return false;
     const p = u.pathname.slice(4); const m = req.method; const b = raw ? JSON.parse(raw) : {}; s.calls.push({ m, p, b, q: Object.fromEntries(u.searchParams), h: req.headers });
     const send = (st, o) => { res.writeHead(st, { "content-type": "application/json" }); res.end(JSON.stringify(o)); return true; };
     if (p === "/auth/login") {

@@ -1,3 +1,4 @@
+// Precisa do Chromium: npx playwright-core install --with-deps --only-shell chromium
 // Sigma por usuário e senha: novidade beta, ligar, captcha, listar, criar, renovar, sessão e pausa geral.
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -6,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { fakeSigmaLogin } from "./fake-sigma-login.js";
 if (!process.env.DATABASE_URL_TEST) throw new Error("Use DATABASE_URL_TEST de um banco descartável já migrado.");
 process.env.DATABASE_URL = process.env.DATABASE_URL_TEST; process.env.RATE_LIMIT_DISABLED = "true"; process.env.ALLOW_PRIVATE_SOURCES = "true";
+process.env.PANEL_CHROMIUM_SANDBOX ||= "off"; // a única página aberta aqui é a do painel simulado
 const L = fakeSigmaLogin(); const S = L.inner;
 const srv = http.createServer((req, res) => { let raw = ""; req.on("data", (d) => { raw += d; }); req.on("end", () => { if (!L.handle(req, res, raw) && !S.handle(req, res, raw)) { res.writeHead(200, { "content-type": "text/html" }); res.end("<html></html>"); } }); });
 await new Promise((r) => srv.listen(0, "127.0.0.1", r)); const P = `http://127.0.0.1:${srv.address().port}`;
@@ -43,13 +45,17 @@ test("só quem tem a novidade vê e usa", async () => {
 test("captcha, duas etapas e senha errada: para, explica e não insiste sozinho", async () => {
   L.mode = "captcha"; let r = await connect(); assert.equal(r.status, 422); assert.equal(r.body.code, "PANEL_CAPTCHA"); assert.equal(L.logins, 1);
   assert.doesNotMatch(JSON.stringify(L.calls[0].b), /cap/); assert.equal(L.calls[0].h["x-cap-capable"], undefined); assert.equal(L.calls.length, 1); // nem tenta resolver
+  const { sigmaEndSession } = await import("../../src/modules/revenda-pro/panel-sigma-login.js"); const again = () => sigmaEndSession(cfg({ url: P }));
+  L.reset(); L.mode = "widget"; await again(); r = await connect(); assert.equal(r.body.code, "PANEL_CAPTCHA", msg(r)); assert.equal(L.pages, 1); assert.equal(L.logins, 0); // verificação na tela: não clica nela
+  await again();
   L.mode = "2fa"; r = await connect(); assert.equal(r.body.code, "PANEL_TWO_FACTOR");
   L.mode = ""; r = await connect({ apiKey: "errada-demais" }); assert.equal(r.body.code, "RENEW_LOGIN"); assert.doesNotMatch(msg(r), /errada-demais/);
   r = await connect({ url: `${P}/api/chatbot/abc/def` }); assert.match(msg(r), /link de teste do chatbot/);
 });
 
 test("ligar, listar e criar", async () => {
-  const r = await connect(); assert.equal(r.status, 201, msg(r)); panelId = r.body.id; assert.equal(r.body.check.credits, 50); assert.equal(r.body.check.dueDate, "2030-02-10"); assert.equal(r.body.check.member, true);
+  const r = await connect(); assert.equal(L.pages, 1); assert.equal(L.calls[0].b.password, L.pass); assert.equal(JSON.parse(L.calls[0].h["x-pace"]).keys.length, L.user.length + L.pass.length); // digitou tecla por tecla
+  assert.equal(r.status, 201, msg(r)); panelId = r.body.id; assert.equal(r.body.check.credits, 50); assert.equal(r.body.check.dueDate, "2030-02-10"); assert.equal(r.body.check.member, true);
   const all = JSON.stringify((await call("/revenda-pro/panels")).body); assert.doesNotMatch(all, /senha-forte|sess-\d/); assert.equal(L.logins, 1);
   for (let i = 0; i < 130; i += 1) S.add({ name: `C${i}` });
   const list = await call(at("/clients")); assert.equal(list.body.clients.length, 130, msg(list).slice(0, 200)); assert.doesNotMatch(JSON.stringify(list.body.clients), /"password"|s-1\d\d/); assert.equal(list.body.options.packs.length, 4);
