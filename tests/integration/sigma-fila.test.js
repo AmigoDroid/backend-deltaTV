@@ -126,6 +126,18 @@ test("TVs do painel Sigma: usuário e ficha de cada uma, só dos DNS ligados", a
   await ligar(false); assert.deepEqual((await call(`${T}/paineis/${painel.id}/tvs`)).body.tvs, []); assert.equal((await call(`${T}/paineis/${randomUUID()}/tvs`)).status, 404);
 });
 
+test("liberar o Sigma novo: aparece para quem não é beta; a chave antiga já liberada também vale", async () => {
+  const { featuresOf, setFeature } = await import("../../src/modules/features/features.service.js"); const actor = { type: "system" }; const has = async () => (await featuresOf(partnerId)).features.includes("integracao-sigma");
+  const salvar = (features) => sql(`UPDATE platform_settings SET value=jsonb_set(value::jsonb, '{features}', CAST(:f AS jsonb)) WHERE key='revenda_beta'`, { f: JSON.stringify(features) });
+  await setBeta(partnerId, false, actor);
+  try {
+    await setFeature("integracao-sigma", { state: "beta" }, actor); assert.equal(await has(), false); assert.equal((await call(T)).status, 403);
+    await setFeature("integracao-sigma", { state: "all" }, actor); assert.equal(await has(), true); assert.equal((await call(T)).status, 200); assert.equal((await call("/revenda-pro/panels/navegador")).status, 200);
+    await salvar({ "sigma-navegador": { state: "all" }, "integracao-sigma": { state: "beta" } }); await setBeta(partnerId, false, actor); assert.equal(await has(), true, "liberou pela chave antiga");
+    await setFeature("integracao-sigma", { state: "beta" }, actor); assert.equal(await has(), false, "voltar para beta vale mesmo com a antiga liberada");
+  } finally { await salvar({}); await setBeta(partnerId, true, actor); }
+});
+
 test("acesso do painel só para a própria conta", async () => {
   assert.deepEqual((await call(`${T}/paineis/${painel.id}/acesso`, "POST", {})).body, { url: "https://sigma.example.test", username: "rev", password: "senha-x" }); assert.equal((await call(`${T}/paineis/${randomUUID()}/acesso`, "POST", {})).status, 404); assert.equal((await call(`${T}/paineis/${painel.id}/acesso`, "POST", {}, "")).status, 401);
 });

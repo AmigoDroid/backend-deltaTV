@@ -14,7 +14,9 @@ async function current() {
   if (!cache || cache.at < Date.now() - TTL) cache = { at: Date.now(), value: normal((await PlatformSetting.findByPk(KEY))?.value) };
   return cache.value;
 }
-const stateIn = (value, key) => (FEATURE_STATES.includes(value.features[key]?.state) ? value.features[key].state : "beta");
+const saved = (value, key) => (FEATURE_STATES.includes(value.features[key]?.state) ? value.features[key].state : null);
+/** Uma chave antiga já liberada para todos (`before`) libera a nova, a não ser que a nova esteja desligada. */
+const stateIn = (value, key) => { const own = saved(value, key); return own !== "off" && (FEATURES[key]?.before || []).some((k) => saved(value, k) === "all") ? "all" : own || "beta"; };
 
 /** Muda com a linha travada: duas mudanças ao mesmo tempo não se perdem. */
 async function change(apply) {
@@ -67,7 +69,7 @@ export async function setFeature(key, { state, notify = false }, actor) {
   if (!f) throw notFound("Novidade");
   if (f.demo && state === "all") throw new AppError(422, "FEATURE_DEMO", "Esta é só um exemplo para conferir o beta. Ela não vai para todos.");
   await change(async (value, transaction) => {
-    value.features[key] = { state, at: new Date().toISOString() };
+    value.features[key] = { state, at: new Date().toISOString() }; for (const k of f.before || []) delete value.features[k]; // daqui em diante só esta vale
     await audit({ actor, action: "revenda.feature.state", entityType: "revenda_feature", entityId: key, metadata: { state, notify }, transaction });
     if (state === "all" && notify) await sequelize.query(`INSERT INTO panel_alerts (partner_id, kind, title, message, severity, link, dedupe_key)
       SELECT id, 'news', :title, :message, 'info', :link, :dedupe FROM partners WHERE panel_plan IS NOT NULL AND status='active' AND ends_at > now()

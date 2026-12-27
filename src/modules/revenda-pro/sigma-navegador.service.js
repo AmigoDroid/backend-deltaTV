@@ -19,9 +19,8 @@ import { decryptSecret, encryptSecret, randomToken, sha256 } from "../../shared/
 import { AppError } from "../../shared/errors.js";
 import { featureOn } from "../features/features.service.js";
 
-export const FEATURE = "sigma-navegador";
-/** Quem tem painéis Sigma cadastrados (integracao-sigma) também usa o navegador: é por ele que o painel funciona sem PC executor. */
-export const allowed = async (partnerId) => (await featureOn(FEATURE, partnerId)) || featureOn("integracao-sigma", partnerId);
+/** Mesma novidade dos painéis Sigma cadastrados: é pelo navegador que eles funcionam. */
+export const allowed = (partnerId) => featureOn("integracao-sigma", partnerId);
 /** changes: mexe no Sigma. */
 const KIND = { clientes: {}, testes: {}, pacotes: {}, renovar: { changes: true }, teste: { changes: true }, criar: { changes: true }, editar: { changes: true }, bloquear: { changes: true }, apagar: { changes: true } };
 const CHANGES = Object.keys(KIND).filter((k) => KIND[k].changes);
