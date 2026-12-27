@@ -51,6 +51,10 @@ export function startScheduler() {
   const safeRenew = () => renewJobs.pollPending().catch((e) => console.warn("[jobs] renovação WhatsApp:", e.message));
   after(safeRenew, 30_000);
   every(safeRenew, 60 * 1000);
+  // Sigma residencial: PC que caiu no meio de uma tarefa não deixa pagamento sem resposta.
+  const safeSigma = () => import("../modules/revenda-pro/integracao-sigma.service.js").then((m) => m.sweepLost()).catch((e) => console.warn("[jobs] fila do Sigma:", e.message));
+  after(safeSigma, 40_000);
+  every(safeSigma, 60 * 1000);
   const safeSync = () => import("../modules/whatsapp/bot.service.js").then((m) => m.syncAllBots()).catch((e) => console.warn("[jobs] sync WhatsApp:", e.message));
   after(safeSync, 45_000);
   every(safeSync, 5 * 60 * 1000);

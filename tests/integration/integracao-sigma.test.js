@@ -108,26 +108,21 @@ test("desligar revoga o worker: a chave dele para de valer", async () => {
 
 const abrir = (id) => call(`${TAT}/paineis/${id}/abrir`, "POST", {});
 
-test("abrir com worker online enfileira sincronizar; o beat entrega autoRenovar, cap e o evitar vindo do histórico", async () => {
-  const { body: p } = await novoPainel({ autoRenovar: true, cap: 10 });
-  assert.equal(p.autoRenovar, true); assert.equal(p.cap, 10);
-  const wt = await parear();
-  const ab = await abrir(p.id);
-  assert.equal(ab.body.modo, "worker"); assert.equal(ab.body.tarefa.kind, "sincronizar");
-  const t1 = (await sinal(wt)).body.tarefa;
-  assert.equal(t1.kind, "sincronizar"); assert.equal(t1.autoRenovar, true); assert.equal(t1.cap, 10); assert.deepEqual(t1.evitar, []);
-  await resultado(wt, t1.id, { estado: "concluido", report: { sync: { renovados: ["cli-x"], incertos: [], falhas: [] } } });
-  await abrir(p.id); // nova sincronização: o evitar agora traz quem foi renovado há pouco
-  const t2 = (await sinal(wt)).body.tarefa;
-  assert.equal(t2.kind, "sincronizar"); assert.deepEqual(t2.evitar, ["cli-x"]);
+test("abrir com worker online e sem pagos só sincroniza: nunca manda renovar vencidos", async () => {
+  const { body: p } = await novoPainel({ autoRenovar: true, cap: 10 }); assert.equal(p.autoRenovar, true); assert.equal(p.cap, 10);
+  const wt = await parear(); const ab = await abrir(p.id); assert.equal(ab.body.modo, "worker"); assert.equal(ab.body.tarefa.kind, "sincronizar");
+  const t = (await sinal(wt)).body.tarefa; assert.deepEqual(Object.keys(t).sort(), ["id", "kind", "origin", "password", "username"], "não vai autoRenovar: um executor antigo não renova ninguém");
 });
 
-test("abrir com worker desligado devolve modo navegador com o acesso e os parâmetros", async () => {
-  const { body: p } = await novoPainel({ autoRenovar: true, cap: 7 });
-  const ab = await abrir(p.id);
-  assert.equal(ab.body.modo, "navegador");
-  assert.deepEqual(ab.body.acesso, { url: "https://sigma.example.test", username: "rev", password: SIGMA_PASS });
-  assert.equal(ab.body.autoRenovar, true); assert.equal(ab.body.cap, 7); assert.deepEqual(ab.body.evitar, []);
+test("sinal 'ocupado' mantém o executor vivo e não entrega tarefa", async () => {
+  const { body: p } = await novoPainel(); const wt = await parear(); const { body: t } = await validar(p.id); await sinal(wt);
+  await sql(`UPDATE sigma_workers SET last_seen_at=now()-interval '90 seconds' WHERE partner_id=:partnerId`, { partnerId });
+  assert.equal((await sinal(wt, "ocupado")).body.tarefa, null); assert.equal((await call(`${TAT}/tarefas/${t.id}`)).body.estado, "em_execucao");
+});
+
+test("abrir com worker desligado devolve modo navegador com o acesso", async () => {
+  const { body: p } = await novoPainel({ autoRenovar: true }); const ab = await abrir(p.id);
+  assert.equal(ab.body.modo, "navegador"); assert.deepEqual(ab.body.acesso, { url: "https://sigma.example.test", username: "rev", password: SIGMA_PASS }); assert.equal(ab.body.naFila, 0);
 });
 
 test("painel inativo não abre", async () => {

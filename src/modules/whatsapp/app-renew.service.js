@@ -294,7 +294,7 @@ async function chargeView(id) {
     // A TV carrega a imagem pela URL (sem cabeçalho de login): a chave aleatória faz o papel da senha.
     qrUrl: `${evo.webhookBase()}/api/v1/client/renew/${r.id}/qr.png?k=${r.qrKey}`,
     hint: r.provider === "infinitepay" ? "Aponte a câmera do celular para o QR e pague com Pix (ou cartão)." : "Abra o app do seu banco, escolha Pix › Ler QR code e aponte para a tela.",
-    ...(r.status === "paid" ? { renewedUntil: r.renewedUntil, message: r.lineStatus !== "renewed" ? "Já chamamos o atendente para finalizar a liberação do seu acesso. Ele vai falar com você em breve. Obrigado!" : r.renewedUntil ? `Renovado até ${brDate(r.renewedUntil)}. Obrigado!` : "Pagamento recebido! A revenda vai concluir a renovação." } : {}),
+    ...(r.status === "paid" ? { renewedUntil: r.renewedUntil, message: r.lineStatus === "queued" ? "Pagamento recebido! Estamos renovando o seu acesso. Obrigado!" : r.lineStatus !== "renewed" ? "Já chamamos o atendente para finalizar a liberação do seu acesso. Ele vai falar com você em breve. Obrigado!" : r.renewedUntil ? `Renovado até ${brDate(r.renewedUntil)}. Obrigado!` : "Pagamento recebido! A revenda vai concluir a renovação." } : {}),
   };
 }
 
@@ -392,6 +392,7 @@ export async function panelChargeStatus(partnerId, clientId, id) {
   const view = await chargeView(id);
   const [l] = view.status === "paid" ? await q(`SELECT line_status AS status, line_error AS error FROM whatsapp_renewals WHERE id = :id`, { id }) : [];
   // Quem lê aqui é a revenda: diz o que falta fazer no painel IPTV.
+  if (l?.status === "queued") return { ...view, message: `Pagamento recebido. ${l.error || "Na fila do Sigma."}` };
   return l && l.status !== "renewed" ? { ...view, message: `Pagamento recebido, mas a linha não foi renovada sozinha. ${l.error || "Renove no painel IPTV."}` } : view;
 }
 

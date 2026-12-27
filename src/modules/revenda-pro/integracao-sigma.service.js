@@ -6,6 +6,7 @@
  *   parear: a tela gera um código de uso único → o worker troca por uma chave própria (guardamos só o hash);
  *   pedir:  a tela cria a tarefa com um id → o mesmo id é a mesma tarefa; uma ativa por worker de cada vez;
  *   entregar: no sinal de vida, a tarefa leva a credencial decifrada do painel, só para o worker pareado da conta;
+ *   renovar: só quem pagou (sigma-fila.service.js). O worker nunca renova alguém por estar vencido;
  *   terminar: o worker reporta o estado real (seção 7). A senha do Sigma fica cifrada em repouso e nunca vai para log ou auditoria.
  */
 import { randomInt, randomUUID } from "node:crypto";
@@ -15,12 +16,13 @@ import { audit } from "../../shared/audit.js";
 import { decryptSecret, encryptSecret, randomToken, sha256 } from "../../shared/crypto.js";
 import { AppError } from "../../shared/errors.js";
 import { featureOn } from "../features/features.service.js";
+import * as fila from "./sigma-fila.service.js";
 
 export const FEATURE = "integracao-sigma";
 export const ESTADOS = ["aguardando", "em_execucao", "autenticacao_concluida", "falha_autenticacao", "verificacao_humana", "bloqueado", "erro_comunicacao", "concluido", "cancelado"];
 const TERMINAIS = new Set(["autenticacao_concluida", "falha_autenticacao", "verificacao_humana", "bloqueado", "erro_comunicacao", "concluido", "cancelado"]);
 export const STATES = ["online", "ocupado", "parado", "diagnostico"];
-const PAIR_MIN = 10; const ALIVE_S = 25; const QUEUE_S = 120; const RUN_S = 300;
+const PAIR_MIN = 10; const ALIVE_S = 25; const QUEUE_S = 120; const RUN_S = 300; const RENEW_S = 3600;
 const LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const q = (sql, replacements = {}, transaction) => sequelize.query(sql, { replacements, transaction, type: QueryTypes.SELECT });
 const gone = () => new AppError(401, "SIGMA_WORKER_OFF", "Este executor foi desligado. Pareie de novo em Painéis → Sigma Integração Residencial.");
@@ -29,15 +31,18 @@ const open = (enc) => { try { return JSON.parse(decryptSecret(enc)); } catch { r
 const seal = (cfg) => encryptSecret(JSON.stringify(cfg));
 const TASK = `id, panel_id AS "panelId", kind, estado, report, motivo, actor_name AS "by", created_at AS "createdAt", finished_at AS "finishedAt"`;
 
-/** Tarefas que ninguém pegou ou que o worker abandonou: terminam como erro de comunicação. */
+/** Tarefas que ninguém pegou ou que o worker abandonou: terminam como erro de comunicação. `partnerId` nulo: todas as contas. */
 async function closeLost(partnerId) {
-  await q(`UPDATE sigma_tasks t SET estado='erro_comunicacao', finished_at=now(),
+  const lost = await q(`UPDATE sigma_tasks t SET estado='erro_comunicacao', finished_at=now(),
       motivo=CASE WHEN t.estado='aguardando' THEN 'O executor não pegou a tarefa a tempo.' ELSE 'O executor parou antes de responder.' END
-    FROM sigma_workers w WHERE w.id=t.worker_id AND t.partner_id=:partnerId AND
+    FROM sigma_workers w WHERE w.id=t.worker_id AND (CAST(:partnerId AS uuid) IS NULL OR t.partner_id=CAST(:partnerId AS uuid)) AND
       ((t.estado='aguardando' AND t.created_at < now() - make_interval(secs => :queue))
-        OR (t.estado='em_execucao' AND (t.started_at < now() - make_interval(secs => :run) OR w.last_seen_at < now() - make_interval(secs => 60) OR w.revoked_at IS NOT NULL)))`,
-    { partnerId, queue: QUEUE_S, run: RUN_S });
+        OR (t.estado='em_execucao' AND (t.started_at < now() - make_interval(secs => CASE WHEN t.kind='renovar' THEN :renew ELSE :run END) OR w.last_seen_at < now() - make_interval(secs => 60) OR w.revoked_at IS NOT NULL))) RETURNING t.id, t.kind, t.motivo`,
+    { partnerId, queue: QUEUE_S, run: RUN_S, renew: RENEW_S });
+  for (const t of lost) if (t.kind === "renovar") await fila.settle(t.id, { motivo: t.motivo });
 }
+/** A cada minuto: PC que caiu no meio não deixa pagamento esquecido. */
+export async function sweepLost() { await closeLost(null); await fila.sweepOrphans(); }
 const workerAtual = async (partnerId, transaction) => (await q(`SELECT id, computer, state, state_text AS "stateText", last_seen_at AS "lastSeenAt", paired_at AS "pairedAt",
   COALESCE(last_seen_at > now() - make_interval(secs => :alive), false) AS alive FROM sigma_workers WHERE partner_id=:partnerId AND revoked_at IS NULL AND token_hash IS NOT NULL ORDER BY paired_at DESC LIMIT 1`, { partnerId, alive: ALIVE_S }, transaction))[0] || null;
 
@@ -46,7 +51,8 @@ const PANEL_COLS = `id, name, enc, executor, status, auto_renovar AS "autoRenova
 const panelView = (p) => { const c = open(p.enc) || {}; let host = null; try { host = c.url ? new URL(c.url).host : null; } catch { /* url ruim */ } return { id: p.id, name: p.name, status: p.status, executor: p.executor, host, username: c.username || null, autoRenovar: !!p.autoRenovar, cap: p.cap ?? 50, createdAt: p.createdAt }; };
 export async function listPanels(partnerId) {
   const rows = await q(`SELECT ${PANEL_COLS} FROM sigma_panels WHERE partner_id=:partnerId ORDER BY created_at, name`, { partnerId });
-  return rows.map(panelView);
+  const dns = await q(`SELECT id, name, sigma_panel_id AS "panelId" FROM partner_providers WHERE partner_id=:partnerId AND sigma_panel_id IS NOT NULL AND panel_id IS NULL AND deleted_at IS NULL ORDER BY created_at`, { partnerId });
+  return rows.map((p) => ({ ...panelView(p), dns: dns.filter((d) => d.panelId === p.id).map(({ id, name }) => ({ id, name })) }));
 }
 export async function createPanel(partnerId, { name, url, username, password, status = "ativo", executor = null, autoRenovar = false, cap = 50 }, actor) {
   const [row] = await q(`INSERT INTO sigma_panels (partner_id, name, enc, executor, status, auto_renovar, cap, created_by) VALUES (:partnerId, :name, :enc, :executor, :status, :auto, :cap, :by) RETURNING ${PANEL_COLS}`,
@@ -64,7 +70,19 @@ export async function updatePanel(partnerId, id, { name, url, username, password
   await audit({ actor, action: "sigma_panel.update", entityType: "sigma_panel", entityId: id, metadata: { host: (() => { try { return new URL(cfg.url).host; } catch { return null; } })() } });
   return panelView(row);
 }
+/** Liga um DNS a este painel (ou desliga). Pagamento de TV nesse DNS passa a entrar na fila deste Sigma. */
+export async function linkDns(partnerId, id, { providerId, on }, actor) {
+  const [p] = await q(`SELECT id FROM sigma_panels WHERE id=:id AND partner_id=:partnerId`, { id, partnerId });
+  const [d] = await q(`SELECT name, panel_id AS "panelId", sigma_panel_id AS "sigmaId" FROM partner_providers WHERE id=:providerId AND partner_id=:partnerId AND deleted_at IS NULL`, { providerId, partnerId });
+  if (!p || !d) throw new AppError(404, "NOT_FOUND", "Painel ou DNS não encontrado. Atualize a página.");
+  if (on && (d.panelId || (d.sigmaId && d.sigmaId !== id))) throw new AppError(409, "SIGMA_DNS_USED", `O DNS “${d.name}” já é de outro painel. Tire de lá primeiro.`);
+  await q(`UPDATE partner_providers SET sigma_panel_id=CASE WHEN :on THEN CAST(:id AS uuid) ELSE NULL END WHERE id=:providerId AND partner_id=:partnerId AND (:on OR sigma_panel_id=:id) RETURNING id`, { on, id, providerId, partnerId });
+  await audit({ actor, action: on ? "sigma_panel.dns_link" : "sigma_panel.dns_unlink", entityType: "sigma_panel", entityId: id, metadata: { providerId } });
+  return { ok: true };
+}
 export async function deletePanel(partnerId, id, actor) {
+  const n = await fila.openCount(partnerId, id);
+  if (n) throw new AppError(409, "SIGMA_PANEL_FILA", `Há ${n} renovação(ões) paga(s) na fila deste painel. Renove ou marque como feitas antes de remover.`);
   const [row] = await q(`DELETE FROM sigma_panels WHERE id=:id AND partner_id=:partnerId RETURNING name`, { id, partnerId });
   if (!row) throw new AppError(404, "NOT_FOUND", "Painel não encontrado.");
   await audit({ actor, action: "sigma_panel.delete", entityType: "sigma_panel", entityId: id, metadata: { name: row.name } });
@@ -79,7 +97,7 @@ export async function overview(partnerId) {
   const tasks = await q(`SELECT ${TASK} FROM sigma_tasks WHERE partner_id=:partnerId ORDER BY created_at DESC LIMIT 30`, { partnerId });
   return {
     worker: w && { computer: w.computer, state: w.alive ? "online" : "desligado", text: w.alive ? w.stateText : null, lastSeenAt: w.lastSeenAt, pairedAt: w.pairedAt },
-    panels, tasks,
+    panels, tasks, renovacoes: await fila.recent(partnerId),
   };
 }
 export async function startPairing(partnerId, actor) {
@@ -94,13 +112,6 @@ export async function disconnect(partnerId, actor) {
   await closeLost(partnerId);
   if (rows.length) await audit({ actor, action: "sigma_worker.disconnect", entityType: "partner", entityId: partnerId, metadata: { workers: rows.length } });
   return { ok: true };
-}
-/** Usuários renovados pelo auto-renovar nas últimas horas: o worker e o navegador não renovam de novo. */
-async function recentlyRenewed(partnerId, panelId) {
-  const rows = await q(`SELECT report FROM sigma_tasks WHERE partner_id=:partnerId AND panel_id=:panelId AND kind='sincronizar' AND finished_at > now() - interval '6 hours'`, { partnerId, panelId });
-  const set = new Set();
-  for (const r of rows) for (const u of r.report?.sync?.renovados || []) if (typeof u === "string") set.add(u);
-  return [...set].slice(0, 1000);
 }
 /** Enfileira uma tarefa para o worker da conta. Uma ativa por worker: se já houver uma rodando, devolve essa. */
 async function enqueue(partnerId, panelId, { id, kind }, actor) {
@@ -132,15 +143,15 @@ export const requestLogin = (partnerId, panelId, { id }, actor) => enqueue(partn
 /** A tela chama ao ABRIR o painel: tenta o worker; se ele estiver desligado, devolve o acesso para o navegador sincronizar ali mesmo. */
 export async function abrir(partnerId, panelId, actor) {
   await closeLost(partnerId);
-  const [panel] = await q(`SELECT enc, status, auto_renovar AS "autoRenovar", cap FROM sigma_panels WHERE id=:panelId AND partner_id=:partnerId`, { panelId, partnerId });
+  const [panel] = await q(`SELECT enc, status, auto_renovar AS "autoRenovar" FROM sigma_panels WHERE id=:panelId AND partner_id=:partnerId`, { panelId, partnerId });
   if (!panel) throw new AppError(404, "NOT_FOUND", "Painel não encontrado.");
   if (panel.status !== "ativo") throw new AppError(409, "SIGMA_PANEL_INATIVO", "Este painel está inativo.");
-  const w = await workerAtual(partnerId);
-  if (w?.alive) { const tarefa = await enqueue(partnerId, panelId, { kind: "sincronizar" }, actor); return { modo: "worker", worker: { computer: w.computer }, tarefa }; }
+  const w = await workerAtual(partnerId); const naFila = await fila.waiting(partnerId, panelId);
+  if (w?.alive) { const tarefa = await enqueue(partnerId, panelId, { kind: naFila ? "renovar" : "sincronizar" }, actor); return { modo: "worker", worker: { computer: w.computer }, tarefa }; }
   const cfg = open(panel.enc) || {};
   if (!cfg.url) throw new AppError(409, "SIGMA_PANEL_SEM_ACESSO", "Este painel não tem acesso salvo. Edite-o e informe URL, usuário e senha.");
   await audit({ actor, action: "sigma_panel.abrir_navegador", entityType: "sigma_panel", entityId: panelId, metadata: {} });
-  return { modo: "navegador", acesso: { url: cfg.url, username: cfg.username || "", password: cfg.password || "" }, autoRenovar: !!panel.autoRenovar, cap: panel.cap ?? 50, evitar: await recentlyRenewed(partnerId, panelId) };
+  return { modo: "navegador", acesso: { url: cfg.url, username: cfg.username || "", password: cfg.password || "" }, naFila };
 }
 export async function task(partnerId, id) {
   await closeLost(partnerId);
@@ -169,19 +180,35 @@ export async function workerOf(token) {
   return w;
 }
 /** Sinal de vida + entrega de no máximo uma tarefa, com a credencial do painel decifrada. */
+/** `ocupado`: só avisa que está vivo no meio de uma tarefa; não recebe outra. */
 export async function beat(worker, { estado }) {
   await q(`UPDATE sigma_workers SET state=:estado, last_seen_at=now() WHERE id=:id RETURNING id`, { id: worker.id, estado });
+  if (estado === "ocupado") return { tarefa: null };
   await closeLost(worker.partnerId);
-  const [t] = await q(`UPDATE sigma_tasks SET estado='em_execucao', started_at=COALESCE(started_at, now())
-    WHERE id=(SELECT id FROM sigma_tasks WHERE worker_id=:id AND estado IN ('aguardando','em_execucao') ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, panel_id AS "panelId", kind`, { id: worker.id });
-  if (!t) return { tarefa: null };
-  const [panel] = await q(`SELECT enc, status, auto_renovar AS "autoRenovar", cap FROM sigma_panels WHERE id=:panelId AND partner_id=:partnerId`, { panelId: t.panelId, partnerId: worker.partnerId });
+  let [t] = await q(`SELECT id, panel_id AS "panelId", kind, estado FROM sigma_tasks WHERE worker_id=:id AND estado IN ('aguardando','em_execucao') ORDER BY created_at LIMIT 1`, { id: worker.id });
+  if (!t) { // nada pedido na tela: há pagamento confirmado esperando?
+    const panelId = await fila.duePanel(worker.partnerId);
+    if (!panelId) return { tarefa: null };
+    [t] = await q(`INSERT INTO sigma_tasks (id, partner_id, worker_id, panel_id, kind, actor_name) VALUES (:id, :partnerId, :workerId, :panelId, 'renovar', 'Pagamento confirmado') ON CONFLICT DO NOTHING RETURNING id, panel_id AS "panelId", kind, estado`, { id: randomUUID(), partnerId: worker.partnerId, workerId: worker.id, panelId });
+    if (!t) return { tarefa: null };
+  }
+  const [panel] = await q(`SELECT enc, status, cap FROM sigma_panels WHERE id=:panelId AND partner_id=:partnerId`, { panelId: t.panelId, partnerId: worker.partnerId });
   const cfg = panel && panel.status === "ativo" ? open(panel.enc) : null;
-  if (!cfg?.url) { await q(`UPDATE sigma_tasks SET estado='cancelado', finished_at=now(), motivo='O painel foi removido ou está inativo.' WHERE id=:id`, { id: t.id }); return { tarefa: null }; }
+  const encerrar = async (fim, motivo) => { await q(`UPDATE sigma_tasks SET estado=:fim, finished_at=now(), motivo=:motivo WHERE id=:id RETURNING id`, { id: t.id, fim, motivo }); if (t.kind === "renovar") await fila.settle(t.id, { motivo }); return { tarefa: null }; };
+  if (!cfg?.url) return encerrar("cancelado", "O painel foi removido ou está inativo.");
+  // Worker que voltou depois de já ter começado a renovar: não recebe a mesma tarefa de novo.
+  if (t.kind === "renovar" && t.estado === "em_execucao" && await fila.started(t.id)) return encerrar("erro_comunicacao", "O executor parou no meio da tarefa.");
+  const [mine] = await q(`UPDATE sigma_tasks SET estado='em_execucao', started_at=COALESCE(started_at, now()) WHERE id=:id AND estado=:estado RETURNING id`, { id: t.id, estado: t.estado });
+  if (!mine) return { tarefa: null };
   const tarefa = { id: t.id, kind: t.kind, origin: cfg.url, username: cfg.username || "", password: cfg.password || "" };
-  if (t.kind === "sincronizar") { tarefa.autoRenovar = !!panel.autoRenovar; tarefa.cap = panel.cap ?? 50; tarefa.evitar = await recentlyRenewed(worker.partnerId, t.panelId); }
+  if (t.kind === "renovar") {
+    if (t.estado === "aguardando") await fila.assign(t.id, worker.partnerId, t.panelId, panel.cap ?? 50);
+    tarefa.itens = await fila.itemsOf(t.id);
+  }
   return { tarefa };
 }
+/** O worker pede licença antes de renovar cada item. */
+export const comecar = (worker, id, { item }) => fila.claim(worker, id, item);
 export async function reportEstado(worker, id, { estado, texto }) {
   if (!ESTADOS.includes(estado)) throw new AppError(400, "SIGMA_ESTADO", "Estado inválido.");
   await q(`UPDATE sigma_tasks SET estado='em_execucao', motivo=COALESCE(:texto, motivo) WHERE id=:id AND worker_id=:wid AND estado='em_execucao' RETURNING id`, { id, wid: worker.id, texto: texto || null });
@@ -191,9 +218,10 @@ export async function reportResultado(worker, id, { estado, report, motivo }) {
   if (!TERMINAIS.has(estado)) throw new AppError(400, "SIGMA_ESTADO", "Resultado precisa de um estado final.");
   const [t] = await q(`SELECT kind, panel_id AS "panelId", actor_id AS "actorId", actor_name AS "actorName" FROM sigma_tasks WHERE id=:id AND worker_id=:wid`, { id, wid: worker.id });
   if (!t) return { ok: true, ignored: true };
-  const [saved] = await q(`UPDATE sigma_tasks SET estado=:estado, report=CAST(:report AS jsonb), motivo=:motivo, finished_at=now() WHERE id=:id AND estado IN ('em_execucao','aguardando') RETURNING id`,
+  const [saved] = await q(`UPDATE sigma_tasks SET estado=:estado, report=CAST(:report AS jsonb), motivo=:motivo, finished_at=now() WHERE id=:id AND (estado IN ('em_execucao','aguardando') OR (kind='renovar' AND estado='erro_comunicacao')) RETURNING id`,
     { id, estado, report: JSON.stringify(report || {}), motivo: motivo ? String(motivo).slice(0, 400) : null });
   if (!saved) return { ok: true, ignored: true };
-  await audit({ actor: { type: "partner", id: t.actorId, name: t.actorName, partnerId: worker.partnerId }, action: `sigma_task.${t.kind}.result`, entityType: "sigma_task", entityId: id, result: estado === "autenticacao_concluida" ? "success" : "failure", metadata: { panelId: t.panelId, estado } });
+  if (t.kind === "renovar") await fila.settle(id, { itens: report?.sync?.itens || [], motivo, recusada: estado === "cancelado" });
+  await audit({ actor: { type: "partner", id: t.actorId, name: t.actorName, partnerId: worker.partnerId }, action: `sigma_task.${t.kind}.result`, entityType: "sigma_task", entityId: id, result: ["autenticacao_concluida", "concluido"].includes(estado) ? "success" : "failure", metadata: { panelId: t.panelId, estado } });
   return { ok: true };
 }
