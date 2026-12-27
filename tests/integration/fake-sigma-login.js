@@ -13,11 +13,11 @@ export function fakeSigmaLogin() {
       if (s.mode === "captcha") return send(422, { message: "The cap-token field is required.", errors: { "cap-token": ["The cap-token field is required."] } });
       if (s.mode === "2fa") return send(422, { message: "Two factor code required.", errors: { twofactor_code: ["Informe o código."] } });
       if (b.username !== s.user || b.password !== s.pass) return send(422, { message: "These credentials do not match our records." });
-      const token = `sess-${s.n += 1}`; s.live.add(token); return send(200, { id: "Me1", username: s.user, token });
+      const token = `sess-${s.n += 1}`; s.live.add(token); return send(200, { id: "Me1", username: s.user, token, servers_dns: { SrvA: "http://meu-dns.example.test:8080", SrvB: "" } });
     }
     const token = String(req.headers.authorization || "").slice(7); if (!s.live.has(token)) return send(401, { message: "Unauthenticated." });
     if (p === "/auth/logout") { s.logouts += 1; s.live.delete(token); return send(200, {}); }
-    if (p === "/auth/me") return send(200, { id: "Me1", username: s.user, credits: inner.credits, membership_active: "YES", membership_total: 15000, membership_expiry_date: "2030-02-10T00:00:00", membership_expiry_date_days: 900, servers_dns: { SrvA: "http://dns-srva.example.test:8080", SrvB: "" } });
+    if (p === "/auth/me") return send(200, { id: "Me1", username: s.user, credits: inner.credits, membership_active: "YES", membership_total: 15000, membership_expiry_date: "2030-02-10T00:00:00", membership_expiry_date_days: 900 });
     if (p === "/packages") return send(403, { message: "This action is unauthorized." });
     if (p === "/servers") return send(200, { data: ["SrvA", "SrvB"].map((id) => ({ id, name: id === "SrvA" ? "Servidor A" : "Servidor B", status: "ACTIVE", dns_list: `http://dns-${id.toLowerCase()}.example.test`, packages: inner.packages.filter((x) => x.server_id === id) })), meta: { current_page: 1, last_page: 1, total: 2 } });
     const [root, id, act] = p.split("/").filter(Boolean); if (root !== "customers") return send(404, { message: "Not found" });

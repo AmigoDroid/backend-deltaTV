@@ -17,7 +17,7 @@ const test = () => process.env.NODE_ENV === "test";
 const keepMs = () => Math.min(Math.max(Number(process.env.PANEL_SESSION_MINUTES || 30) || 1, 1), 240) * 60_000;
 const COOL = 300_000;
 const keyOf = (cfg) => createHash("sha256").update(JSON.stringify([new URL(cfg.url).origin, cfg.userId, cfg.apiKey])).digest("hex");
-const sessions = new Map(); // chave do acesso → { token, entering, timer }
+const sessions = new Map(); // chave do acesso → { token, dns, entering, timer }
 const refused = new Map(); // chave do acesso → { at, error }
 
 async function send(cfg, method, path, { query = {}, body = null, token = "" } = {}) {
@@ -46,7 +46,7 @@ async function login(cfg) {
   if (last && last.at > Date.now() - COOL) throw last.error;
   const r = await send(cfg, "POST", "/auth/login", { body: { username: cfg.userId, password: cfg.apiKey } });
   const token = r.ok ? r.json?.token || r.json?.data?.token : "";
-  if (typeof token === "string" && token) { refused.delete(key); return token; }
+  if (typeof token === "string" && token) { refused.delete(key); return { token, dns: (r.json.servers_dns || r.json.data?.servers_dns) ?? {} }; } // o DNS próprio de cada servidor só vem aqui
   const error = whyNot(r);
   if (refused.size > 500) refused.clear();
   if (r.status < 500) refused.set(key, { at: Date.now(), error });
@@ -59,8 +59,8 @@ async function tokenOf(cfg, bad = "") {
   const key = keyOf(cfg); let s = sessions.get(key);
   if (s?.token && s.token !== bad) return s.token;
   if (!s) { s = {}; sessions.set(key, s); }
-  s.entering ||= login(cfg).then((token) => {
-    s.token = token; clearTimeout(s.timer);
+  s.entering ||= login(cfg).then(({ token, dns }) => {
+    s.token = token; s.dns = dns; clearTimeout(s.timer);
     if (sessions.get(key) !== s) { void leave(cfg, token); return; } // encerrada enquanto entrava
     s.timer = setTimeout(() => { if (sessions.get(key) === s) sessions.delete(key); void leave(cfg, token); }, keepMs()); s.timer.unref?.();
   }, (e) => { if (sessions.get(key) === s) sessions.delete(key); clearTimeout(s.timer); throw e; }).finally(() => { s.entering = null; });
@@ -97,7 +97,7 @@ export async function sigmaPanel(cfg, method, path, { query = {}, body = null } 
     const r = await call(cfg, "GET", "/servers", { query: pages(query) }); if (!r.ok) return answer(r);
     const servers = r.json?.data || [];
     if (root === "packages") return answer(r, { data: servers.filter((s) => !/^inactive$/i.test(s.status || "")).flatMap((s) => (s.packages || []).map((p) => ({ ...p, server_id: p.server_id || s.id, server: p.server || s.name }))) });
-    const me = await call(cfg, "GET", "/auth/me"); const own = (me.json?.data || me.json)?.servers_dns || {};
+    const own = sessions.get(keyOf(cfg))?.dns || {};
     return answer(r, { data: servers.flatMap((s) => String(own[s.id] || s.dns_list || "").split(/[\s,;]+/).filter(Boolean).map((dns) => ({ server_name: s.name, dns }))) });
   }
   if (root === "customers" && id === "by-username") {

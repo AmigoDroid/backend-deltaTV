@@ -57,7 +57,7 @@ test("ligar, listar e criar", async () => {
   const { createOn } = await import("../../src/modules/revenda-pro/panel-adapters.js");
   const made = await createOn(cfg({ url: P }), { name: "Nova", phone: "85999990000", packageName: "Pk1A", connections: 1 }, { waits: [0] });
   const c = S.customers.at(-1); assert.equal(made.username, c.username); assert.equal(c.name, "Nova"); assert.equal(c.whatsapp, "5585999990000"); assert.equal(L.logins, 1); // uma sessão só para tudo
-  const dns = await call(at("/domains"), "POST", { join: false }); assert.deepEqual(dns.body.domains.map((d) => d.host), ["dns-srva.example.test", "dns-srvb.example.test"]);
+  const dns = await call(at("/domains"), "POST", { join: false }); assert.deepEqual(dns.body.domains.map((d) => d.host), ["meu-dns.example.test", "dns-srvb.example.test"]);
 });
 
 test("renovar: usuário exato, uma vez só, e confere o vencimento", async () => {
