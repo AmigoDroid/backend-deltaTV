@@ -182,3 +182,10 @@ Novidade `integracao-sigma` (começa em beta), **em paralelo** ao de cima, sem t
 - **Sem PC executor (padrão):** a página entra no Sigma pelo navegador da revenda (`#/sigma-navegador/:painel`, `src/sigma-direct.js`), com o acesso de `POST /paineis/:id/acesso`. Uma tentativa de login por clique. Conectada, ela renova os pagos um por vez: `POST /paineis/:id/fila/pegar` já dá a licença e `POST /fila/:id/resultado` responde. Sem clique (`auto`), só com a opção ligada e o PC executor desligado. Página fechada no meio vira `conferir` depois de 5 minutos. A sessão dura enquanto o Revenda Pro estiver aberto.
 - **Abrir o painel (`POST /paineis/:id/abrir`):** com o worker online, enfileira `renovar` se houver pagos na fila, ou `sincronizar`. Com ele desligado, devolve `modo: "navegador"`.
 - **Testes:** `tests/integration/sigma-fila.test.js` (do Pix à renovação) e `tests/integration/integracao-sigma.test.js` (worker simulado por HTTP). O worker em si tem testes no próprio repo, com Chromium real e Sigma simulado.
+
+## Vencimento da ficha x painel (`due-sync.service.js`, tela `#/vencimentos`)
+
+- **Novidade `vencimentos-painel`.** A cada 30 minutos a rotina lê no servidor da lista (`player_api`) o vencimento dos clientes com TV em DNS ligado a painel; cada cliente é lido a cada 12 h (`client_due_checks`). Diferença de 2 dias ou mais vira **um** aviso no sino, no máximo um por dia.
+- **Nunca muda ficha sozinho nem mexe no painel.** `POST /due-sync/apply` relê a data e só grava se a ficha e o painel continuam como a revenda viu. `lido: true` = data recém-lida na lista do painel, ou desfazer.
+- **Preso (`HOLD`):** pagou e está na fila; pagou e falta renovar no painel; cobrança em aberto. Vale também para "Atualizar junto" (renovar, editar e cortesia) em Clientes do painel. Qualquer caminho novo que copie a data do painel para a ficha deve usar `apply`.
+- **Sem leitura não há comparação:** servidor fora, usuário recusado, linha sem vencimento e leitura mais antiga que a ficha, que o último pagamento ou que a última ativação.

@@ -95,6 +95,10 @@ export function startScheduler() {
   const extraPanels=()=>import("../modules/revenda-pro/extra-panel.service.js").then((m)=>m.remindExtras()).catch(e=>console.warn('[jobs] painel extra:',e.message));
   after(extraPanels,180_000);
   every(extraPanels,60*60*1000);
+  // Revenda Pro: compara o vencimento das fichas com o painel IPTV (cada cliente a cada 12 h, aos poucos).
+  const dueChecks=()=>import("../modules/revenda-pro/due-sync.service.js").then((m)=>m.runDueChecks()).catch(e=>console.warn('[jobs] vencimentos:',e.message));
+  after(dueChecks,240_000);
+  every(dueChecks,30*60*1000);
   // Livro financeiro: copia os pagamentos de hora em hora, mesmo sem ninguém abrir o balanço.
   const financeBook=()=>import("../modules/finance-report/finance-report.service.js").then((m)=>m.keepBook()).catch(e=>console.warn('[jobs] livro financeiro:',e.message));
   after(financeBook,70_000);

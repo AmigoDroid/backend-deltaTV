@@ -51,6 +51,7 @@ import { migrateTvs, migrationTvs, previewMigration } from "./dns-migrate.servic
 import * as panelRenew from "./panel-renew.service.js";
 import { featuresOf } from "../features/features.service.js";
 import { quoteExtra } from "./extra-panel.service.js";
+import * as dueSync from "./due-sync.service.js";
 import * as iptvPanels from "./iptv-panel.service.js";
 import { requireFeature } from "../features/features.service.js";
 import { runIntegrationStep, STEPS } from "./integration-test.service.js";
@@ -180,6 +181,15 @@ async (req, res) => {
   // Versão mais nova de cada app na Loja: o painel marca as TVs com o app desatualizado.
   noStore(res).json({ ...out, latestVersions: await latestVersions().catch(() => ({})) });
 });
+/* Vencimento da ficha x vencimento no painel IPTV (due-sync.service.js). `apply` também atende as telas de clientes do painel, com ou sem a novidade. */
+const ymd = z.string().regex(/^20\d\d-\d\d-\d\d$/).refine((s) => new Date(`${s}T00:00:00Z`).toJSON()?.slice(0, 10) === s, "Data inválida.");
+router.get("/due-sync", requireFeature(dueSync.FEATURE), async (req, res) => noStore(res).json(await dueSync.overview(req.user.partnerId)));
+router.post("/due-sync/check", macWriteLimiter, noImpersonation, requireFeature(dueSync.FEATURE), async (req, res) => noStore(res).status(202).json(dueSync.startCheck(req.user.partnerId)));
+router.post("/due-sync/apply", macWriteLimiter, noImpersonation, validate({ body: z.object({ lido: z.boolean().default(false), confirm: z.literal(true),
+  itens: z.array(z.object({ clientId: z.string().uuid(), de: ymd.nullable(), para: ymd.nullable() }).strict()).min(1).max(50) }).strict().refine((b) => b.lido || b.itens.every((i) => i.para), "Data do painel ausente.") }),
+async (req, res) => noStore(res).json(await dueSync.apply(req.user.partnerId, req.valid.body.itens, { lido: req.valid.body.lido }, actorOf(req))));
+router.post("/due-sync/ignore", macWriteLimiter, noImpersonation, requireFeature(dueSync.FEATURE), validate({ body: z.object({ clientId: z.string().uuid(), on: z.boolean() }).strict() }), async (req, res) =>
+  noStore(res).json(await dueSync.ignore(req.user.partnerId, req.valid.body.clientId, req.valid.body.on)));
 /* "Cobrar na TV": a revenda escolhe o plano e a TV do cliente abre a tela com o QR (renovação pelo app ligada na rede). */
 const chargeParams = z.object({ id: z.string().uuid() });
 const chargeIdParams = z.object({ id: z.string().uuid(), chargeId: z.string().uuid() });

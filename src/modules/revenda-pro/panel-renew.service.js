@@ -33,18 +33,24 @@ const isoDay = (sec) => new Date(sec * 1000).toLocaleDateString("en-CA", { timeZ
 
 /** Vencimento atual da linha no servidor IPTV, em segundos (null = não deu para ler ou a linha não vence). */
 export const lineExpiry = async (baseUrl, username, password) => (await lineInfo(baseUrl, username, password))?.until ?? null;
-/** O que o servidor informa sobre a linha: { until, screens, online, trial, blocked }, ou null se não deu para ler. */
-export async function lineInfo(baseUrl, username, password) {
-  if (!baseUrl || !username || !password) return null;
+/** Pergunta ao servidor pela linha: state 'ok' (com os dados), 'recusada' (respondeu que não aceita o usuário) ou 'fora' (não respondeu direito). */
+export async function lineProbe(baseUrl, username, password) {
+  if (!baseUrl || !username || !password) return { state: "fora" };
   try {
     const u = xtreamApiUrl(baseUrl);
     u.search = form({ username, password });
     const res = await request({ method: "GET", url: u.href, timeoutMs: 8_000 });
     const i = JSON.parse(res.text)?.user_info;
-    if (!i || Number(i.auth) === 0) return null;
+    if (!i) return { state: "fora" };
+    if (Number(i.auth) === 0) return { state: "recusada" };
     const exp = Number(i.exp_date);
-    return { until: Number.isFinite(exp) && exp > 1e9 ? exp : null, screens: Number(i.max_connections) || 0, online: Number(i.active_cons) || 0, trial: Number(i.is_trial) === 1, blocked: /disabled|banned/i.test(String(i.status || "")) };
-  } catch { return null; }
+    return { state: "ok", until: Number.isFinite(exp) && exp > 1e9 ? exp : null, screens: Number(i.max_connections) || 0, online: Number(i.active_cons) || 0, trial: Number(i.is_trial) === 1, blocked: /disabled|banned/i.test(String(i.status || "")) };
+  } catch { return { state: "fora" }; }
+}
+/** O que o servidor informa sobre a linha: { until, screens, online, trial, blocked }, ou null se não deu para ler. */
+export async function lineInfo(baseUrl, username, password) {
+  const { state, ...info } = await lineProbe(baseUrl, username, password);
+  return state === "ok" ? info : null;
 }
 
 const joinPath = (url, path) => { const u = new URL(url); u.search = ""; u.hash = ""; return `${u.href.replace(/\/+$/, "")}${path}`; };

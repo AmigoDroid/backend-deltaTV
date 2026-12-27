@@ -14,6 +14,7 @@ import * as clientSvc from "../clients/client.service.js";
 import * as reseller from "../devices/reseller-devices.service.js";
 import { panelById, panelOfDns } from "./iptv-panel.service.js";
 import { accessOn, blockOn, capsOf, clientOn, clientsOf, courtesyOn, createOn, need, packagesOf, removeFrom, resyncOn, updateOn } from "./panel-adapters.js";
+import { apply as applyDue } from "./due-sync.service.js";
 import { neeyEmptyTrash } from "./panel-neey.js";
 import { sleep } from "./panel-renew.util.js";
 import { lineExpiry, lineInfo, providerUrl, renewOnPanel } from "./panel-renew.service.js";
@@ -126,12 +127,11 @@ async function linkedTvs(partnerId, dns, accounts = null) {
   }
   return tvs;
 }
-/** Leva o vencimento do painel para as fichas do cliente no DeltaTV. Devolve quantas mudaram. */
+/** Leva o vencimento do painel para as fichas do cliente no DeltaTV. Devolve quantas mudaram. Quem tem pagamento pendente não muda (due-sync.service.js). */
 async function syncCards(partnerId, dns, username, dueDate, actor) {
-  const cards = new Set(((await linkedTvs(partnerId, dns)).get(username) || []).filter((t) => t.clientId && t.dueDate !== dueDate).map((t) => t.clientId));
-  let n = 0;
-  for (const id of cards) { try { await clientSvc.updateClient({ partnerId, id, actor, input: { dueDate } }); n += 1; } catch { /* a tela mostra a diferença */ } }
-  return n;
+  const cards = new Map(((await linkedTvs(partnerId, dns)).get(username) || []).filter((t) => t.clientId && t.dueDate !== dueDate).map((t) => [t.clientId, t]));
+  if (!cards.size) return 0;
+  return (await applyDue(partnerId, [...cards.values()].map((t) => ({ clientId: t.clientId, de: t.dueDate, para: dueDate })), { lido: true }, actor).catch(() => ({ ok: 0 }))).ok; // a tela mostra a diferença
 }
 
 /** Cliente de um painel sem lista própria: a conta de uma TV ativa nos DNS dele. */
