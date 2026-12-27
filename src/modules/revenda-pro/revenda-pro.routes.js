@@ -449,6 +449,8 @@ const lineBody = { username: z.string().trim().min(1).max(128), months: z.number
 const panelParams = z.object({ panelId: z.string().uuid() });
 const panelBody = z.object({ name: z.string().trim().min(2).max(60), config: renewalBody, providerIds: z.array(z.string().uuid()).max(200).optional() }).strict();
 router.use("/panels/navegador", sigmaTela); // antes de /panels/:panelId
+router.get("/panels/integracao-sigma/paineis/:panelId/tvs", validate({ params: z.object({ panelId: z.string().uuid() }) }), async (req, res) =>
+  noStore(res).json(await tvsOfUsers(req.user.partnerId, await panelClient.sigmaTvUsers(req.user.partnerId, req.valid.params.panelId))));
 router.use("/panels/integracao-sigma", integracaoTela); // antes de /panels/:panelId
 router.get("/panels", async (req, res) => noStore(res).json(await iptvPanels.listPanels(req.user.partnerId)));
 router.post("/panels", macWriteLimiter, noImpersonation, validate({ body: panelBody }), async (req, res) =>
@@ -489,12 +491,13 @@ router.post("/mac/panel-client", macWriteLimiter, noImpersonation, validate({ bo
 }).strict() }), async (req, res) => noStore(res).json(await panelClient.createPanelClient(req.user.partnerId, req.valid.body, actorOf(req))));
 /* Clientes que já existem no painel IPTV: ver, editar, renovar, mostrar o acesso, apagar e pôr numa TV. */
 // TVs do DeltaTV nos DNS do painel, com o usuário da lista de cada uma. Só dados daqui: pode atualizar em tempo real sem entrar no painel IPTV.
-router.get("/panels/:panelId/tvs", validate({ params: panelParams }), async (req, res) => {
-  const users = await panelClient.panelTvUsers(req.user.partnerId, req.valid.params.panelId);
-  const rows = (await clientSvc.clientsByMac(req.user.partnerId, [...users.keys()])).filter((r) => r.device);
-  await fillTvs(req.user.partnerId, rows);
-  noStore(res).json({ tvs: rows.map((r) => ({ ...r, username: users.get(r.mac) })), latestVersions: await latestVersions().catch(() => ({})) });
-});
+async function tvsOfUsers(partnerId, users) {
+  const rows = (await clientSvc.clientsByMac(partnerId, [...users.keys()])).filter((r) => r.device);
+  await fillTvs(partnerId, rows);
+  return { tvs: rows.map((r) => ({ ...r, username: users.get(r.mac) })), latestVersions: await latestVersions().catch(() => ({})) };
+}
+router.get("/panels/:panelId/tvs", validate({ params: panelParams }), async (req, res) =>
+  noStore(res).json(await tvsOfUsers(req.user.partnerId, await panelClient.panelTvUsers(req.user.partnerId, req.valid.params.panelId))));
 router.get("/panels/:panelId/clients", panelReadLimiter, noImpersonation, validate({ params: panelParams }), async (req, res) =>
   noStore(res).json(await panelClient.panelClients(req.user.partnerId, req.valid.params.panelId)));
 // Apagar no painel: "trash" vai para a lixeira; "purge" é definitivo. A tela pede confirmação nos dois.

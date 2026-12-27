@@ -47,7 +47,7 @@ sigmaTela.delete("/", async (req, res) => noStore(res).json(await svc.disconnect
 sigmaTela.post("/operacoes", panelReadLimiter, validate({ body: z.discriminatedUnion("kind", [
   z.object({ id: z.string().uuid(), kind: z.enum(["clientes", "testes", "pacotes"]) }).strict(),
   // Mexem no Sigma e podem gastar crédito: exigem a confirmação da tela.
-  z.object({ id: z.string().uuid(), kind: z.literal("renovar"), username: z.string().trim().min(1).max(128), confirm: z.literal(true), again: z.boolean().default(false) }).strict(),
+  z.object({ id: z.string().uuid(), kind: z.literal("renovar"), username: z.string().trim().min(1).max(128), packageId: z.string().trim().min(1).max(80).optional(), confirm: z.literal(true), again: z.boolean().default(false) }).strict(),
   z.object({ id: z.string().uuid(), kind: z.literal("teste"), packageId: z.string().trim().min(1).max(80), label: z.string().trim().min(1).max(128), confirm: z.literal(true) }).strict(),
   z.object({ id: z.string().uuid(), kind: z.literal("criar"), username: z.string().trim().regex(/^[\w.@-]{4,64}$/, "Use de 4 a 64 letras, números, ponto, hífen ou @."), packageId: z.string().trim().min(1).max(80), data: z.object({ name: text(120), phone: text(30), notes: text(500) }).strict(), confirm: z.literal(true) }).strict(),
   z.object({ id: z.string().uuid(), kind: z.literal("editar"), username, data: z.object({ patch: z.object({ name: text(120).optional(), phone: text(30).optional(), notes: text(500).optional() }).strict().refine((v) => Object.keys(v).length > 0, "Nada para mudar.") }).strict(), confirm: z.literal(true) }).strict(),

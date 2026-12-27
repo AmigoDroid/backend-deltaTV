@@ -121,6 +121,11 @@ test("página fechada no meio vira conferir; adiado volta para a fila e desiste 
   const b = await pagar(); for (let n = 1; n <= 3; n += 1) { const x = await pegar(false); assert.equal(x.vez, n); await fechar(x, { r: "adiado", motivo: "Sessão venceu." }); if (n < 3) assert.equal(await pegar(true), null, "espera"); } assert.equal((await linha(b)).s, "failed");
 });
 
+test("TVs do painel Sigma: usuário e ficha de cada uma, só dos DNS ligados", async () => {
+  const r = await call(`${T}/paineis/${painel.id}/tvs`); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.tvs.length, 1); assert.equal(r.body.tvs[0].username, "ana1"); assert.equal(r.body.tvs[0].name, "Ana"); assert.ok(!JSON.stringify(r.body).includes("s-ana1"), "sem a senha");
+  await ligar(false); assert.deepEqual((await call(`${T}/paineis/${painel.id}/tvs`)).body.tvs, []); assert.equal((await call(`${T}/paineis/${randomUUID()}/tvs`)).status, 404);
+});
+
 test("acesso do painel só para a própria conta", async () => {
   assert.deepEqual((await call(`${T}/paineis/${painel.id}/acesso`, "POST", {})).body, { url: "https://sigma.example.test", username: "rev", password: "senha-x" }); assert.equal((await call(`${T}/paineis/${randomUUID()}/acesso`, "POST", {})).status, 404); assert.equal((await call(`${T}/paineis/${painel.id}/acesso`, "POST", {}, "")).status, 401);
 });

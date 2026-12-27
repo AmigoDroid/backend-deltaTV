@@ -177,7 +177,14 @@ export async function panelClients(partnerId, panelId) {
 /** Usuário da lista de cada TV deste painel: Map mac -> usuário. Não consulta o painel IPTV. */
 export async function panelTvUsers(partnerId, panelId) {
   const { dns } = await configOf(partnerId, panelId);
-  return new Map([...(await linkedTvs(partnerId, dns))].flatMap(([username, tvs]) => tvs.map((t) => [t.mac, username])));
+  return usersOfDns(partnerId, dns);
+}
+const usersOfDns = async (partnerId, dns) => new Map([...(await linkedTvs(partnerId, dns))].flatMap(([username, tvs]) => tvs.map((t) => [t.mac, username])));
+/** O mesmo, para um painel Sigma: os clientes dele só o navegador lê, mas as TVs são daqui. */
+export async function sigmaTvUsers(partnerId, panelId) {
+  const [p] = await q(`SELECT id FROM sigma_panels WHERE id = :panelId AND partner_id = :partnerId`, { partnerId, panelId });
+  if (!p) throw new AppError(404, "NOT_FOUND", "Painel não encontrado.");
+  return usersOfDns(partnerId, await q(`SELECT id FROM partner_providers WHERE partner_id = :partnerId AND sigma_panel_id = :panelId AND panel_id IS NULL AND deleted_at IS NULL`, { partnerId, panelId }));
 }
 
 /** Põe numa TV um cliente que já existe no painel. O navegador manda só o id; a senha é lida do painel aqui no servidor. */
