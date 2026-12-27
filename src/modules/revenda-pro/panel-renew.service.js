@@ -113,7 +113,7 @@ export async function renewLine(partnerId, providerId, line) {
   if (!providerId || !line.username) return manual("Sem usuário da lista ligado a este cliente.");
   let panel;
   try { panel = await panelOfDns(partnerId, providerId); } catch (e) { return manual(e instanceof AppError ? e.message : "Não consegui ler o painel deste DNS."); }
-  if (!panel) { const queued = await queuePaid(partnerId, providerId, line); if (queued) return queued; } // Sigma residencial: entra na fila de pagos
+  if (!panel) { const queued = await queuePaid(partnerId, providerId, { ...line, readBase: async () => lineExpiry(await providerUrl(partnerId, providerId), line.username, line.password) }); if (queued) return queued; } // Sigma residencial: entra na fila de pagos
   if (!panel) return manual("A renovação no painel IPTV não está configurada neste DNS.");
   return renewOnPanel(partnerId, panel, providerId, line);
 }

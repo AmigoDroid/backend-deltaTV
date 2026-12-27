@@ -152,3 +152,49 @@ test("DNS sem painel Sigma segue como antes; painel com pagos na fila não pode 
   await ligar(true); await pagar(); assert.equal((await call(`${T}/paineis/${painel.id}`, "DELETE")).body.code, "SIGMA_PANEL_FILA");
   assert.equal((await ligar(true, randomUUID())).status, 404);
 });
+
+/* ---------- não renovar duas vezes quem a revenda já renovou no Sigma ---------- */
+const DIA = 86400; const agora = () => Math.floor(Date.now() / 1000);
+const pega = async () => (await call(`${T}/paineis/${painel.id}/fila/pegar`, "POST", { auto: false })).body.item;
+const responde = (i, body) => call(`${T}/fila/${i.id}/resultado`, "POST", { vez: i.vez, ...body });
+const decidir = (id, acao, tk) => call(`${T}/fila/${id}/decidir`, "POST", { acao, confirm: true }, tk);
+const comVencimento = async (until, fn) => { // servidor IPTV que informa o vencimento da linha
+  const s = http.createServer((q, r) => { r.writeHead(200, { "content-type": "application/json" }); r.end(JSON.stringify({ user_info: { auth: 1, exp_date: String(until), status: "Active" } })); }); await new Promise((ok) => s.listen(0, "127.0.0.1", ok));
+  const url = (u) => sql(`UPDATE partner_providers SET base_url=:u WHERE id=:providerId`, { u, providerId });
+  await url(`http://127.0.0.1:${s.address().port}`); try { return await fn(); } finally { await url("http://127.0.0.1:9"); s.close(); s.closeAllConnections(); }
+};
+
+test("o vencimento da hora do pagamento vai junto para quem renova; sem resposta vai vazio", async () => {
+  const antes = agora() + 3 * DIA; await comVencimento(antes, pagar); let i = await pega(); assert.equal(i.baseAte, antes); assert.equal(i.forcar, false); assert.equal(i.incerto, false); assert.ok(Math.abs(i.pagoEm - agora()) < 60);
+  await sql(`DELETE FROM sigma_renewals WHERE partner_id=:partnerId`, { partnerId }); await pagar(); i = await pega(); assert.equal(i.baseAte, null);
+});
+
+test("o PC executor também recebe o vencimento da hora do pagamento", async () => {
+  const antes = agora() + 3 * DIA; await comVencimento(antes, pagar); assert.equal((await sinal()).itens[0].baseAte, antes);
+});
+
+test("já renovado à mão: fecha como renovada e guarda o aviso de que não gastou crédito", async () => {
+  const id = await pagar(); const i = await pega(); await responde(i, { r: "renovado", until: ate, motivo: "Já tinha sido renovado no Sigma." });
+  assert.deepEqual(await linha(id), { s: "renewed", e: null }); assert.match((await fila())[0].reason, /Já tinha sido renovado/);
+});
+
+test("dois pagamentos do mesmo cliente: a renovação do primeiro não conta como feita à mão para o segundo", async () => {
+  const antes = agora() + 3 * DIA; await comVencimento(antes, async () => { await pagar(); await pagar(); });
+  const a = await pega(); assert.equal(a.baseAte, antes); await responde(a, { r: "renovado", until: antes + 30 * DIA });
+  const b = await pega(); assert.notEqual(b.id, a.id); assert.equal(b.baseAte, antes + 30 * DIA); assert.equal(b.incerto, false);
+});
+
+test("dois pagamentos e um marcado como feito à mão: o outro vai como incerto", async () => {
+  const um = await pagar(); await pagar(); const a = await pega(); await responde(a, { r: "conferir", motivo: "Dúvida." }); await decidir(a.id, "feito"); assert.ok(um);
+  assert.equal((await pega()).incerto, true);
+});
+
+test("na dúvida a revenda decide: já está renovado fecha; renovar mesmo assim volta com a ordem de renovar", async () => {
+  let id = await pagar(); let i = await pega(); assert.equal((await decidir(i.id, "feito")).status, 409, "em andamento não se decide");
+  await responde(i, { r: "conferir", motivo: "Parece já renovado." }); assert.equal((await linha(id)).s, "manual");
+  assert.equal((await decidir(i.id, "feito", "")).status, 401); assert.equal((await decidir(i.id, "feito")).status, 200); assert.deepEqual(await linha(id), { s: "renewed", e: null });
+  assert.equal(await pega(), null); assert.equal((await decidir(i.id, "renovar")).status, 409, "já resolvida");
+  await sql(`DELETE FROM sigma_renewals WHERE partner_id=:partnerId`, { partnerId });
+  id = await pagar(); i = await pega(); await responde(i, { r: "conferir", motivo: "Parece já renovado." }); assert.equal((await decidir(i.id, "renovar")).status, 200); assert.equal((await linha(id)).s, "queued");
+  const j = await pega(); assert.equal(j.id, i.id); assert.equal(j.forcar, true); await responde(j, { r: "renovado", until: ate }); assert.deepEqual(await linha(id), { s: "renewed", e: null });
+});

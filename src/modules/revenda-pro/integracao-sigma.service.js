@@ -164,6 +164,12 @@ export async function acesso(partnerId, panelId, actor) {
   return { url: cfg.url, username: cfg.username || "", password: cfg.password };
 }
 export const pegarPago = (partnerId, panelId, { auto }) => fila.take(partnerId, panelId, { auto });
+export async function decidir(partnerId, itemId, { acao }, actor) {
+  const f = await fila.decide(partnerId, itemId, acao);
+  if (!f) throw new AppError(409, "SIGMA_ITEM_FECHADO", "Esta renovação já foi resolvida. Atualize a página.");
+  await audit({ actor, action: `sigma_renewal.${acao}`, entityType: "sigma_renewal", entityId: itemId, metadata: { username: f.username } });
+  return { ok: true };
+}
 export const fecharPago = (partnerId, itemId, body) => fila.settleOne(partnerId, itemId, body);
 export async function task(partnerId, id) {
   await closeLost(partnerId);
