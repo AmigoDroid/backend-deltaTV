@@ -76,7 +76,7 @@ export function watch(page, origin) {
   return { seen, change };
 }
 
-const passwordShown = (page) => page.locator('input[type="password"]:visible').first().isVisible().catch(() => false);
+export const passwordShown = (page) => page.locator('input[type="password"]:visible').first().isVisible().catch(() => false);
 /** O elemento do widget na página, visível ou não. O modo invisível programado não deixa elemento: aí só os pedidos de rede mostram o CAP. */
 const capOnPage = (page) => page.locator("cap-widget").count().then((n) => n > 0, () => false);
 
@@ -98,8 +98,9 @@ export async function enter(context, { origin, say = () => {}, loginMs = LOGIN_M
   try { await page.goto(`${origin}/`, { waitUntil: "domcontentloaded", timeout: OPEN_MS }); }
   catch { if (page.isClosed()) return end(fail("fechada", "A janela foi fechada antes do login.")); if (!seen.document) return end(fail("sem_conexao", "Não consegui abrir o endereço do Sigma.")); }
 
-  const started = Date.now(); let asked = false; let told = ""; let refusedAt = 0;
-  const tell = (key, text) => { if (told !== key) { told = key; say(text); } };
+  const started = Date.now(); let asked = false; const told = new Set(); let answered = null; let refusal = null;
+  // Cada aviso sai uma vez; uma recusa nova avisa de novo, mais abaixo.
+  const tell = (key, text) => { if (!told.has(key)) { told.add(key); say(text); } };
   for (;;) {
     await Promise.all([...seen.pending]);
     if (page.isClosed()) return end(fail("fechada", "A janela foi fechada antes do login."));
@@ -114,11 +115,10 @@ export async function enter(context, { origin, say = () => {}, loginMs = LOGIN_M
     const cap = seen.cap.refused;
     if (cap?.automation) return end(fail("cap_automacao", `O CAP reconheceu o navegador automatizado e recusou (${cap.reason}).`));
     if (cap?.environment) return end(fail("cap_ambiente", `O CAP recusou este navegador (${cap.reason}).`));
-    if (cap && !refusedAt) { refusedAt = Date.now(); tell(`cap${cap.reason}`, `O CAP recusou a verificação (${cap.reason}).`); }
-    if (!cap) refusedAt = 0;
+    if (cap && cap !== refusal) { refusal = cap; say(`O CAP recusou a verificação (${cap.reason}).`); }
     if (seen.login && !seen.login.ok) {
       if (["limite", "bloqueio_no_login"].includes(seen.login.kind)) return end(fail(seen.login.kind, seen.login.text));
-      tell(`login${seen.login.kind}`, seen.login.text); // a pessoa pode corrigir na janela
+      if (seen.login !== answered) { answered = seen.login; say(seen.login.text); } // a pessoa pode corrigir na janela
     }
     const past = Date.now() - started;
     if (!asked && !block && past > formMs) return end(fail("sem_tela", "Este endereço não mostrou a tela de entrada do Sigma."));

@@ -65,7 +65,7 @@ test("endereço: só https, sem senha no link, uma pasta por painel", () => {
   assert.notEqual(profileOf("https://a.com"), profileOf("https://b.com"));
 });
 test("mapa: tira ids, endereço e dados", () => {
-  assert.equal(plainRoute("#/customers/aB3xY9kLm/edit?x=1"), "#/customers/{id}/edit");
+  assert.equal(plainRoute("#/customers/aB3xY9kLm/edit?x=1"), "#/customers/{id}/edit"); assert.equal(plainRoute("/api/customers/calculate-plan-price-and-credits"), "/api/customers/calculate-plan-price-and-credits");
   assert.equal(JSON.stringify(scrubMap({ a: "ana@x.com 85 99999-1234 https://p.com/z p.com R$ 35,00" }, ["p.com"])).match(/ana|9999|p\.com|35,00/), null);
   const part = { titles: ["Renovar Fulano"], fields: [], buttons: [{ text: "Fulano", label: "" }], tables: [{ columns: ["Usuário"] }] };
   assert.doesNotMatch(JSON.stringify(hideData([{ menu: [], main: part, dialogs: [] }], new Set(["Fulano"]))), /Fulano/);
@@ -78,7 +78,7 @@ test("a pessoa entra, a sessão fica no computador e vale na próxima vez", { sk
   S.mode = "expirou"; await session(o, async (c) => { let asked = false; const r = await enter(c, { origin: P, loginMs: 2500, say: (t) => { asked ||= /Entre no Sigma/.test(t); } }); assert.equal(asked, true); assert.equal(r.kind, "tempo"); });
 });
 test("senha errada não vira sucesso e a pessoa pode corrigir", { skip }, async () => {
-  await session(options(), async (c) => { const said = []; const go = person(c, "errada"); const r = await enter(c, { origin: P, loginMs: 5000, say: async (t) => { said.push(t); await go(t); if (/não aceitou/.test(t)) { await c.pages()[0].fill('input[type="password"]', PASS); await c.pages()[0].click('button[type="submit"]'); } } }); assert.equal(r.ok, true, r.text); assert.ok(said.some((t) => /não aceitou/.test(t))); });
+  await session(options(), async (c) => { const said = []; const go = person(c, "errada"); const r = await enter(c, { origin: P, loginMs: 5000, say: async (t) => { said.push(t); await go(t); if (/não aceitou/.test(t)) { await c.pages()[0].fill('input[type="password"]', PASS); await c.pages()[0].click('button[type="submit"]'); } } }); assert.equal(r.ok, true, r.text); assert.deepEqual(said.map((t) => (/não aceitou/.test(t) ? "recusa" : "pede")), ["pede", "recusa"]); });
 });
 test("CAP: aprovado segue; recusou automação, para e não envia o login", { skip }, async () => {
   S.mode = "cap"; await session(options(), async (c) => { const r = await enter(c, { origin: P, say: person(c) }); assert.equal(r.ok, true, r.text); assert.deepEqual([r.report.cap.asked, r.report.cap.approved], [1, 1]); });

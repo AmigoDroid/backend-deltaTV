@@ -144,6 +144,12 @@ node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma            #
 node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --mapa     # também anota as telas que você abrir
 node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --esquecer # apaga a sessão deste computador
 ```
+**Ligado ao Revenda Pro** (novidade `sigma-navegador`, começa em beta): em Painéis → Sigma no navegador, gere o comando e rode no computador. Nas próximas vezes basta `--conectar`, sem o código.
+- **Consultas:** o programa abre a tela de clientes e lê a resposta que a própria tela recebeu. Senha, telefone e link da lista não saem do computador. A lista fica 15 minutos na memória do servidor; no banco ficam os números, quem pediu e o resultado. Com mais de um processo do backend, a lista só aparece no processo que a recebeu.
+- **Sem repetição:** o mesmo pedido é um só, e há uma consulta aberta por vez. Programa que some no meio termina como falha.
+- **Só leitura:** esta versão barra, na janela do programa, todo pedido que mudaria o Sigma. Para trabalhar no Sigma, use o Chrome normal.
+- **Banco:** migração `20270122000038-sigma-browser` (duas tabelas novas).
+- **Testes:** `tests/integration/sigma-navegador.test.js`.
 - **Mapa:** durante ele, o navegador barra todo pedido que não seja leitura. O arquivo `sigma-mapa-*.json` sai sem senha, sessão, endereço e conteúdo de tabelas; leia antes de mandar.
 - **CAP:** roda sozinho na página. Se recusar o navegador automatizado, o programa para e diz o motivo. O navegador não se disfarça.
 - **403 antes do login:** é bloqueio do servidor ou da Cloudflare do Sigma, não do CAP. Na VPS, a tela agora mostra `PANEL_BLOCKED` em vez de “captcha” ou “endereço incompatível”.
