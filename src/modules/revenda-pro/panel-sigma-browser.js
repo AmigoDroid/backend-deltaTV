@@ -21,6 +21,8 @@ export const KEY_DELAY_MS = 300; // entre um caractere e o próximo
 export const CLICK_DELAY_MS = 5_000; // depois de preencher, antes de apertar o botão
 const pause = (ms) => sleep(process.env.NODE_ENV === "test" ? Math.ceil(ms / 100) : ms); // nos testes, 100 vezes mais rápido
 const OPEN_MS = 30_000; const FORM_MS = 20_000; const ANSWER_MS = 30_000;
+const CAPTCHA_WAIT_MS = Math.min(Math.max(Number(process.env.PANEL_CAPTCHA_WAIT_MS || 120_000), 15_000), 300_000);
+const HUMAN_CAPTCHA = process.env.PANEL_CAPTCHA_INTERACTIVE === "true";
 const MAX_OPEN = 2; // navegadores ao mesmo tempo: cada um usa uns 200 MB
 
 export const captchaError = () => new AppError(422, "PANEL_CAPTCHA", "Este Sigma pede uma verificação de captcha para entrar, então não dá para ligar só com usuário e senha.");
@@ -66,7 +68,7 @@ async function launch(proxy) {
   try {
     const { chromium } = await import("playwright-core");
     const own = Object.fromEntries(["PATH", "HOME", "LANG", "TMPDIR"].filter((k) => process.env[k]).map((k) => [k, process.env[k]])); // sem os segredos do .env
-    return await chromium.launch({ headless: true, executablePath: process.env.PANEL_CHROMIUM_PATH || undefined, chromiumSandbox: process.env.PANEL_CHROMIUM_SANDBOX !== "off", env: own, timeout: OPEN_MS,
+    return await chromium.launch({ headless: !HUMAN_CAPTCHA, executablePath: process.env.PANEL_CHROMIUM_PATH || undefined, chromiumSandbox: process.env.PANEL_CHROMIUM_SANDBOX !== "off", env: own, timeout: OPEN_MS,
       proxy: { server: proxy.server, username: proxy.username, password: proxy.password }, args: ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
       handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }); // quem encerra o processo é o server.js
   } catch (e) {
@@ -78,6 +80,23 @@ async function launch(proxy) {
 /* ---------- tela de login ---------- */
 const WIDGET = 'cap-widget, .cf-turnstile, .g-recaptcha, .h-captcha, iframe[src*="challenges.cloudflare.com"], iframe[src*="recaptcha"], iframe[src*="hcaptcha.com"]';
 const wantsHuman = async (page) => /just a moment|um momento/i.test(await page.title().catch(() => "")) || await page.locator(WIDGET).count().catch(() => 0) > 0;
+const capTokenReady = async (page) => page.locator('input[name="cap-token"], input[name="cap_token"], input[name="captchaToken"]').evaluateAll((els) => els.some((el) => Boolean(el.value && el.value.trim()))).catch(() => false);
+async function waitForHumanCaptcha(page) {
+  if (!HUMAN_CAPTCHA) throw captchaError();
+  // O desafio é resolvido por uma pessoa na janela visível. Não extraímos, geramos,
+  // alteramos nem enviamos tokens de CAPTCHA manualmente.
+  try {
+    await page.waitForFunction(() => {
+      const widgets = [...document.querySelectorAll('cap-widget, .cf-turnstile, .g-recaptcha, .h-captcha, iframe[src*="challenges.cloudflare.com"], iframe[src*="recaptcha"], iframe[src*="hcaptcha.com"]')];
+      const visible = widgets.some((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+      const waitingPage = /just a moment|um momento/i.test(document.title);
+      const token = [...document.querySelectorAll('input[name="cap-token"], input[name="cap_token"], input[name="captchaToken"]')].some((el) => Boolean(el.value && el.value.trim()));
+      return (!visible && !waitingPage) || token;
+    }, { timeout: CAPTCHA_WAIT_MS });
+  } catch {
+    throw new AppError(422, "PANEL_CAPTCHA_TIMEOUT", "A verificação humana do Sigma não foi concluída dentro do prazo. Tente novamente.");
+  }
+}
 async function firstOf(list) { for (const x of list) if (await x.count()) return x.first(); return null; }
 
 async function type(field, text) {
@@ -106,9 +125,14 @@ async function enter(page, { origin, username, password }) {
   await type(secret, password);
   await pause(CLICK_DELAY_MS);
 
+  if (await wantsHuman(page)) {
+    if (!HUMAN_CAPTCHA) throw captchaError();
+    await waitForHumanCaptcha(page);
+  }
+
   const answer = page.waitForResponse((r) => { const u = new URL(r.url()); return r.request().method() === "POST" && u.origin === origin && /\/auth\/login\/?$/.test(u.pathname); }, { timeout: ANSWER_MS }).catch(() => null);
   if (new URL(page.url()).origin !== origin) throw strange("Este endereço leva para outro site.");
-  const clicked = await button.click({ timeout: 10_000 }).then(() => true, () => false); // botão travado: costuma ser a verificação esperando a pessoa
+  const clicked = await button.click({ timeout: 10_000 }).then(() => true, () => false);
   const r = clicked ? await answer : null;
   if (!r) throw await wantsHuman(page) ? captchaError() : new AppError(502, "RENEW_PANEL_ANSWER", "O Sigma não respondeu ao botão de entrar. Tente de novo em alguns minutos.");
   return { status: r.status(), headers: await r.allHeaders(), text: await r.text().catch(() => "") };
@@ -121,6 +145,7 @@ export async function browserLogin({ url, username, password }) {
     proxy = await openProxy(); browser = await launch(proxy);
     const context = await browser.newContext({ locale: "pt-BR", timezoneId: "America/Fortaleza", acceptDownloads: false, serviceWorkers: "block" });
     const page = await context.newPage(); page.on("dialog", (d) => { d.dismiss().catch(() => {}); });
+    if (HUMAN_CAPTCHA) console.info("[sigma] modo de CAPTCHA interativo ativo: resolva o desafio na janela Chromium deste servidor.");
     return await enter(page, { origin: new URL(url).origin, username, password });
   } catch (e) {
     if (e instanceof AppError) throw e;
