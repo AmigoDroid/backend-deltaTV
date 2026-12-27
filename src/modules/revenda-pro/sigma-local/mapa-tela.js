@@ -11,7 +11,15 @@ function readScreen() {
   const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== "hidden"; };
   const clean = (t) => String(t || "").replace(/\s+/g, " ").trim().slice(0, 60);
   const all = (root, q) => [...root.querySelectorAll(q)].filter(shown);
-  const label = (e) => clean(e.getAttribute("aria-label") || (e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`)?.textContent) || e.closest("label")?.textContent || e.closest(".el-form-item")?.querySelector(".el-form-item__label")?.textContent || "");
+  /** Rótulo escrito perto do campo, sem ligação formal: sobe poucos níveis, sem passar para o campo vizinho. */
+  const near = (e) => {
+    for (let p = e.parentElement, n = 0; p && n < 6; p = p.parentElement, n += 1) {
+      if (p.querySelectorAll("input,select,textarea").length > 1) return "";
+      const t = p.querySelector("label,.form-label,.col-form-label"); if (t?.textContent.trim()) return t.textContent;
+    }
+    return "";
+  };
+  const label = (e) => clean(e.getAttribute("aria-label") || (e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`)?.textContent) || e.closest("label")?.textContent || e.closest(".el-form-item")?.querySelector(".el-form-item__label")?.textContent || near(e));
   const attrs = (e) => Object.fromEntries(["id", "name", "type", "role", "placeholder", "autocomplete", "data-testid", "aria-haspopup"].map((k) => [k, clean(e.getAttribute(k))]).filter(([, v]) => v));
   /** Um cartão da lista: a repetição mais próxima de um botão de menu. Só a estrutura; o texto vira tamanho. */
   const card = (root) => {
@@ -63,14 +71,25 @@ export function hideData(screens, data) {
 }
 
 const READ = new Set(["GET", "HEAD", "OPTIONS"]);
-const SUM = /\/api\/customers\/calculate-[a-z-]+\/?$/; // só conta (preço, créditos); sem ela a janela do Sigma não libera os botões
+const SUM = /\/api\/customers\/([^/]+\/)?calculate-[a-z-]+\/?$/; // só conta (preço, créditos); sem ela a janela do Sigma não libera os botões
 const ENTRY = /\/api\/auth\/(?!.*(update|password|profile|enable|disable))[\w/-]+$|\/(challenge|redeem)\/?$/; // entrar, sair, renovar a sessão e o código em duas etapas
-/** Barra no navegador o que não é leitura. Devolve a lista do que foi barrado: método, rota e nomes dos campos. */
-export async function guard(context) {
+/**
+ * Barra no navegador o que não é leitura. Devolve a lista do que foi barrado: método, rota e nomes dos campos.
+ * `gate.permit`: UMA gravação liberada, { method, path, check(corpo) → motivo da recusa ou "" }. Passa uma vez só, e só se o corpo for o
+ * esperado; clique repetido, reenvio da tela ou outro cliente ficam barrados aqui, antes de sair do computador.
+ */
+export async function guard(context, gate = {}) {
   const stopped = [];
   await context.route("**/*", async (route) => {
     const req = route.request(); const path = new URL(req.url()).pathname;
     if (READ.has(req.method()) || ENTRY.test(path) || SUM.test(path)) return route.fallback();
+    const p = gate.permit;
+    if (p && !p.used && p.method === req.method() && p.path.test(path)) {
+      let body = null; try { body = req.postDataJSON(); } catch { /* fica null e é recusado */ }
+      const why = body && typeof body === "object" ? p.check(body) : "o Sigma montou o pedido de um jeito que não reconhecemos";
+      if (!why) { p.used = true; return route.fallback(); }
+      p.refused = why;
+    }
     let fields = []; try { fields = Object.keys(req.postDataJSON() || {}).filter((k) => /^[\w-]{1,40}$/.test(k)); } catch { /* corpo que não é formulário */ }
     const item = { method: req.method(), route: plainRoute(path), fields };
     if (stopped.length < 200 && !stopped.some((x) => JSON.stringify(x) === JSON.stringify(item))) stopped.push(item);

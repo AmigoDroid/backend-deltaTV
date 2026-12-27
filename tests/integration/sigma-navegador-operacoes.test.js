@@ -1,0 +1,42 @@
+// Regras do servidor para o que mexe no Sigma: confirmação, uma vez só, "não confirmado" e quem pediu. O programa local é simulado por HTTP.
+import { test, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+if (!process.env.DATABASE_URL_TEST) throw new Error("Use DATABASE_URL_TEST de um banco descartável já migrado.");
+process.env.DATABASE_URL = process.env.DATABASE_URL_TEST; process.env.RATE_LIMIT_DISABLED = "true"; process.env.ALLOW_PRIVATE_SOURCES = "true";
+const { createApp } = await import("../../src/app.js"); const db = await import("../../src/db/models/index.js"); const { sequelize } = await import("../../src/db/sequelize.js"); const { hashPassword, sha256 } = await import("../../src/shared/crypto.js"); const { setBeta } = await import("../../src/modules/features/features.service.js");
+const sql = async (t, r = {}) => (await sequelize.query(t, { replacements: r }))[0]; const password = "Only-for-local-tests-2026!"; let server; let base; let token; let key; let partnerId; let browserId; const at = "/revenda-pro/panels/navegador";
+const call = async (path, method = "GET", body, auth = token) => { const r = await fetch(`${base}/api/v1${path}`, { method, headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth}` }, body: body && JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+const beat = async () => (await call(`${at}/programa/sinal`, "POST", { state: "conectado" }, key)).body.operation; const answer = (id, body) => call(`${at}/programa/operacoes/${id}`, "POST", body, key);
+const renew = (more = {}) => call(`${at}/operacoes`, "POST", { id: randomUUID(), kind: "renovar", username: "ana01", confirm: true, ...more }); const get = async (id) => (await call(`${at}/operacoes/${id}`)).body;
+before(async () => {
+  await sql(`DELETE FROM platform_settings WHERE key='revenda_beta'`); const mail = `nav-op-${randomUUID().slice(0, 8)}@example.test`;
+  [{ id: partnerId }] = await sql(`INSERT INTO partners (name, slug, starts_at, ends_at, kind, distribution_role, panel_plan, revenda_house) VALUES ('N', :s, now() - interval '1 day', now() + interval '60 days', 'reseller', 'master', 'paid', true) RETURNING id`, { s: mail.split("@")[0] });
+  await db.AdminUser.create({ name: "Ana Admin", email: mail, passwordHash: await hashPassword(password), role: "partner", partnerId }); server = createApp().listen(0, "127.0.0.1"); await new Promise((ok) => server.once("listening", ok)); base = `http://127.0.0.1:${server.address().port}`;
+  token = (await call("/auth/login", "POST", { email: mail, password, audience: "partner" }, "")).body.accessToken; await setBeta(partnerId, true, { type: "system" }); key = randomUUID();
+  [{ id: browserId }] = await sql(`INSERT INTO sigma_browsers (partner_id, token_hash, origin, computer, state, paired_at, last_seen_at) VALUES (:p, :h, 'https://sigma.example.test', 'PC', 'conectado', now(), now()) RETURNING id`, { p: partnerId, h: sha256(key) });
+});
+after(async () => { await sql(`DELETE FROM platform_settings WHERE key='revenda_beta'`); server?.close(); server?.closeAllConnections(); await sequelize.close(); });
+beforeEach(async () => { await sql(`DELETE FROM sigma_operations WHERE partner_id=:p`, { p: partnerId }); await beat(); });
+
+test("renovar exige confirmação, registra quem pediu e só conclui com o vencimento conferido", async () => {
+  assert.equal((await renew({ confirm: false })).status, 400); const { body: op } = await renew(); assert.equal(op.status, "queued"); assert.equal(op.target, "ana01");
+  assert.deepEqual(await beat(), { id: op.id, kind: "renovar", params: { username: "ana01" } }); assert.equal(await beat(), null);
+  await answer(op.id, { ok: true, renewed: { username: "ana01", before: 100, until: 200 } }); const done = await get(op.id); assert.equal(done.status, "done"); assert.equal(done.by, "Ana Admin"); assert.deepEqual(done.summary, { before: 100, until: 200 });
+  const logs = await sql(`SELECT action, result, metadata FROM audit_logs WHERE entity_id=:id ORDER BY created_at`, { id: op.id }); assert.deepEqual(logs.map((l) => [l.action, l.result, l.metadata.target]), [["sigma_browser.renovar", "success", "ana01"], ["sigma_browser.renovar.result", "success", "ana01"]]);
+});
+test("não renova duas vezes: mesmo pedido, outro em andamento e logo depois de concluir", async () => {
+  const id = randomUUID(); const [a, b] = await Promise.all([renew({ id }), renew({ id })]); assert.equal(a.body.id, id); assert.equal(b.body.id, id); assert.equal((await renew()).body.code, "SIGMA_BUSY"); assert.equal((await renew({ username: "bia02" })).body.code, "SIGMA_BUSY"); assert.equal((await renew({ id, username: "bia02" })).body.code, "SIGMA_BAD_ID");
+  await beat(); await answer(id, { ok: true, renewed: { username: "ana01", before: 100, until: 200 } }); assert.equal((await renew({ id })).body.status, "done"); assert.equal((await renew()).body.code, "SIGMA_RENEW_AGAIN");
+  assert.equal((await renew({ username: "bia02" })).status, 202); await beat(); await sql(`UPDATE sigma_operations SET status='failed' WHERE partner_id=:p AND status='running'`, { p: partnerId }); assert.equal((await renew({ again: true })).status, 202);
+});
+test("sem certeza nunca vira sucesso: cliente trocado, programa que some e resposta que chega depois", async () => {
+  let { body: op } = await renew(); await beat(); await answer(op.id, { ok: true, renewed: { username: "outro", before: 1, until: 2 } }); assert.equal((await get(op.id)).status, "unsure"); assert.match((await renew()).body.message, /não foi confirmada/);
+  ({ body: op } = await renew({ again: true })); await beat(); await sql(`UPDATE sigma_browsers SET last_seen_at=now()-interval '2 minutes' WHERE id=:id`, { id: browserId }); const lost = await get(op.id); assert.equal(lost.status, "unsure"); assert.match(lost.reason, /Confira no Sigma/);
+  await answer(op.id, { ok: true, renewed: { username: "ana01", before: 100, until: 200 } }); assert.equal((await get(op.id)).status, "done"); await answer(op.id, { ok: false, reason: "atrasada" }); assert.equal((await get(op.id)).status, "done");
+});
+test("teste: lista, cria, e a senha não fica no banco nem na auditoria", async () => {
+  const ask = (b) => call(`${at}/operacoes`, "POST", { id: randomUUID(), ...b }); let { body: op } = await ask({ kind: "testes" }); await beat(); await answer(op.id, { ok: true, tests: [{ id: "T1", name: "TESTE", server: "A" }] }); assert.equal((await get(op.id)).result.tests.length, 1);
+  ({ body: op } = await ask({ kind: "teste", packageId: "T1", label: "TESTE", confirm: true })); assert.deepEqual((await beat()).params, { packageId: "T1" }); await answer(op.id, { ok: true, trial: { username: "t1", password: "segredo-do-teste", until: 300, package: "TESTE" } });
+  const r = await get(op.id); assert.equal(r.result.trial.password, "segredo-do-teste"); assert.equal(r.summary.username, "t1"); const saved = JSON.stringify([await sql(`SELECT * FROM sigma_operations`), await sql(`SELECT * FROM audit_logs WHERE entity_id=:id`, { id: op.id })]); assert.doesNotMatch(saved, /segredo-do-teste/);
+});

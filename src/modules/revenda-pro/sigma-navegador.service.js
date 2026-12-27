@@ -4,9 +4,11 @@
  *
  *   ligar: a tela gera um código de uso único (10 min) → o programa troca por uma chave própria, da qual só guardamos o hash;
  *   pedir: a tela cria a operação com um id dela → o mesmo id é sempre a mesma operação; só uma aberta de cada tipo por vez;
- *   terminar: só "done" quando o programa leu a resposta do painel. Programa que some no meio vira "failed", nunca sucesso.
+ *   terminar: só "done" quando o programa conferiu no painel. Consulta que se perde vira "failed"; alteração que se perde vira "unsure"
+ *   (pode ter acontecido) e nunca é repetida sozinha. Renovar o mesmo cliente de novo em seguida exige uma segunda confirmação.
  *
- * A lista de clientes lida fica só na memória deste processo por 15 minutos. No banco ficam os números e quem pediu.
+ * A lista de clientes lida fica só na memória deste processo por 15 minutos. No banco ficam os números e quem pediu; nas alterações, também o
+ * usuário do cliente e o vencimento. A senha de um teste criado só passa pela memória.
  */
 import { randomInt } from "node:crypto";
 import { QueryTypes } from "sequelize";
@@ -17,9 +19,12 @@ import { AppError } from "../../shared/errors.js";
 import { featureOn } from "../features/features.service.js";
 
 export const FEATURE = "sigma-navegador";
-export const KINDS = ["clientes"];
+/** changes: mexe no Sigma. */
+const KIND = { clientes: {}, testes: {}, renovar: { changes: true }, teste: { changes: true } };
+const CHANGES = Object.keys(KIND).filter((k) => KIND[k].changes);
+const AGAIN_MIN = 30;
 export const STATES = ["abrindo", "login", "conectado", "parado"];
-const PAIR_MIN = 10; const ALIVE_S = 25; const QUEUE_S = 120; const RUN_S = 240; const KEEP_MS = 15 * 60_000;
+const PAIR_MIN = 10; const ALIVE_S = 25; const QUEUE_S = 120; const RUN_S = 360; const KEEP_MS = 15 * 60_000;
 const LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // sem 0/O, 1/I/L
 const q = (sql, replacements = {}, transaction) => sequelize.query(sql, { replacements, transaction, type: QueryTypes.SELECT });
 const results = new Map(); // id da operação → { at, data }
@@ -27,15 +32,16 @@ function keep(id, data) { for (const [k, v] of results) if (v.at < Date.now() - 
 const kept = (id) => { const r = results.get(id); return r && r.at > Date.now() - KEEP_MS ? r.data : null; };
 const gone = () => new AppError(401, "SIGMA_BROWSER_OFF", "Este computador foi desligado do Revenda Pro. Gere um código novo em Painéis → Sigma no navegador.");
 
-const OP = `id, kind, status, reason, summary, actor_name AS "by", created_at AS "createdAt", finished_at AS "finishedAt"`;
+const OP = `id, kind, target, status, reason, summary, actor_name AS "by", created_at AS "createdAt", finished_at AS "finishedAt"`;
 const current = async (partnerId, transaction) => (await q(`SELECT id, origin, computer, state, state_text AS "stateText", last_seen_at AS "lastSeenAt", paired_at AS "pairedAt",
   COALESCE(last_seen_at > now() - make_interval(secs => :alive), false) AS alive FROM sigma_browsers WHERE partner_id=:partnerId AND revoked_at IS NULL AND token_hash IS NOT NULL ORDER BY paired_at DESC LIMIT 1`, { partnerId, alive: ALIVE_S }, transaction))[0] || null;
 
 /** Pedido que ninguém pegou, ou programa que sumiu no meio: termina como falha, com o motivo. */
 async function closeLost(partnerId) {
-  await q(`UPDATE sigma_operations o SET status='failed', finished_at=now(), reason=CASE WHEN o.status='queued' THEN 'O programa do Sigma não pegou o pedido a tempo.' ELSE 'O programa do Sigma parou antes de responder.' END
+  await q(`UPDATE sigma_operations o SET status=CASE WHEN o.status='running' AND o.kind IN (:changes) THEN 'unsure' ELSE 'failed' END, finished_at=now(), reason=CASE WHEN o.status='queued' THEN 'O programa do Sigma não pegou o pedido a tempo. Nada foi feito.'
+      WHEN o.kind IN (:changes) THEN 'O programa do Sigma parou antes de confirmar. Confira no Sigma antes de tentar de novo.' ELSE 'O programa do Sigma parou antes de responder.' END
     FROM sigma_browsers b WHERE b.id=o.browser_id AND o.partner_id=:partnerId AND ((o.status='queued' AND o.created_at < now() - make_interval(secs => :queue))
-      OR (o.status='running' AND (o.started_at < now() - make_interval(secs => :run) OR b.last_seen_at < now() - make_interval(secs => 60) OR b.revoked_at IS NOT NULL))) RETURNING o.id`, { partnerId, queue: QUEUE_S, run: RUN_S });
+      OR (o.status='running' AND (o.started_at < now() - make_interval(secs => :run) OR b.last_seen_at < now() - make_interval(secs => 60) OR b.revoked_at IS NOT NULL))) RETURNING o.id`, { partnerId, queue: QUEUE_S, run: RUN_S, changes: CHANGES });
 }
 
 /* ---------- tela ---------- */
@@ -59,22 +65,28 @@ export async function disconnect(partnerId, actor) {
   if (rows.length) await audit({ actor, action: "sigma_browser.disconnect", entityType: "partner", entityId: partnerId, metadata: { browsers: rows.length } });
   return { ok: true };
 }
-export async function requestOperation(partnerId, { id, kind }, actor) {
+export async function requestOperation(partnerId, { id, kind, username = null, packageId = null, label = null, again = false }, actor) {
+  const target = username || label; const params = username ? { username } : packageId ? { packageId } : {};
   await closeLost(partnerId);
-  const again = async () => (await q(`SELECT ${OP}, partner_id AS "partnerId" FROM sigma_operations WHERE id=:id`, { id }))[0];
-  const same = await again();
-  if (same) { if (same.partnerId !== partnerId || same.kind !== kind) throw new AppError(409, "SIGMA_BAD_ID", "Este pedido já foi usado. Tente de novo."); const { partnerId: _p, ...op } = same; return op; }
+  const existing = async () => (await q(`SELECT ${OP}, partner_id AS "partnerId" FROM sigma_operations WHERE id=:id`, { id }))[0];
+  const same = await existing();
+  if (same) { if (same.partnerId !== partnerId || same.kind !== kind || (target || null) !== same.target) throw new AppError(409, "SIGMA_BAD_ID", "Este pedido já foi usado. Tente de novo."); const { partnerId: _p, ...op } = same; return op; }
   const b = await current(partnerId);
   if (!b?.alive) throw new AppError(409, "SIGMA_BROWSER_OFFLINE", "O programa do Sigma não está aberto no computador. Abra e tente de novo.");
   if (b.state !== "conectado") throw new AppError(409, "SIGMA_BROWSER_LOGIN", b.stateText || "O Sigma ainda não está conectado. Faça o login na janela dele.");
-  const [made] = await q(`INSERT INTO sigma_operations (id, partner_id, browser_id, kind, actor_id, actor_name) VALUES (:id, :partnerId, :browserId, :kind, :actorId, :actorName) ON CONFLICT DO NOTHING RETURNING ${OP}`,
-    { id, partnerId, browserId: b.id, kind, actorId: actor?.id ? String(actor.id) : null, actorName: String(actor?.name || "").slice(0, 160) || null });
+  if (kind === "renovar" && !again) {
+    const [last] = await q(`SELECT status FROM sigma_operations WHERE partner_id=:partnerId AND kind='renovar' AND target=:target AND ((status='done' AND created_at > now() - make_interval(mins => :min)) OR (status='unsure' AND created_at > now() - interval '24 hours')) ORDER BY created_at DESC LIMIT 1`, { partnerId, target, min: AGAIN_MIN });
+    if (last) throw new AppError(409, "SIGMA_RENEW_AGAIN", last.status === "unsure" ? "A última renovação deste cliente não foi confirmada. Confira no Sigma se ela aconteceu." : "Este cliente acabou de ser renovado por aqui.");
+  }
+  const [made] = await q(`INSERT INTO sigma_operations (id, partner_id, browser_id, kind, target, params, actor_id, actor_name) VALUES (:id, :partnerId, :browserId, :kind, :target, CAST(:params AS jsonb), :actorId, :actorName) ON CONFLICT DO NOTHING RETURNING ${OP}`,
+    { id, partnerId, browserId: b.id, kind, target, params: JSON.stringify(params), actorId: actor?.id ? String(actor.id) : null, actorName: String(actor?.name || "").slice(0, 160) || null });
   if (!made) { // clique duplo com o mesmo id, ou outra consulta igual já aberta: acompanha a que existe
     const [open] = await q(`SELECT ${OP} FROM sigma_operations WHERE partner_id=:partnerId AND (id=:id OR (browser_id=:browserId AND kind=:kind AND status IN ('queued','running'))) LIMIT 1`, { id, partnerId, browserId: b.id, kind });
-    if (open) return open;
+    if (open && (open.id === id || (open.target === (target || null) && !KIND[kind].changes))) return open;
+    if (open) throw new AppError(409, "SIGMA_BUSY", "Já há um pedido deste tipo em andamento. Espere ele terminar."); // alteração: nunca confunde um cliente com outro
     throw new AppError(409, "SIGMA_BUSY", "Outro pedido acabou de terminar. Tente de novo.");
   }
-  await audit({ actor, action: `sigma_browser.${kind}`, entityType: "sigma_operation", entityId: id, metadata: { host: new URL(b.origin).host } });
+  await audit({ actor, action: `sigma_browser.${kind}`, entityType: "sigma_operation", entityId: id, metadata: { host: new URL(b.origin).host, ...(target ? { target } : {}) } });
   return made;
 }
 export async function operation(partnerId, id) {
@@ -117,16 +129,31 @@ export async function beat(b, { state, text }) {
   if (state !== "conectado") return { operation: null };
   await closeLost(b.partnerId);
   const [op] = await q(`UPDATE sigma_operations SET status='running', started_at=now() WHERE id=(SELECT id FROM sigma_operations WHERE browser_id=:id AND status='queued' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-    AND NOT EXISTS (SELECT 1 FROM sigma_operations WHERE browser_id=:id AND status='running') RETURNING id, kind`, { id: b.id });
+    AND NOT EXISTS (SELECT 1 FROM sigma_operations WHERE browser_id=:id AND status='running') RETURNING id, kind, params`, { id: b.id });
   return { operation: op || null };
 }
-export async function finish(b, id, { ok, reason, total, parts: count = 0 }) {
-  const got = parts.get(id)?.list || []; parts.delete(id); const clients = Array.from({ length: count }, (_, i) => got[i]);
-  if (ok && clients.some((x) => !x)) { ok = false; reason = "A lista chegou incompleta ao Revenda Pro. Consulte de novo."; }
-  const summary = ok ? { read: clients.flat().length, total: total ?? null } : {};
-  const [op] = await q(`UPDATE sigma_operations SET status=:status, reason=:reason, summary=CAST(:summary AS jsonb), finished_at=now() WHERE id=:id AND browser_id=:browserId AND status='running' RETURNING id`,
-    { id, browserId: b.id, status: ok ? "done" : "failed", reason: ok ? null : reason || "O programa não informou o motivo.", summary: JSON.stringify(summary) });
-  if (!op) return { ok: true, ignored: true }; // resposta repetida, ou que chegou depois de o pedido já ter sido encerrado
-  if (ok) keep(id, { clients: clients.flat(), total: total ?? null, readAt: new Date().toISOString() });
+/** Confere o resultado com o que foi pedido e devolve { status, reason, summary, data }. */
+function outcome(op, { ok, reason, unsure, total, parts: count, tests, renewed, trial }, got) {
+  const lost = (why) => ({ status: KIND[op.kind].changes ? "unsure" : "failed", reason: why, summary: {} });
+  if (!ok) return { status: unsure && KIND[op.kind].changes ? "unsure" : "failed", reason: reason || "O programa não informou o motivo.", summary: {} };
+  if (op.kind === "clientes" && count != null) {
+    const list = Array.from({ length: count }, (_, i) => got[i]); if (list.some((x) => !x)) return lost("A lista chegou incompleta ao Revenda Pro. Consulte de novo.");
+    const clients = list.flat(); return { status: "done", summary: { read: clients.length, total: total ?? null }, data: { clients, total: total ?? null } };
+  }
+  if (op.kind === "testes" && tests) return { status: "done", summary: { read: tests.length }, data: { tests } };
+  if (op.kind === "renovar" && renewed?.username === op.target && renewed.until > renewed.before) return { status: "done", summary: { before: renewed.before, until: renewed.until }, data: { renewed } };
+  if (op.kind === "teste" && trial) return { status: "done", summary: { username: trial.username, until: trial.until }, data: { trial } };
+  return lost("O programa mandou um resultado que não combina com o pedido. Confira no Sigma.");
+}
+export async function finish(b, id, body) {
+  const got = parts.get(id)?.list || []; parts.delete(id);
+  const [op] = await q(`SELECT kind, target, actor_id AS "actorId", actor_name AS "actorName" FROM sigma_operations WHERE id=:id AND browser_id=:browserId`, { id, browserId: b.id });
+  if (!op) return { ok: true, ignored: true };
+  const r = outcome(op, body, got);
+  // "unsure" ainda aceita a resposta: o programa pode ter voltado depois de uma queda, com a conferência feita.
+  const [saved] = await q(`UPDATE sigma_operations SET status=:status, reason=:reason, summary=CAST(:summary AS jsonb), finished_at=now() WHERE id=:id AND status IN ('running','unsure') RETURNING id`, { id, status: r.status, reason: r.reason || null, summary: JSON.stringify(r.summary) });
+  if (!saved) return { ok: true, ignored: true }; // resposta repetida, ou que chegou depois de o pedido já ter sido encerrado
+  if (r.data) keep(id, { ...r.data, readAt: new Date().toISOString() });
+  if (KIND[op.kind].changes) await audit({ actor: { type: "partner", id: op.actorId, name: op.actorName, partnerId: b.partnerId }, action: `sigma_browser.${op.kind}.result`, entityType: "sigma_operation", entityId: id, result: r.status === "done" ? "success" : "failure", metadata: { target: op.target, status: r.status, ...(r.reason ? { reason: r.reason } : {}), ...r.summary } });
   return { ok: true };
 }

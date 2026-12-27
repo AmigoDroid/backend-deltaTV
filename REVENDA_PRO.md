@@ -142,14 +142,17 @@ Precisa do Node 22 ou mais novo e do Google Chrome (ou Edge, com `--edge`). Na p
 ```
 node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma            # entra e mostra o diagnóstico
 node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --mapa     # também anota as telas que você abrir
+node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --ensaio USUARIO # ensaia renovar e criar teste, sem enviar
 node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --esquecer # apaga a sessão deste computador
 ```
 **Ligado ao Revenda Pro** (novidade `sigma-navegador`, começa em beta): em Painéis → Sigma no navegador, gere o comando e rode no computador. Nas próximas vezes basta `--conectar`, sem o código.
 - **Consultas:** o programa abre a tela de clientes e lê a resposta que a própria tela recebeu. Senha, telefone e link da lista não saem do computador. A lista fica 15 minutos na memória do servidor; no banco ficam os números, quem pediu e o resultado. Com mais de um processo do backend, a lista só aparece no processo que a recebeu.
 - **Sem repetição:** o mesmo pedido é um só, e há uma consulta aberta por vez. Programa que some no meio termina como falha.
-- **Só leitura:** esta versão barra, na janela do programa, todo pedido que mudaria o Sigma. Para trabalhar no Sigma, use o Chrome normal.
+- **Renovar e criar teste:** pela interface (Ações → Renovar; botões de Teste Rápido). O navegador barra toda gravação e libera uma só, com o cliente e o pacote esperados. Sucesso é o vencimento novo, ou o teste novo, lido de volta na lista.
+- **"Confira no Sigma" (`unsure`):** o pedido saiu e não deu para confirmar. Nunca é repetido sozinho; renovar de novo pede uma segunda confirmação. Se a conexão cair sem nenhum byte de resposta, o próprio Chrome pode reenviar o pedido: compare o vencimento de antes e o de depois no histórico.
+- **Janela do programa:** não serve para trabalhar no Sigma, porque as gravações da pessoa são barradas. Use o Chrome normal.
 - **Banco:** migração `20270122000038-sigma-browser` (duas tabelas novas).
-- **Testes:** `tests/integration/sigma-navegador.test.js`.
+- **Testes:** `tests/integration/sigma-navegador*.test.js` e `tests/unit/sigma-operacoes.test.js` (painel simulado em `fake-sigma-tela.js`).
 - **Mapa:** durante ele, o navegador barra todo pedido que não seja leitura. O arquivo `sigma-mapa-*.json` sai sem senha, sessão, endereço e conteúdo de tabelas; leia antes de mandar.
 - **CAP:** roda sozinho na página. Se recusar o navegador automatizado, o programa para e diz o motivo. O navegador não se disfarça.
 - **403 antes do login:** é bloqueio do servidor ou da Cloudflare do Sigma, não do CAP. Na VPS, a tela agora mostra `PANEL_BLOCKED` em vez de “captcha” ou “endereço incompatível”.
