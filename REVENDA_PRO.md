@@ -145,6 +145,12 @@ node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --mapa     #
 node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --ensaio USUARIO # ensaia renovar e criar teste, sem enviar
 node src/modules/revenda-pro/sigma-local/index.js https://seu-sigma --esquecer # apaga a sessão deste computador
 ```
+**Direto da página (sem programa):** a tela Painéis → Sigma no navegador entra com URL, usuário e senha e faz tudo pelo navegador da pessoa (`src/sigma-direct.js`, no revenda-DeltaTV). O servidor só guarda quem pediu, barra repetição e recebe o resultado.
+
+- **Pedidos (`kind`):** consultas `clientes`, `testes` e `pacotes`; mudanças `renovar`, `teste`, `criar`, `editar` (nome, WhatsApp e observação), `bloquear` (`on`: bloqueia ou libera) e `apagar`. Toda mudança exige `confirm: true`.
+- **Conferência:** cada mudança relê o cliente no Sigma. Sem confirmação, fica `unsure` e não é repetida sozinha.
+- **Dados pessoais:** nome, WhatsApp e observação ficam em `params` só até o pedido terminar. A senha do cliente criado fica 15 minutos na memória.
+
 **Ligado ao Revenda Pro** (novidade `sigma-navegador`, começa em beta): em Painéis → Sigma no navegador, gere o comando e rode no computador. Nas próximas vezes basta `--conectar`, sem o código.
 - **Consultas:** o programa abre a tela de clientes e lê a resposta que a própria tela recebeu. Senha, telefone e link da lista não saem do computador. A lista fica 15 minutos na memória do servidor; no banco ficam os números, quem pediu e o resultado. Com mais de um processo do backend, a lista só aparece no processo que a recebeu.
 - **Sem repetição:** o mesmo pedido é um só, e há uma consulta aberta por vez. Programa que some no meio termina como falha.

@@ -8,7 +8,8 @@
  *   (pode ter acontecido) e nunca é repetida sozinha. Renovar o mesmo cliente de novo em seguida exige uma segunda confirmação.
  *
  * A lista de clientes lida fica só na memória deste processo por 15 minutos. No banco ficam os números e quem pediu; nas alterações, também o
- * usuário do cliente e o vencimento. A senha de um teste criado só passa pela memória.
+ * usuário do cliente e o vencimento. A senha de um acesso criado só passa pela memória, e nome, telefone e observação ficam no pedido só
+ * até ele terminar.
  */
 import { randomInt } from "node:crypto";
 import { QueryTypes } from "sequelize";
@@ -20,7 +21,7 @@ import { featureOn } from "../features/features.service.js";
 
 export const FEATURE = "sigma-navegador";
 /** changes: mexe no Sigma. */
-const KIND = { clientes: {}, testes: {}, renovar: { changes: true }, teste: { changes: true } };
+const KIND = { clientes: {}, testes: {}, pacotes: {}, renovar: { changes: true }, teste: { changes: true }, criar: { changes: true }, editar: { changes: true }, bloquear: { changes: true }, apagar: { changes: true } };
 const CHANGES = Object.keys(KIND).filter((k) => KIND[k].changes);
 const AGAIN_MIN = 30;
 export const STATES = ["abrindo", "login", "conectado", "parado"];
@@ -28,7 +29,18 @@ const PAIR_MIN = 10; const ALIVE_S = 25; const QUEUE_S = 120; const RUN_S = 360;
 const LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // sem 0/O, 1/I/L
 const q = (sql, replacements = {}, transaction) => sequelize.query(sql, { replacements, transaction, type: QueryTypes.SELECT });
 const results = new Map(); // id da operação → { at, data }
-function keep(id, data) { for (const [k, v] of results) if (v.at < Date.now() - KEEP_MS) results.delete(k); results.set(id, { at: Date.now(), data }); }
+function keep(id, data, partnerId) { for (const [k, v] of results) if (v.at < Date.now() - KEEP_MS) results.delete(k); results.set(id, { at: Date.now(), data, partnerId }); }
+/** Depois de uma mudança conferida, a lista já lida acompanha, sem consultar o Sigma inteiro de novo. */
+function follow(partnerId, op, created) {
+  const p = op.params || {}; const each = (fn) => (c) => (c.username === op.target ? fn(c) : c);
+  for (const { data, partnerId: owner } of results.values()) {
+    if (owner !== partnerId || !data.clients) continue;
+    if (op.kind === "apagar") data.clients = data.clients.filter((c) => c.username !== op.target);
+    if (op.kind === "bloquear") data.clients = data.clients.map(each((c) => ({ ...c, status: p.on ? "INACTIVE" : "ACTIVE" })));
+    if (op.kind === "editar" && p.patch?.name !== undefined) data.clients = data.clients.map(each((c) => ({ ...c, name: p.patch.name })));
+    if (op.kind === "criar") data.clients = [...data.clients.filter((c) => c.username !== op.target), { username: created.username, name: p.name || "", until: created.until, status: "ACTIVE", trial: false, package: created.package, server: created.server, screens: created.screens }];
+  }
+}
 const kept = (id) => { const r = results.get(id); return r && r.at > Date.now() - KEEP_MS ? r.data : null; };
 const gone = () => new AppError(401, "SIGMA_BROWSER_OFF", "Este computador foi desligado do Revenda Pro. Gere um código novo em Painéis → Sigma no navegador.");
 
@@ -38,7 +50,7 @@ const current = async (partnerId, transaction) => (await q(`SELECT id, origin, c
 
 /** Pedido que ninguém pegou, ou programa que sumiu no meio: termina como falha, com o motivo. */
 async function closeLost(partnerId) {
-  await q(`UPDATE sigma_operations o SET status=CASE WHEN o.status='running' AND o.kind IN (:changes) THEN 'unsure' ELSE 'failed' END, finished_at=now(), reason=CASE WHEN o.status='queued' THEN 'O programa do Sigma não pegou o pedido a tempo. Nada foi feito.'
+  await q(`UPDATE sigma_operations o SET status=CASE WHEN o.status='running' AND o.kind IN (:changes) THEN 'unsure' ELSE 'failed' END, finished_at=now(), params='{}', reason=CASE WHEN o.status='queued' THEN 'O programa do Sigma não pegou o pedido a tempo. Nada foi feito.'
       WHEN o.kind IN (:changes) THEN 'O programa do Sigma parou antes de confirmar. Confira no Sigma antes de tentar de novo.' ELSE 'O programa do Sigma parou antes de responder.' END
     FROM sigma_browsers b WHERE b.id=o.browser_id AND o.partner_id=:partnerId AND ((o.status='queued' AND o.created_at < now() - make_interval(secs => :queue))
       OR (o.status='running' AND (o.started_at < now() - make_interval(secs => :run) OR b.last_seen_at < now() - make_interval(secs => 60) OR b.revoked_at IS NOT NULL))) RETURNING o.id`, { partnerId, queue: QUEUE_S, run: RUN_S, changes: CHANGES });
@@ -65,8 +77,8 @@ export async function disconnect(partnerId, actor) {
   if (rows.length) await audit({ actor, action: "sigma_browser.disconnect", entityType: "partner", entityId: partnerId, metadata: { browsers: rows.length } });
   return { ok: true };
 }
-export async function requestOperation(partnerId, { id, kind, username = null, packageId = null, label = null, again = false }, actor) {
-  const target = username || label; const params = username ? { username } : packageId ? { packageId } : {};
+export async function requestOperation(partnerId, { id, kind, username = null, packageId = null, label = null, again = false, data = null }, actor) {
+  const target = username || label; const params = { ...(username ? { username } : {}), ...(packageId ? { packageId } : {}), ...(data || {}) };
   await closeLost(partnerId);
   const existing = async () => (await q(`SELECT ${OP}, partner_id AS "partnerId" FROM sigma_operations WHERE id=:id`, { id }))[0];
   const same = await existing();
@@ -133,7 +145,7 @@ export async function beat(b, { state, text }) {
   return { operation: op || null };
 }
 /** Confere o resultado com o que foi pedido e devolve { status, reason, summary, data }. */
-function outcome(op, { ok, reason, unsure, total, parts: count, tests, renewed, trial }, got) {
+function outcome(op, { ok, reason, unsure, total, parts: count, tests, packages, renewed, trial, created, changed }, got) {
   const lost = (why) => ({ status: KIND[op.kind].changes ? "unsure" : "failed", reason: why, summary: {} });
   if (!ok) return { status: unsure && KIND[op.kind].changes ? "unsure" : "failed", reason: reason || "O programa não informou o motivo.", summary: {} };
   if (op.kind === "clientes" && count != null) {
@@ -141,19 +153,23 @@ function outcome(op, { ok, reason, unsure, total, parts: count, tests, renewed, 
     const clients = list.flat(); return { status: "done", summary: { read: clients.length, total: total ?? null }, data: { clients, total: total ?? null } };
   }
   if (op.kind === "testes" && tests) return { status: "done", summary: { read: tests.length }, data: { tests } };
+  if (op.kind === "pacotes" && packages) return { status: "done", summary: { read: packages.length }, data: { packages } };
   if (op.kind === "renovar" && renewed?.username === op.target && renewed.until > renewed.before) return { status: "done", summary: { before: renewed.before, until: renewed.until }, data: { renewed } };
   if (op.kind === "teste" && trial) return { status: "done", summary: { username: trial.username, until: trial.until }, data: { trial } };
+  if (op.kind === "criar" && created?.username === op.target) return { status: "done", summary: { username: created.username, until: created.until }, data: { created } };
+  if (["editar", "bloquear", "apagar"].includes(op.kind) && changed?.username === op.target) return { status: "done", summary: op.kind === "bloquear" ? { on: !!op.params?.on } : {}, data: null };
   return lost("O programa mandou um resultado que não combina com o pedido. Confira no Sigma.");
 }
 export async function finish(b, id, body) {
   const got = parts.get(id)?.list || []; parts.delete(id);
-  const [op] = await q(`SELECT kind, target, actor_id AS "actorId", actor_name AS "actorName" FROM sigma_operations WHERE id=:id AND browser_id=:browserId`, { id, browserId: b.id });
+  const [op] = await q(`SELECT kind, target, params, actor_id AS "actorId", actor_name AS "actorName" FROM sigma_operations WHERE id=:id AND browser_id=:browserId`, { id, browserId: b.id });
   if (!op) return { ok: true, ignored: true };
   const r = outcome(op, body, got);
   // "unsure" ainda aceita a resposta: o programa pode ter voltado depois de uma queda, com a conferência feita.
-  const [saved] = await q(`UPDATE sigma_operations SET status=:status, reason=:reason, summary=CAST(:summary AS jsonb), finished_at=now() WHERE id=:id AND status IN ('running','unsure') RETURNING id`, { id, status: r.status, reason: r.reason || null, summary: JSON.stringify(r.summary) });
+  const [saved] = await q(`UPDATE sigma_operations SET status=:status, reason=:reason, summary=CAST(:summary AS jsonb), params='{}', finished_at=now() WHERE id=:id AND status IN ('running','unsure') RETURNING id`, { id, status: r.status, reason: r.reason || null, summary: JSON.stringify(r.summary) });
   if (!saved) return { ok: true, ignored: true }; // resposta repetida, ou que chegou depois de o pedido já ter sido encerrado
-  if (r.data) keep(id, { ...r.data, readAt: new Date().toISOString() });
+  if (r.data) keep(id, { ...r.data, readAt: new Date().toISOString() }, b.partnerId);
+  if (r.status === "done" && KIND[op.kind].changes) follow(b.partnerId, op, r.data?.created);
   if (KIND[op.kind].changes) await audit({ actor: { type: "partner", id: op.actorId, name: op.actorName, partnerId: b.partnerId }, action: `sigma_browser.${op.kind}.result`, entityType: "sigma_operation", entityId: id, result: r.status === "done" ? "success" : "failure", metadata: { target: op.target, status: r.status, ...(r.reason ? { reason: r.reason } : {}), ...r.summary } });
   return { ok: true };
 }

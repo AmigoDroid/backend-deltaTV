@@ -13,6 +13,7 @@ import * as svc from "./sigma-navegador.service.js";
 const noStore = (res) => res.set("Cache-Control", "no-store");
 const opId = z.object({ id: z.string().uuid() });
 const text = (n) => z.string().trim().max(n);
+const username = z.string().trim().min(1).max(128);
 const origin = z.string().max(300).refine((v) => { try { const u = new URL(v); return u.origin === v && (u.protocol === "https:" || (env.allowPrivateSources && u.protocol === "http:")); } catch { return false; } }, "Endereço inválido.");
 
 export const sigmaPrograma = Router();
@@ -26,6 +27,9 @@ sigmaPrograma.post("/operacoes/:id/partes", validate({ params: opId, body: z.obj
 sigmaPrograma.post("/operacoes/:id", validate({ params: opId, body: z.union([
   z.object({ ok: z.literal(true), tests: z.array(z.object({ id: text(80), name: text(160), server: text(160) }).strict()).max(200) }).strict(),
   z.object({ ok: z.literal(true), renewed: z.object({ username: text(128), before: z.number().int(), until: z.number().int() }).strict() }).strict(),
+  z.object({ ok: z.literal(true), created: z.object({ username: text(128), password: text(128), until: z.number().int().nullable(), package: text(160), server: text(160), screens: z.number().int().min(0).max(999) }).strict() }).strict(),
+  z.object({ ok: z.literal(true), packages: z.array(z.object({ id: text(80), name: text(160), server: text(160), screens: z.number().int().min(0).max(999), credits: z.number().min(0).nullable() }).strict()).max(500) }).strict(),
+  z.object({ ok: z.literal(true), changed: z.object({ username: text(128) }).strict() }).strict(),
   z.object({ ok: z.literal(true), trial: z.object({ username: text(128), password: text(128), until: z.number().int().nullable(), package: text(160) }).strict() }).strict(),
   z.object({ ok: z.literal(true), parts: z.number().int().min(0).max(200), total: z.number().int().min(0).nullable() }).strict(),
   z.object({ ok: z.literal(false), reason: text(400), unsure: z.boolean().optional() }).strict()]) }), async (req, res) => noStore(res).json(await svc.finish(req.browser, req.valid.params.id, req.valid.body)));
@@ -37,8 +41,12 @@ sigmaTela.get("/", async (req, res) => noStore(res).json(await svc.overview(req.
 sigmaTela.post("/codigo", panelReadLimiter, async (req, res) => noStore(res).status(201).json(await svc.startPairing(req.user.partnerId, actorOf(req))));
 sigmaTela.delete("/", async (req, res) => noStore(res).json(await svc.disconnect(req.user.partnerId, actorOf(req))));
 sigmaTela.post("/operacoes", panelReadLimiter, validate({ body: z.discriminatedUnion("kind", [
-  z.object({ id: z.string().uuid(), kind: z.enum(["clientes", "testes"]) }).strict(),
+  z.object({ id: z.string().uuid(), kind: z.enum(["clientes", "testes", "pacotes"]) }).strict(),
   // Mexem no Sigma e podem gastar crédito: exigem a confirmação da tela.
   z.object({ id: z.string().uuid(), kind: z.literal("renovar"), username: z.string().trim().min(1).max(128), confirm: z.literal(true), again: z.boolean().default(false) }).strict(),
-  z.object({ id: z.string().uuid(), kind: z.literal("teste"), packageId: z.string().trim().min(1).max(80), label: z.string().trim().min(1).max(128), confirm: z.literal(true) }).strict()]) }), async (req, res) => noStore(res).status(202).json(await svc.requestOperation(req.user.partnerId, req.valid.body, actorOf(req))));
+  z.object({ id: z.string().uuid(), kind: z.literal("teste"), packageId: z.string().trim().min(1).max(80), label: z.string().trim().min(1).max(128), confirm: z.literal(true) }).strict(),
+  z.object({ id: z.string().uuid(), kind: z.literal("criar"), username: z.string().trim().regex(/^[\w.@-]{4,64}$/, "Use de 4 a 64 letras, números, ponto, hífen ou @."), packageId: z.string().trim().min(1).max(80), data: z.object({ name: text(120), phone: text(30), notes: text(500) }).strict(), confirm: z.literal(true) }).strict(),
+  z.object({ id: z.string().uuid(), kind: z.literal("editar"), username, data: z.object({ patch: z.object({ name: text(120).optional(), phone: text(30).optional(), notes: text(500).optional() }).strict().refine((v) => Object.keys(v).length > 0, "Nada para mudar.") }).strict(), confirm: z.literal(true) }).strict(),
+  z.object({ id: z.string().uuid(), kind: z.literal("bloquear"), username, data: z.object({ on: z.boolean() }).strict(), confirm: z.literal(true) }).strict(),
+  z.object({ id: z.string().uuid(), kind: z.literal("apagar"), username, confirm: z.literal(true) }).strict()]) }), async (req, res) => noStore(res).status(202).json(await svc.requestOperation(req.user.partnerId, req.valid.body, actorOf(req))));
 sigmaTela.get("/operacoes/:id", validate({ params: opId }), async (req, res) => noStore(res).json(await svc.operation(req.user.partnerId, req.valid.params.id)));
