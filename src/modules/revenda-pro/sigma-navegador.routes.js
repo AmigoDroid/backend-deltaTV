@@ -7,7 +7,6 @@ import { panelReadLimiter, pairingResolveLimiter } from "../../middleware/securi
 import { actorOf } from "../../shared/audit.js";
 import { AppError } from "../../shared/errors.js";
 import { validate } from "../../shared/validate.js";
-import { requireFeature } from "../features/features.service.js";
 import * as svc from "./sigma-navegador.service.js";
 
 const noStore = (res) => res.set("Cache-Control", "no-store");
@@ -36,7 +35,7 @@ sigmaPrograma.post("/operacoes/:id", validate({ params: opId, body: z.union([
 
 export const sigmaTela = Router();
 const noImpersonation = (req, _res, next) => next(req.impersonator ? new AppError(403, "NO_IMPERSONATION", "Operação não permitida por impersonação.") : undefined);
-sigmaTela.use(requireFeature(svc.FEATURE), noImpersonation);
+sigmaTela.use(async (req, _res, next) => { if (!(await svc.allowed(req.user.partnerId))) throw new AppError(403, "FEATURE_NOT_AVAILABLE", "Esta novidade ainda não está liberada para a sua conta."); next(); }, noImpersonation);
 sigmaTela.get("/", async (req, res) => noStore(res).json(await svc.overview(req.user.partnerId)));
 sigmaTela.post("/codigo", panelReadLimiter, async (req, res) => noStore(res).status(201).json(await svc.startPairing(req.user.partnerId, actorOf(req))));
 // Acesso salvo a pedido da pessoa. Senha só no corpo do pedido e da resposta, nunca no endereço.

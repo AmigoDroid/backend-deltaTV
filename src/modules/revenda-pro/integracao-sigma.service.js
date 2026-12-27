@@ -153,6 +153,18 @@ export async function abrir(partnerId, panelId, actor) {
   await audit({ actor, action: "sigma_panel.abrir_navegador", entityType: "sigma_panel", entityId: panelId, metadata: {} });
   return { modo: "navegador", acesso: { url: cfg.url, username: cfg.username || "", password: cfg.password || "" }, naFila };
 }
+/** Acesso do painel para a tela da própria conta entrar no Sigma por ela, sem PC executor. Fica na auditoria, sem a senha. */
+export async function acesso(partnerId, panelId, actor) {
+  const [panel] = await q(`SELECT enc, status FROM sigma_panels WHERE id=:panelId AND partner_id=:partnerId`, { panelId, partnerId });
+  if (!panel) throw new AppError(404, "NOT_FOUND", "Painel não encontrado.");
+  if (panel.status !== "ativo") throw new AppError(409, "SIGMA_PANEL_INATIVO", "Este painel está inativo.");
+  const cfg = open(panel.enc) || {};
+  if (!cfg.url || !cfg.password) throw new AppError(409, "SIGMA_PANEL_SEM_ACESSO", "Este painel não tem acesso salvo. Edite-o e informe endereço, usuário e senha.");
+  await audit({ actor, action: "sigma_panel.acesso", entityType: "sigma_panel", entityId: panelId, metadata: { host: new URL(cfg.url).host } });
+  return { url: cfg.url, username: cfg.username || "", password: cfg.password };
+}
+export const pegarPago = (partnerId, panelId, { auto }) => fila.take(partnerId, panelId, { auto });
+export const fecharPago = (partnerId, itemId, body) => fila.settleOne(partnerId, itemId, body);
 export async function task(partnerId, id) {
   await closeLost(partnerId);
   const [t] = await q(`SELECT ${TASK} FROM sigma_tasks WHERE id=:id AND partner_id=:partnerId`, { id, partnerId });

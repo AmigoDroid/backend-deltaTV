@@ -20,6 +20,8 @@ import { AppError } from "../../shared/errors.js";
 import { featureOn } from "../features/features.service.js";
 
 export const FEATURE = "sigma-navegador";
+/** Quem tem painéis Sigma cadastrados (integracao-sigma) também usa o navegador: é por ele que o painel funciona sem PC executor. */
+export const allowed = async (partnerId) => (await featureOn(FEATURE, partnerId)) || featureOn("integracao-sigma", partnerId);
 /** changes: mexe no Sigma. */
 const KIND = { clientes: {}, testes: {}, pacotes: {}, renovar: { changes: true }, teste: { changes: true }, criar: { changes: true }, editar: { changes: true }, bloquear: { changes: true }, apagar: { changes: true } };
 const CHANGES = Object.keys(KIND).filter((k) => KIND[k].changes);
@@ -134,7 +136,7 @@ export async function pair({ code, origin, computer }) {
   const token = randomToken();
   const partnerId = await sequelize.transaction(async (t) => {
     const [row] = await q(`SELECT id, partner_id AS "partnerId", created_by AS "createdBy" FROM sigma_browsers WHERE pair_hash=:hash AND pair_expires_at > now() AND revoked_at IS NULL FOR UPDATE`, { hash: sha256(code.toUpperCase()) }, t);
-    if (!row || !(await featureOn(FEATURE, row.partnerId))) throw new AppError(404, "SIGMA_BAD_CODE", "Código inválido ou vencido. Gere outro no Revenda Pro.");
+    if (!row || !(await allowed(row.partnerId))) throw new AppError(404, "SIGMA_BAD_CODE", "Código inválido ou vencido. Gere outro no Revenda Pro.");
     await q(`UPDATE sigma_browsers SET revoked_at=now() WHERE partner_id=:partnerId AND id<>:id AND revoked_at IS NULL RETURNING id`, row, t); // um computador por conta: o novo substitui
     await q(`UPDATE sigma_browsers SET token_hash=:token, pair_hash=NULL, pair_expires_at=NULL, origin=:origin, computer=:computer, state='abrindo', paired_at=now(), last_seen_at=now() WHERE id=:id RETURNING id`, { ...row, token: sha256(token), origin, computer }, t);
     await audit({ actor: { type: "partner", id: row.createdBy, partnerId: row.partnerId }, action: "sigma_browser.connect", entityType: "sigma_browser", entityId: row.id, metadata: { host: new URL(origin).host, computer }, transaction: t });
@@ -145,7 +147,7 @@ export async function pair({ code, origin, computer }) {
 }
 export async function browserOf(token) {
   const [b] = token ? await q(`SELECT id, partner_id AS "partnerId", origin FROM sigma_browsers WHERE token_hash=:hash AND revoked_at IS NULL`, { hash: sha256(token) }) : [];
-  if (!b || !(await featureOn(FEATURE, b.partnerId))) throw gone();
+  if (!b || !(await allowed(b.partnerId))) throw gone();
   return b;
 }
 const parts = new Map(); // id da operação → { at, list: [pedaço 0, pedaço 1...] }

@@ -6,6 +6,9 @@
  *
  * Dinheiro: a licença vale uma vez. Item que parou em 'executando' pode ter sido renovado: vira 'conferir' e não se repete sozinho. Item que
  * parou em 'enviado' com certeza não foi mexido: volta para a fila, até 3 vezes.
+ *
+ * Sem PC executor, quem renova é o navegador da revenda com o painel aberto: pega UM item por vez (take), já com a licença, e responde
+ * (settleOne). Nesse caso task_id fica nulo e a `vez` (attempts) amarra a resposta à licença dada.
  */
 import { QueryTypes } from "sequelize";
 import { sequelize } from "../../db/sequelize.js";
@@ -33,7 +36,7 @@ export async function queuePaid(partnerId, providerId, { renewalId, username, mo
   if (!row) return { status: "manual", reason: "O pagamento não está confirmado." };
   if (row.status === "renovado") return { status: "renewed", already: true, verified: true };
   const reason = p.status !== "ativo" ? `${WAIT}: o painel “${p.name}” está inativo. Ative em Painéis.` : !p.auto || p.cap < 1 ? `${WAIT}: abra Painéis → Sigma e toque em “Renovar pagos agora”.`
-    : p.online ? `${WAIT}: o PC executor vai renovar em instantes.` : `${WAIT}: ligue o PC executor para renovar.`;
+    : p.online ? `${WAIT}: o PC executor vai renovar em instantes.` : `${WAIT}: renova com o Revenda Pro aberto e o Sigma conectado. Abra o painel “${p.name}” para renovar agora.`;
   return { status: "queued", reason };
 }
 
@@ -80,15 +83,43 @@ export async function settle(taskId, { itens = [], motivo = "", recusada = false
       WHERE id=:id AND status=:from RETURNING id`, { id: f.id, status, from: f.status, reason: reason ? String(reason).slice(0, 400) : null, until, back: status === "fila", mins: status === "fila" ? BACK_MIN : 0 });
     if (done.length && status !== "fila") touched.add(f.renewalId);
   }
-  if (!touched.size) return;
+  for (const id of touched) await finish(id);
+}
+
+/** Navegador: pega o próximo pago, já com a licença. `auto`: sem clique; só com a opção ligada e sem PC executor trabalhando. */
+export async function take(partnerId, panelId, { auto = false }) {
+  const [item] = await q(`UPDATE sigma_renewals SET status='executando', task_id=NULL, attempts=attempts+1, updated_at=now() WHERE id=(
+      SELECT f.id FROM sigma_renewals f JOIN sigma_panels s ON s.id=f.panel_id JOIN whatsapp_renewals r ON r.id=f.renewal_id AND r.status='paid'
+       WHERE f.partner_id=:partnerId AND f.panel_id=:panelId AND f.status='fila' AND s.status='ativo'
+         AND (NOT :auto OR (f.next_at <= now() AND s.auto_renovar AND s.cap > 0
+           AND NOT EXISTS (SELECT 1 FROM sigma_workers w WHERE w.partner_id=f.partner_id AND w.revoked_at IS NULL AND w.last_seen_at > now() - interval '60 seconds')))
+       ORDER BY f.next_at, f.created_at LIMIT 1 FOR UPDATE OF f SKIP LOCKED)
+    RETURNING id, attempts AS vez, username, months, to_char(paid_until, 'YYYY-MM-DD') AS "pagoAte", retry AS "conferirAntes"`, { partnerId, panelId, auto });
+  return { item: item || null };
+}
+/** Resposta do navegador para o item que ele pegou. Repetida, ou de uma licença antiga: ignorada. */
+export async function settleOne(partnerId, id, { vez, r, until = null, motivo = "" }) {
+  const back = r === "adiado" && vez < MAX_TRIES; const status = r !== "adiado" ? r : back ? "fila" : "falhou";
+  const reason = r === "renovado" ? null : r === "adiado" && !back ? `Tentei ${MAX_TRIES} vezes. ${motivo}` : motivo || null;
+  const [f] = await q(`UPDATE sigma_renewals SET status=:status, reason=:reason, panel_until=to_timestamp(:until), next_at=now() + make_interval(mins => :mins), updated_at=now()
+    WHERE id=:id AND partner_id=:partnerId AND task_id IS NULL AND attempts=:vez AND (status='executando' OR (status='conferir' AND :r <> 'adiado')) RETURNING renewal_id AS "renewalId"`,
+  { id, partnerId, vez, r, status, reason: reason ? String(reason).slice(0, 400) : null, until: r === "renovado" ? until : null, mins: back ? BACK_MIN : 0 });
+  if (!f) return { ok: true, ignored: true };
+  if (!back) await finish(f.renewalId);
+  return { ok: true };
+}
+async function finish(renewalId) {
   const { finishQueued } = await import("../whatsapp/renew.service.js"); // import tardio: renew.service também usa este arquivo
-  for (const id of touched) await finishQueued(id).catch((e) => console.warn("[sigma] aviso da renovação:", e.message));
+  await finishQueued(renewalId).catch((e) => console.warn("[sigma] aviso da renovação:", e.message));
 }
 
 /** Tarefa já encerrada com item ainda aberto (o servidor caiu entre uma coisa e outra): fecha agora. */
 export async function sweepOrphans() {
   const rows = await q(`SELECT DISTINCT t.id, t.motivo FROM sigma_renewals f JOIN sigma_tasks t ON t.id=f.task_id WHERE f.status IN ('enviado','executando') AND t.finished_at < now() - interval '2 minutes' LIMIT 50`);
   for (const t of rows) await settle(t.id, { motivo: t.motivo || "" });
+  const closed = await q(`UPDATE sigma_renewals SET status='conferir', reason='A página foi fechada no meio desta renovação. Confira no Sigma antes de tentar de novo.', updated_at=now()
+    WHERE status='executando' AND task_id IS NULL AND updated_at < now() - interval '5 minutes' RETURNING renewal_id AS "renewalId"`);
+  for (const f of closed) await finish(f.renewalId);
 }
 
 /** A revenda renovou à mão: o que ainda não começou sai da fila. */

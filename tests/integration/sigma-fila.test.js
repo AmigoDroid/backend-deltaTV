@@ -64,7 +64,7 @@ test("com a opção desligada espera a revenda tocar em Renovar pagos agora", as
 });
 
 test("PC desligado: o pagamento espera e sai quando ele volta", async () => {
-  await sql(`UPDATE sigma_workers SET last_seen_at=now()-interval '1 hour' WHERE partner_id=:partnerId`, { partnerId }); const id = await pagar(); assert.match((await linha(id)).e, /ligue o PC/); assert.equal((await sinal()).itens.length, 1);
+  await sql(`UPDATE sigma_workers SET last_seen_at=now()-interval '1 hour' WHERE partner_id=:partnerId`, { partnerId }); const id = await pagar(); assert.match((await linha(id)).e, /Revenda Pro aberto/); assert.equal((await sinal()).itens.length, 1);
 });
 
 test("login falhou: volta para a fila com espera e, na terceira, chama a revenda", async () => {
@@ -99,6 +99,31 @@ test("a revenda renovou à mão: sai da fila e a licença é negada", async () =
 test("resposta sem licença não conta como renovada", async () => { const id = await pagar(); const t = await sinal(); await fim(t, [{ id: t.itens[0].id, r: "renovado", until: ate }]); assert.notEqual((await linha(id)).s, "renewed"); });
 
 test("executor antigo que não conhece renovar: avisa a revenda", async () => { const id = await pagar(); const t = await sinal(); await fim(t, null, "cancelado", "Atualize o programa."); assert.equal((await linha(id)).s, "failed"); });
+
+const semPc = () => sql(`UPDATE sigma_workers SET last_seen_at=now()-interval '1 hour' WHERE partner_id=:partnerId`, { partnerId });
+const pegar = async (auto) => (await call(`${T}/paineis/${painel.id}/fila/pegar`, "POST", { auto })).body.item;
+const fechar = (item, body) => call(`${T}/fila/${item.id}/resultado`, "POST", { vez: item.vez, ...body });
+
+test("sem PC executor: a página pega só quem pagou, uma vez, e a linha fica renovada", async () => {
+  await semPc(); assert.equal(await pegar(false), null, "ninguém pagou"); const id = await pagar(); const item = await pegar(true);
+  assert.equal(item.username, "ana1"); assert.equal(item.months, 1); assert.equal(await pegar(false), null, "outra aba não pega o mesmo"); assert.equal(await sinal(), null, "nem o executor");
+  assert.equal((await fechar(item, { r: "renovado", until: ate })).status, 200); assert.deepEqual(await linha(id), { s: "renewed", e: null }); assert.equal((await fechar(item, { r: "falhou", motivo: "x" })).body.ignored, true);
+});
+
+test("página sozinha não renova com a opção desligada nem com o PC ligado; o clique renova", async () => {
+  await pagar(); await sinal().then(() => sql(`UPDATE sigma_renewals SET status='fila', task_id=NULL, attempts=0 WHERE partner_id=:partnerId`, { partnerId })); assert.equal(await pegar(true), null, "PC ligado cuida");
+  await semPc(); await call(`${T}/paineis/${painel.id}`, "PATCH", { autoRenovar: false }); assert.equal(await pegar(true), null); assert.ok(await pegar(false));
+});
+
+test("página fechada no meio vira conferir; adiado volta para a fila e desiste na terceira", async () => {
+  await semPc(); const id = await pagar(); const item = await pegar(false); await sql(`UPDATE sigma_renewals SET updated_at=now()-interval '6 minutes' WHERE id=:id`, { id: item.id }); await sweepLost();
+  assert.equal((await linha(id)).s, "manual"); assert.equal(await pegar(false), null); await fechar(item, { r: "renovado", until: ate }); assert.equal((await linha(id)).s, "renewed", "resposta atrasada vale");
+  const b = await pagar(); for (let n = 1; n <= 3; n += 1) { const x = await pegar(false); assert.equal(x.vez, n); await fechar(x, { r: "adiado", motivo: "Sessão venceu." }); if (n < 3) assert.equal(await pegar(true), null, "espera"); } assert.equal((await linha(b)).s, "failed");
+});
+
+test("acesso do painel só para a própria conta", async () => {
+  assert.deepEqual((await call(`${T}/paineis/${painel.id}/acesso`, "POST", {})).body, { url: "https://sigma.example.test", username: "rev", password: "senha-x" }); assert.equal((await call(`${T}/paineis/${randomUUID()}/acesso`, "POST", {})).status, 404); assert.equal((await call(`${T}/paineis/${painel.id}/acesso`, "POST", {}, "")).status, 401);
+});
 
 test("servidor caiu ao fechar a tarefa: o item não fica preso", async () => {
   const id = await pagar(); const t = await sinal(); await licenca(t, t.itens[0].id); await sql(`UPDATE sigma_tasks SET estado='concluido', finished_at=now()-interval '5 minutes' WHERE id=:id`, { id: t.id });
