@@ -53,6 +53,7 @@ import { featuresOf } from "../features/features.service.js";
 import { quoteExtra } from "./extra-panel.service.js";
 import * as banner from "./banner.service.js";
 import { fonemas } from "./banner-fala.js";
+import * as voz from "./banner-voz.js";
 import * as dueSync from "./due-sync.service.js";
 import * as iptvPanels from "./iptv-panel.service.js";
 import { requireFeature } from "../features/features.service.js";
@@ -196,6 +197,9 @@ router.post("/banners/video", bannerLimiter, requireFeature("gerador-video"), va
 });
 // Narração do vídeo: devolve só a pronúncia. A voz é criada no aparelho da revenda.
 router.post("/banners/fala", bannerLimiter, requireFeature("gerador-video"), validate({ body: z.object({ textos: z.array(z.object({ texto: z.string().trim().min(1).max(400), ingles: z.boolean().default(false) }).strict()).min(1).max(16) }).strict() }), async (req, res) => noStore(res).json({ fonemas: await fonemas(req.valid.body.textos) }));
+// Vozes naturais (opcionais: aparecem só se foram instaladas neste servidor)
+router.get("/banners/vozes", bannerLimiter, requireFeature("gerador-video"), (_req, res) => noStore(res).json({ vozes: voz.vozes(), taxa: voz.TAXA }));
+router.post("/banners/voz", bannerLimiter, requireFeature("gerador-video"), validate({ body: z.object({ voz: z.enum(voz.IDS), velocidade: z.number().min(0.85).max(1.3).default(1), partes: z.array(z.object({ texto: z.string().trim().min(1).max(420), ingles: z.boolean().default(false) }).strict()).min(1).max(3) }).strict() }), async (req, res) => noStore(res).type("application/octet-stream").send(await voz.gerarVoz(req.valid.body)));
 router.get("/banners/image/:size/:name", bannerImageLimiter, bannerOn, validate({ params: z.object({ size: z.enum(["w342", "w500", "w780", "w1280"]), name: z.string().regex(/^[A-Za-z0-9_-]{6,60}\.(jpg|png)$/) }) }), async (req, res) => {
   const img = await banner.image(req.valid.params); res.set({ "Content-Type": img.type, "Cache-Control": "private, max-age=86400" }); res.send(img.body);
 });

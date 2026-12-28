@@ -56,3 +56,13 @@ test("narração: devolve a pronúncia, lê nome em inglês com sotaque daqui e 
   assert.equal((await manda(beta, { textos: [] })).status, 400); assert.equal((await manda(beta, { textos: [{ texto: "x".repeat(401) }] })).status, 400); assert.equal((await manda(comum, { textos: [{ texto: "Oi" }] })).status, 403);
   responde = () => ({ results: [filme(1, { title: "Dark", original_title: "Dark", original_language: "de" }), filme(2, { title: "Matrix", original_title: "Matrix", original_language: "en" }), filme(3, { original_title: "Movie 3", original_language: "en" })] }); assert.deepEqual((await beta("/catalog?type=movie&list=alta")).body.data.map((x) => x.ingles), [false, true, false]);
 });
+test("vozes naturais: sem instalar, a lista vem vazia e o site usa as do aparelho; texto é preparado para a leitura", async () => {
+  const { paraVoz, instalada, fechar } = await import("../../src/modules/revenda-pro/banner-voz.js"); const manda = async (quem, body) => { const r = await real(`${base}/api/v1/revenda-pro/banners/voz`, { method: "POST", headers: { Authorization: `Bearer ${quem.tk}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, tipo: r.headers.get("content-type"), body: Buffer.from(await r.arrayBuffer()) }; };
+  const antes = process.env.NARRACAO_DIR; const fala = { voz: "feminina", partes: [{ texto: "Assista agora na Estrela TV." }] };
+  try {
+    process.env.NARRACAO_DIR = "/tmp/narracao-que-nao-existe"; assert.deepEqual((await beta("/vozes")).body.vozes, []); const r = await manda(beta, fala); assert.equal(r.status, 404); assert.equal(JSON.parse(r.body).code ?? JSON.parse(r.body).error?.code, "VOICE_NOT_INSTALLED");
+    assert.equal((await comum("/vozes")).status, 403); assert.equal((await manda(comum, fala)).status, 403); assert.equal((await manda(beta, { ...fala, voz: "outra" })).status, 400); assert.equal((await manda(beta, { ...fala, velocidade: 3 })).status, 400);
+  } finally { if (antes == null) delete process.env.NARRACAO_DIR; else process.env.NARRACAO_DIR = antes; }
+  assert.deepEqual(paraVoz({ texto: "Nota 8,4 do público. J. Souza e o ex-aluno na TV", ingles: false }), { idioma: "pt", texto: "Nota 8 vírgula 4 do público. jota Souza e o ex-aluno na tevê" }); assert.equal(paraVoz({ texto: "Stranger Things.", ingles: true }).idioma, "en"); assert.equal(paraVoz({ texto: "Toy Story 4.", ingles: true }).idioma, "pt");
+  if (instalada()) { const a = await manda(beta, fala); assert.equal(a.status, 200); assert.match(a.tipo, /octet-stream/); assert.ok(a.body.length > 88_200 && a.body.length % 2 === 0); assert.ok((await manda(beta, fala)).body.equals(a.body), "a segunda vez vem do disco"); fechar(); }
+});
