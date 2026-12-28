@@ -1,0 +1,41 @@
+// Gerador de banner: consultas fechadas ao TMDB, com a chave só no servidor.
+import { test, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+if (!process.env.DATABASE_URL_TEST) throw new Error("Use DATABASE_URL_TEST de um banco descartável já migrado.");
+process.env.DATABASE_URL = process.env.DATABASE_URL_TEST; process.env.RATE_LIMIT_DISABLED = "true"; process.env.TMDB_READ_TOKEN = "chave-de-teste-que-nao-pode-vazar-0001";
+const { createApp } = await import("../../src/app.js"); const db = await import("../../src/db/models/index.js"); const { sequelize } = await import("../../src/db/sequelize.js");
+const { hashPassword } = await import("../../src/shared/crypto.js"); const { setBeta } = await import("../../src/modules/features/features.service.js"); const banner = await import("../../src/modules/revenda-pro/banner.service.js"); const { clearTmdbCache } = await import("../../src/modules/settings/tmdb-settings.service.js");
+const password = "Only-for-local-tests-2026!"; let server; let base; let beta; let comum; const real = globalThis.fetch; let pedidos = []; let responde = () => ({ results: [] });
+globalThis.fetch = async (url, opts = {}) => { const u = new URL(url); if (u.hostname !== "api.themoviedb.org") return real(url, opts); pedidos.push({ path: u.pathname.slice(3), q: Object.fromEntries(u.searchParams), auth: opts.headers?.Authorization }); const r = responde(u); return r instanceof Response ? r : Response.json(r); };
+const conta = async (on) => { const s = randomUUID().slice(0, 8); const [[{ id }]] = await sequelize.query(`INSERT INTO partners (name, slug, starts_at, ends_at, kind, distribution_role, panel_plan, revenda_house) VALUES ('R', :s, now() - interval '1 day', now() + interval '60 days', 'reseller', 'master', 'paid', true) RETURNING id`, { replacements: { s: `bn-${s}` } });
+  await db.AdminUser.create({ name: "Dono", email: `bn-${s}@example.test`, passwordHash: await hashPassword(password), role: "partner", partnerId: id }); if (on) await setBeta(id, true, { type: "system" });
+  const tk = (await (await real(`${base}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: `bn-${s}@example.test`, password, audience: "partner" }) })).json()).accessToken;
+  return async (path, auth = tk) => { const r = await real(`${base}/api/v1/revenda-pro/banners${path}`, { headers: auth ? { Authorization: `Bearer ${auth}` } : {} }); return { status: r.status, body: await r.json().catch(() => null) }; }; };
+before(async () => { server = createApp().listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r)); base = `http://127.0.0.1:${server.address().port}`; beta = await conta(true); comum = await conta(false); });
+after(async () => { globalThis.fetch = real; server?.close(); server?.closeAllConnections(); await sequelize.close(); });
+beforeEach(() => { banner.forgetBannerCache(); clearTmdbCache(); process.env.TMDB_READ_TOKEN = "chave-de-teste-que-nao-pode-vazar-0001"; pedidos = []; responde = () => ({ results: [] }); });
+const filme = (id, extra = {}) => ({ id, title: `Filme ${id}`, release_date: "2026-05-01", poster_path: `/poster${id}abc.jpg`, backdrop_path: `/fundo${id}abc.jpg`, vote_average: 8.24, vote_count: 500, ...extra });
+
+test("catálogo: lista pronta em português, sem adulto nem título sem cartaz, e guarda na memória", async () => {
+  responde = () => ({ page: 1, total_pages: 300, results: [filme(1), filme(2, { adult: true }), filme(3, { poster_path: null }), filme(4, { vote_count: 3 })] });
+  const r = await beta("/catalog?type=movie&list=cinema"); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual(r.body.data.map((x) => x.id), [1, 4]); assert.equal(r.body.data[0].rating, 8.2); assert.equal(r.body.data[1].rating, null, "poucos votos: sem nota"); assert.equal(r.body.pages, 20);
+  assert.equal(pedidos[0].path, "movie/now_playing"); assert.equal(pedidos[0].q.region, "BR"); assert.equal(pedidos[0].q.language, "pt-BR"); assert.match(pedidos[0].auth, /^Bearer chave/); await beta("/catalog?type=movie&list=cinema"); assert.equal(pedidos.length, 1); assert.doesNotMatch(JSON.stringify(r.body), /chave-de-teste/);
+});
+test("busca e detalhes: logo em português primeiro, fundo sem texto primeiro e classificação do Brasil", async () => {
+  const img = (n, iso) => ({ file_path: `/${n}xyz12.png`, iso_639_1: iso, width: 800, height: 300, vote_average: 5 });
+  responde = (u) => (u.pathname.includes("search") ? { results: [filme(7, { title: undefined, name: "Série 7", release_date: undefined, first_air_date: "2025-01-02" })] } : { ...filme(7, { title: undefined, name: "Série 7" }), number_of_seasons: 3, genres: [{ name: "Drama" }], overview: "Uma  história.", content_ratings: { results: [{ iso_3166_1: "US", rating: "TV-MA" }, { iso_3166_1: "BR", rating: "16" }] },
+    images: { logos: [img("logoen", "en"), img("logopt", "pt"), { ...img("mini", "pt"), width: 90 }], backdrops: [img("comtexto", "en"), img("limpo", null)], posters: [img("capaen", "en"), img("capapt", "pt")] } });
+  assert.equal((await beta("/search?type=tv&q=serie")).body.data[0].title, "Série 7"); const d = (await beta("/title/tv/7")).body;
+  assert.equal(d.age, "16"); assert.equal(d.seasons, 3); assert.equal(d.overview, "Uma história."); assert.deepEqual(d.logos.map((l) => l.file), ["logoptxyz12.png", "logoenxyz12.png"]); assert.deepEqual(d.backdrops.map((l) => l.file), ["fundo7abc.jpg", "limpoxyz12.png", "comtextoxyz12.png"]); assert.equal(d.posters[1].file, "capaptxyz12.png");
+});
+test("entrada inválida não chega ao TMDB", async () => {
+  for (const p of ["/catalog?type=movie&list=noar", "/catalog?type=person&list=alta", "/search?type=movie&q=a", "/title/movie/abc", "/title/movie/..%2Faccount", "/image/original/abcdef12.jpg", "/image/w780/..%2F..%2Fx.jpg", "/image/w780/abc.svg"]) assert.ok((await beta(p)).status >= 400, p);
+  assert.equal(pedidos.length, 0);
+});
+test("sem chave, TMDB fora do ar e título inexistente dão aviso claro", async () => {
+  responde = () => new Response("{}", { status: 500 }); let r = await beta("/catalog?type=tv&list=alta"); assert.equal(r.status, 502); assert.match(r.body.message, /não respondeu/);
+  responde = () => new Response("{}", { status: 401 }); r = await beta("/catalog?type=tv&list=alta"); assert.equal(r.status, 502, "chave ruim não derruba o login da revenda"); responde = () => new Response("{}", { status: 404 }); assert.equal((await beta("/title/movie/99")).status, 404);
+  delete process.env.TMDB_READ_TOKEN; clearTmdbCache(); r = await beta("/catalog?type=tv&list=populares"); assert.equal(r.status, 503); assert.match(r.body.message, /não foi configurada/);
+});
+test("só para quem tem a novidade e está logado", async () => { assert.equal((await comum("/catalog?type=movie&list=alta")).status, 403); assert.equal((await beta("/catalog?type=movie&list=alta", "")).status, 401); });

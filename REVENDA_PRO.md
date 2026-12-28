@@ -189,3 +189,19 @@ Novidade `integracao-sigma` (começa em beta), **em paralelo** ao de cima, sem t
 - **Nunca muda ficha sozinho nem mexe no painel.** `POST /due-sync/apply` relê a data e só grava se a ficha e o painel continuam como a revenda viu. `lido: true` = data recém-lida na lista do painel, ou desfazer.
 - **Preso (`HOLD`):** pagou e está na fila; pagou e falta renovar no painel; cobrança em aberto. Vale também para "Atualizar junto" (renovar, editar e cortesia) em Clientes do painel. Qualquer caminho novo que copie a data do painel para a ficha deve usar `apply`.
 - **Sem leitura não há comparação:** servidor fora, usuário recusado, linha sem vencimento e leitura mais antiga que a ficha, que o último pagamento ou que a última ativação.
+
+## Gerador de banner (`banner.service.js`, tela `#/banners`)
+
+O servidor só entrega os dados do TMDB. O banner é desenhado no navegador (canvas), então gerar imagem não usa a VPS e nada é guardado no banco. Novidade `gerador-banner`: nasce em beta e é liberada em Revenda Pro > Novidades. Precisa da chave do TMDB em Configurações Globais > TMDB.
+
+| Rota (`/api/v1/revenda-pro`) | O que faz |
+| --- | --- |
+| `GET /banners/catalog?type=movie\|tv&list&page` | Listas prontas. Filme: `alta`, `cinema`, `breve`, `populares`, `avaliados`. Série: `alta`, `noar`, `populares`, `avaliados`. |
+| `GET /banners/search?type&q&page` | Busca pelo nome. |
+| `GET /banners/title/:type/:id` | Sinopse, nota, gêneros, duração, classificação, fundos, cartazes e logos do título. |
+| `GET /banners/image/:size/:name` | Plano B: só é usada quando o navegador não consegue abrir `image.tmdb.org`. |
+
+- Sem limite de geração por enquanto (decisão do dono: limite só quando existir a geração de vídeo). Há só a trava contra abuso: 90 consultas e 240 imagens por minuto.
+- No site: `src/banner/models.js` tem os modelos (10 de um título, 4 de vários) e os 4 formatos; `src/pages/Banners.jsx` é a tela. Modelo novo = mais um item em `SINGLE` ou `MULTI`.
+- A logo enviada na tela fica só no aparelho (`localStorage`); a do painel vem de Configurações.
+- O TMDB pede o crédito que aparece no fim da tela: não remova. Uso comercial da API depende de acordo com o TMDB.

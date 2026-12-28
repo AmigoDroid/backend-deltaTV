@@ -122,6 +122,9 @@ export const stockWriteLimiter = limiter(60_000, 20, (req) => `stockwrite:${req.
 export const macWriteLimiter = limiter(60_000, 20, (req) => `macwrite:${req.user?.id ?? req.ip}`);
 // Leitura da lista do painel IPTV: cada uma entra no painel de fora. Separada das ações, para editar vários clientes seguidos.
 export const panelReadLimiter = limiter(60_000, 30, (req) => `panelread:${req.user?.id ?? req.ip}`);
+// Gerador de banner: buscas e imagens do TMDB, por usuário.
+export const bannerLimiter = limiter(60_000, 90, (req) => `banner:${req.user?.id ?? req.ip}`);
+export const bannerImageLimiter = limiter(60_000, 240, (req) => `bannerimg:${req.user?.id ?? req.ip}`);
 export const pairingPollLimiter = limiter(60_000, 60);
 // Consulta de atualização do app: uma por abertura do app (TVs da mesma casa dividem o IP).
 export const appUpdateLimiter = limiter(60_000, 60);

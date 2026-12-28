@@ -11,7 +11,7 @@ import { AppError } from "../../shared/errors.js";
 import { actorOf } from "../../shared/audit.js";
 import { env } from "../../config/env.js";
 import { authenticate, requirePartnerRole, portalPermissionGate } from "../../middleware/authenticate.js";
-import { codeCheckLimiter, macWriteLimiter, panelReadLimiter, stockWriteLimiter, pixCreateLimiter, pixReadLimiter, profileSensitiveLimiter, pairingResolveLimiter } from "../../middleware/security.js";
+import { codeCheckLimiter, macWriteLimiter, panelReadLimiter, stockWriteLimiter, pixCreateLimiter, pixReadLimiter, profileSensitiveLimiter, pairingResolveLimiter, bannerLimiter, bannerImageLimiter } from "../../middleware/security.js";
 import * as partners from "../partners/partner.service.js";
 import { listProviders, createProvider, updateProvider } from "../providers/provider.service.js";
 import { codeDeletionPreview, deleteCodeOperational, providerDeletionPreview, deleteProviderOperational } from "../providers/operational-deletion.service.js";
@@ -51,6 +51,7 @@ import { migrateTvs, migrationTvs, previewMigration } from "./dns-migrate.servic
 import * as panelRenew from "./panel-renew.service.js";
 import { featuresOf } from "../features/features.service.js";
 import { quoteExtra } from "./extra-panel.service.js";
+import * as banner from "./banner.service.js";
 import * as dueSync from "./due-sync.service.js";
 import * as iptvPanels from "./iptv-panel.service.js";
 import { requireFeature } from "../features/features.service.js";
@@ -180,6 +181,15 @@ async (req, res) => {
   await fillTvs(req.user.partnerId, out.data);
   // Versão mais nova de cada app na Loja: o painel marca as TVs com o app desatualizado.
   noStore(res).json({ ...out, latestVersions: await latestVersions().catch(() => ({})) });
+});
+/* Gerador de banner (banner.service.js): só leitura. O desenho é feito no navegador. */
+const bannerType = z.enum(["movie", "tv"]); const bannerPage = z.coerce.number().int().min(1).max(20).default(1);
+const bannerOn = requireFeature(banner.FEATURE);
+router.get("/banners/catalog", bannerLimiter, bannerOn, validate({ query: z.object({ type: bannerType, list: z.enum(banner.LIST_KEYS), page: bannerPage }) }), async (req, res) => noStore(res).json(await banner.catalog(req.valid.query)));
+router.get("/banners/search", bannerLimiter, bannerOn, validate({ query: z.object({ type: bannerType, q: z.string().trim().min(2).max(100), page: bannerPage }) }), async (req, res) => noStore(res).json(await banner.search(req.valid.query)));
+router.get("/banners/title/:type/:id", bannerLimiter, bannerOn, validate({ params: z.object({ type: bannerType, id: z.coerce.number().int().min(1).max(999_999_999) }) }), async (req, res) => noStore(res).json(await banner.title(req.valid.params)));
+router.get("/banners/image/:size/:name", bannerImageLimiter, bannerOn, validate({ params: z.object({ size: z.enum(["w342", "w500", "w780", "w1280"]), name: z.string().regex(/^[A-Za-z0-9_-]{6,60}\.(jpg|png)$/) }) }), async (req, res) => {
+  const img = await banner.image(req.valid.params); res.set({ "Content-Type": img.type, "Cache-Control": "private, max-age=86400" }); res.send(img.body);
 });
 /* Vencimento da ficha x vencimento no painel IPTV (due-sync.service.js). `apply` também atende as telas de clientes do painel, com ou sem a novidade. */
 const ymd = z.string().regex(/^20\d\d-\d\d-\d\d$/).refine((s) => new Date(`${s}T00:00:00Z`).toJSON()?.slice(0, 10) === s, "Data inválida.");
