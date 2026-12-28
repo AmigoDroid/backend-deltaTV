@@ -1,5 +1,5 @@
 /*
- * Vozes naturais da narração (Supertonic 3), geradas neste servidor. É opcional: só liga depois de `npm run voz:instalar`.
+ * Vozes naturais da narração (Kokoro, português do Brasil), geradas neste servidor. É opcional: só liga depois de `npm run voz:instalar`.
  * Sem instalar, GET /banners/vozes devolve lista vazia e o site usa a voz que roda no aparelho.
  *
  * Proteções para a API não sentir: processo separado com prioridade baixa e sem as senhas do .env, uma fala por vez, fila curta,
@@ -9,33 +9,29 @@ import { fork } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AppError } from "../../shared/errors.js";
-import { arrumar } from "./banner-fala.js";
+import { fonemas, fonemasIngles } from "./banner-fala.js";
 
 const AQUI = dirname(fileURLToPath(import.meta.url));
 export const pasta = () => resolve(process.env.NARRACAO_DIR || join(AQUI, "../../../modelos/narracao"));
-export const ARQUIVOS = ["duration_predictor.int8.onnx", "text_encoder.int8.onnx", "vector_estimator.int8.onnx", "vocoder.int8.onnx", "tts.json", "unicode_indexer.bin", "voice.bin"];
-export const TAXA = 44_100;
-/** Escolhidas entre as dez do modelo pelas que mais variam o tom (as outras soam mais monótonas). n: número da voz no modelo. */
+export const MODELO = "kokoro-v1.0.fp16.onnx"; export const MOTOR = join("motor", "node_modules", "onnxruntime-node");
+export const TAXA = 24_000;
+/** tom: abaixo de 1 deixa a voz mais grossa (o site toca mais devagar e aqui fala mais rápido, para dar no mesmo tempo). letras: quantas fala por segundo. */
 const VOZES = [
-  { id: "feminina", nome: "Feminina", desc: "A mais expressiva", n: 2 },
-  { id: "feminina-jovem", nome: "Feminina jovem", desc: "Mais aguda e leve", n: 1 },
-  { id: "masculina", nome: "Masculina", desc: "Animada, de locutor", n: 5 },
-  { id: "masculina-seria", nome: "Masculina séria", desc: "Mais calma", n: 8 },
-  { id: "cinema", nome: "Grave de cinema", desc: "Bem grossa, para trailer", n: 9 },
+  { id: "feminina", nome: "Feminina", desc: "Clara e simpática", arquivo: "dora", tom: 1, letras: 15 },
+  { id: "masculina", nome: "Masculina", desc: "De locutor", arquivo: "alex", tom: 1, letras: 15 },
+  { id: "cinema", nome: "Grave de cinema", desc: "Bem grossa, para trailer", arquivo: "alex", tom: 0.9, eco: true, letras: 14.7 },
 ];
 export const IDS = VOZES.map((v) => v.id);
 
-const PRAZO = 90_000, PARADO = 3 * 60_000, FILA = 24, MEMORIA_MB = 700, GUARDAR = 300e6;
+const PRAZO = 90_000, PARADO = 3 * 60_000, FILA = 24, MEMORIA_MB = 1000, GUARDAR = 300e6;
 let motor = null, falhou = 0, fila = Promise.resolve(), esperando = 0, gravados = 0;
 const andamento = new Map();
-const biblioteca = () => { try { createRequire(import.meta.url).resolve("sherpa-onnx-node"); return true; } catch { return false; } };
-export const instalada = () => ARQUIVOS.every((a) => existsSync(join(pasta(), a))) && biblioteca();
-export const vozes = () => (Date.now() - falhou > 10 * 60_000 && instalada() ? VOZES.map(({ id, nome, desc }) => ({ id, nome, desc })) : []);
+export const instalada = () => existsSync(join(pasta(), MODELO)) && existsSync(join(pasta(), MOTOR, "package.json"));
+export const vozes = () => (Date.now() - falhou > 10 * 60_000 && instalada() ? VOZES.map(({ arquivo, ...v }) => v) : []);
 
 function memoriaLivre() { try { return Number(/MemAvailable:\s+(\d+)/.exec(readFileSync("/proc/meminfo", "utf8"))[1]) / 1024; } catch { return os.freemem() / 1048576; } }
 export function fechar(erro) { const m = motor; if (!m) return; motor = null; clearTimeout(m.descanso); m.pedido?.nao(erro || new Error("parou")); m.p.kill("SIGKILL"); }
@@ -43,7 +39,7 @@ function abrir() {
   if (motor) return motor;
   if (memoriaLivre() < MEMORIA_MB) throw new AppError(503, "VOICE_NO_MEMORY", "O servidor está sem memória livre para esta voz agora. Use uma das vozes do aparelho.");
   // Ambiente mínimo: o processo da voz não recebe senha de banco nem chave nenhuma.
-  const p = fork(join(AQUI, "banner-voz.processo.js"), [pasta(), String(Math.max(1, Math.min(2, Math.floor(os.cpus().length / 2))))], { env: { PATH: process.env.PATH || "" }, execArgv: [], serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  const p = fork(join(AQUI, "banner-voz.processo.js"), [join(pasta(), MODELO), join(pasta(), MOTOR), String(Math.min(2, os.cpus().length))], { env: { PATH: process.env.PATH || "" }, execArgv: [], serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"] });
   try { os.setPriority(p.pid, 10); } catch { /* sem permissão: segue na prioridade normal */ }
   const m = { p, pedido: null, descanso: null }; motor = m;
   p.on("message", ({ som, erro }) => { const q = m.pedido; m.pedido = null; if (erro) q?.nao(new Error(erro)); else q?.sim(Buffer.from(som)); });
@@ -62,23 +58,27 @@ function falar(dados) {
   fila = vez.catch(() => {}); return vez;
 }
 
-const LETRAS = { A: "á", B: "bê", C: "cê", D: "dê", E: "é", F: "efe", G: "gê", H: "agá", I: "i", J: "jota", K: "cá", L: "ele", M: "eme", N: "ene", O: "ó", P: "pê", Q: "quê", R: "erre", S: "esse", T: "tê", U: "u", V: "vê", W: "dábliu", X: "xis", Y: "ípsilon", Z: "zê" };
-/** Esta voz lê texto comum; só o que ela costuma errar é escrito por extenso. */
-export function paraVoz({ texto, ingles }) {
-  // Nome em inglês é lido em inglês; com número no meio, em português ("Toy Story quatro").
-  if (ingles && !/\d/.test(texto)) return { idioma: "en", texto: texto.replace(/\s*&\s*/g, " and ").replace(/[^\p{L}\p{N}\s'’.,:!?-]/gu, " ").replace(/\s+/g, " ").trim() };
-  return { idioma: "pt", texto: arrumar(texto, { natural: true }).replace(/(\d),(\d)/g, "$1 vírgula $2").replace(/(^|\s)([A-Z])\.(?=\s)/g, (_, a, l) => a + LETRAS[l]) };
-}
+/**
+ * Da pronúncia do espeak para os sons do Kokoro, do jeito brasileiro. O "tʃ" e o "dʒ" ficam em dois sons de propósito: no som único ("ʧ")
+ * o "tchi" de "noite" sai fraco e a voz parece de Portugal.
+ */
+export const paraVoz = (f) => f.normalize("NFC").replace(/r/g, "ɾ").replace(/æ/g, "ɐ").replace(/y/g, "ɪ").replace(/eɪŋ/g, "ẽ").replace(/oŋ/g, "õ").normalize("NFD");
+/** Nome em inglês: a escrita do espeak trocada pela que o modelo aprendeu para o inglês. */
+const DO_INGLES = [["ɜːɹ", "ɜɹ"], ["ɚ", "əɹ"], ["ɜː", "ɜɹ"], ["ː", ""], ["tʃ", "ʧ"], ["dʒ", "ʤ"], ["eɪ", "A"], ["aɪ", "I"], ["oʊ", "O"], ["aʊ", "W"], ["ɔɪ", "Y"], ["ɾ", "T"], ["ʔ", "t"], ["ɐ", "ə"], ["ᵻ", "ɪ"], ["r", "ɹ"], ["\u0329", ""], ["ʲ", ""]];
+export const paraVozIngles = (f) => DO_INGLES.reduce((s, [a, b]) => s.replaceAll(a, b), f.normalize("NFD"));
+async function sons(partes) { const pt = partes.filter((p) => !p.ingles || /\d/.test(p.texto)), lidos = pt.length ? await fonemas(pt.map(({ texto, ingles = false }) => ({ texto, ingles }))) : []; const out = []; for (const p of partes) { const i = pt.indexOf(p); if (i >= 0) { out.push(paraVoz(lidos[i])); continue; } const f = await fonemasIngles(p.texto); out.push(f ? paraVozIngles(f) : paraVoz((await fonemas([{ texto: p.texto, ingles: true }]))[0])); } return out; }
+/** O modelo aceita até 510 sons por vez: texto maior é dito em partes, separadas nos pontos. */
+function dividir(f, max = 480) { if (f.length <= max) return [f]; const out = []; for (const p of f.match(/[^.!?]+[.!?]*\s*/g) || [f]) { if (out.length && out.at(-1).length + p.length <= max) out[out.length - 1] += p; else out.push(p); } return out.flatMap((p) => (p.length <= max ? [p.trim()] : p.match(new RegExp(`.{1,${max}}(?=\\s|$)`, "gu")) || [p.slice(0, max)])).map((p) => p.trim()).filter(Boolean); }
 
 async function limpar(dir) {
   const L = (await Promise.all((await readdir(dir)).map(async (n) => { const f = join(dir, n); const s = await stat(f).catch(() => null); return s && { f, t: s.mtimeMs, b: s.size }; }))).filter(Boolean).sort((a, b) => b.t - a.t);
   let soma = 0; for (const x of L) { soma += x.b; if (soma > GUARDAR) await rm(x.f, { force: true }); }
 }
-/** Som em PCM 16 bits, mono, 44,1 kHz. partes: [{ texto, ingles }], ditas em sequência. */
+/** Som em PCM 16 bits, mono, 24 kHz. partes: [{ texto, ingles }], ditas em sequência. */
 export async function gerarVoz({ voz, velocidade, partes }) {
   const v = VOZES.find((x) => x.id === voz); if (!v || !vozes().length) throw new AppError(404, "VOICE_NOT_INSTALLED", "Esta voz não está instalada no servidor. Use uma das vozes do aparelho.");
-  const falas = partes.map(paraVoz).filter((p) => /[\p{L}\p{N}]/u.test(p.texto)); if (!falas.length) throw new AppError(400, "EMPTY_TEXT", "Não há o que falar neste texto.");
-  const dados = { voz: v.n, velocidade: Math.round(velocidade * 1.05 * 100) / 100, falas }; const chave = createHash("sha256").update(JSON.stringify(["1", dados])).digest("hex"); const dir = join(pasta(), "prontas"), arquivo = join(dir, `${chave}.pcm`);
+  const falas = (await sons(partes)).filter(Boolean).flatMap((f) => dividir(f)); if (!falas.length) throw new AppError(400, "EMPTY_TEXT", "Não há o que falar neste texto.");
+  const dados = { voz: v.arquivo, velocidade: Math.round((velocidade / v.tom) * 1000) / 1000, falas }; const chave = createHash("sha256").update(JSON.stringify(["kokoro-1", dados])).digest("hex"); const dir = join(pasta(), "prontas"), arquivo = join(dir, `${chave}.pcm`);
   const pronto = await readFile(arquivo).catch(() => null); if (pronto) { utimes(arquivo, new Date(), new Date()).catch(() => {}); return pronto; }
   if (!andamento.has(chave)) andamento.set(chave, (async () => {
     try {

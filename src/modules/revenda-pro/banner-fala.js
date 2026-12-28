@@ -23,8 +23,7 @@ function espeak(voz, linhas) {
 const ABREV = { dr: "doutor", dra: "doutora", sr: "senhor", sra: "senhora", srta: "senhorita", prof: "professor", profa: "professora", st: "saint", jr: "júnior", vs: "versus", cap: "capitão", gen: "general", sgt: "sargento", nº: "número", n: "número" };
 const abreviado = new RegExp(`(^|[\\s(])(${Object.keys(ABREV).filter((k) => k !== "n").join("|")})\\.(?=\\s)`, "giu");
 /** Deixa o texto do jeito que se lê em voz alta. */
-export const arrumar = (s, { natural = false } = {}) => preparado(natural ? s : String(s || "").replace(/\bex-(?=[aeiouáéíóúh])/gi, "ez").replace(/\bex-/gi, "ês ")); // `natural`: a voz do servidor já lê "ex-aluno" direito
-const preparado = (s) => String(s || "").normalize("NFC").replace(/[\u200b-\u200f\ufeff]/g, "").replace(/\p{Extended_Pictographic}|\ufe0f/gu, " ").replace(/[“”„«»"*_#<>[\]{}|\\^~`]/g, " ").replace(/[‘’´]/g, "'")
+export const arrumar = (s) => String(s || "").replace(/\bex-(?=[aeiouáéíóúh])/gi, "ez").replace(/\bex-/gi, "ês ").normalize("NFC").replace(/[\u200b-\u200f\ufeff]/g, "").replace(/\p{Extended_Pictographic}|\ufe0f/gu, " ").replace(/[“”„«»"*_#<>[\]{}|\\^~`]/g, " ").replace(/[‘’´]/g, "'")
   .replace(/\bIPTV\b/g, "i pê tevê").replace(/(\p{Ll})TV\b/gu, "$1 tevê").replace(/\bTVs\b/gi, "tevês").replace(/\bTV\b/gi, "tevê").replace(/\bEUA\b/g, "Estados Unidos").replace(/R\$\s*(\d+(?:[.,]\d+)?)/g, "$1 reais")
   .replace(abreviado, (_, a, k) => a + ABREV[k.toLowerCase()]).replace(/\bnº\s*/gi, "número ").replace(/\s*&\s*/g, " e ").replace(/\s*[–—]\s*|\s-\s|\s*\/\s*|\s*[:;]\s*|\s*[()]\s*/g, ", ").replace(/\.{2,}|…/g, ". ")
   .replace(/\p{Lu}{4,}/gu, (p) => (/[AEIOUÁÉÍÓÚÂÊÔÃÕ]/.test(p) ? p[0] + p.slice(1).toLocaleLowerCase("pt-BR") : p)).replace(/\s+/g, " ").replace(/\s+([,.!?])/g, "$1").replace(/,(\s*,)+/g, ",").replace(/([.!?])\s*,/g, "$1").replace(/^[\s,.!?]+/, "").trim();
@@ -72,4 +71,9 @@ export async function fonemas(textos) {
     } catch (e) { throw e instanceof AppError ? e : new AppError(503, "NARRATION_UNAVAILABLE", "A narração não respondeu agora. Tente de novo em instantes."); }
   }
   return textos.map((t) => prontos.get(chave(t)) || "");
+}
+
+/** Nome inteiro em inglês com a pronúncia original (as vozes do servidor sabem inglês). null quando há número ou outra parte em português no meio. */
+export async function fonemasIngles(texto) {
+  const p = preparar(texto, true); if (!p.length || p.some((x) => x.linha !== COLA)) return null; const L = await espeak("en-us", p.map((x) => x.fora[0])).catch(() => null); return L && p.map((x, i) => `${L[i]}${x.fim}`).join(" ");
 }

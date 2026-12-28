@@ -1,0 +1,6 @@
+dora.bin e alex.bin: vozes "pf_dora" e "pm_alex" do Kokoro-82M v1.0 (hexgrad), português do Brasil. Licença Apache 2.0, permite uso comercial.
+Formato: 510 linhas de 256 números float32; a linha usada depende do tamanho da frase. Extraídas de voices-v1.0.bin (github.com/thewh1teagle/kokoro-onnx).
+O modelo (177 MB) não fica no git: "npm run voz:instalar" baixa e confere.
+
+Antes de trocar ou incluir uma voz, confira o sotaque com alguém ouvindo. O transcritor entende português de Portugal do mesmo jeito e não avisa.
+Já descartadas: Supertonic 3 (sotaque de Portugal) e pm_santa (S puxado).
