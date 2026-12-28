@@ -49,3 +49,10 @@ test("vídeo: registra quem gerou e recusa quem não tem a novidade ou manda dad
   assert.equal(await manda(beta, ok), 201); assert.equal(await manda(beta, { ...ok, estilo: "../x" }), 400); assert.equal(await manda(beta, { ...ok, extra: 1 }), 400); assert.equal(await manda(comum, ok), 403);
   const [{ n }] = await sequelize.query(`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'revenda.video.generate' AND entity_id = :id`, { replacements: { id: String(beta.id) }, type: "SELECT" }); assert.equal(n, 1); assert.equal(pedidos.length, 0);
 });
+test("narração: devolve a pronúncia, lê nome em inglês com sotaque daqui e recusa quem não tem a novidade", async () => {
+  const manda = async (quem, body) => { const r = await real(`${base}/api/v1/revenda-pro/banners/fala`, { method: "POST", headers: { Authorization: `Bearer ${quem.tk}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+  const r = await manda(beta, { textos: [{ texto: "Assista agora! Estrela TV." }, { texto: "Stranger Things.", ingles: true }, { texto: "O detetive Walter White some em Nova York." }] }); assert.equal(r.status, 200, JSON.stringify(r.body)); const [a, b, c] = r.body.fonemas;
+  assert.match(a, /! .*tevˈe\.$/, a); assert.match(b, /^istr.*tˈiŋs\.$/, b); assert.match(c, /wˈɔʊter wˈaɪtʃy/, c); assert.ok(r.body.fonemas.every((f) => !/[θðɹɚʌ]|zuz/.test(f)), "só sons que as vozes conhecem"); assert.equal(pedidos.length, 0);
+  assert.equal((await manda(beta, { textos: [] })).status, 400); assert.equal((await manda(beta, { textos: [{ texto: "x".repeat(401) }] })).status, 400); assert.equal((await manda(comum, { textos: [{ texto: "Oi" }] })).status, 403);
+  responde = () => ({ results: [filme(1, { title: "Dark", original_title: "Dark", original_language: "de" }), filme(2, { title: "Matrix", original_title: "Matrix", original_language: "en" }), filme(3, { original_title: "Movie 3", original_language: "en" })] }); assert.deepEqual((await beta("/catalog?type=movie&list=alta")).body.data.map((x) => x.ingles), [false, true, false]);
+});

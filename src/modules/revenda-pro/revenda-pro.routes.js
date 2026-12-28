@@ -52,6 +52,7 @@ import * as panelRenew from "./panel-renew.service.js";
 import { featuresOf } from "../features/features.service.js";
 import { quoteExtra } from "./extra-panel.service.js";
 import * as banner from "./banner.service.js";
+import { fonemas } from "./banner-fala.js";
 import * as dueSync from "./due-sync.service.js";
 import * as iptvPanels from "./iptv-panel.service.js";
 import { requireFeature } from "../features/features.service.js";
@@ -193,6 +194,8 @@ router.get("/banners/title/:type/:id", bannerLimiter, bannerOn, validate({ param
 router.post("/banners/video", bannerLimiter, requireFeature("gerador-video"), validate({ body: z.object({ titulo: z.string().trim().min(1).max(160), estilo: z.string().regex(/^[a-z]{3,20}$/), formato: z.enum(["feed", "stories", "quadrado", "horizontal"]) }).strict() }), async (req, res) => {
   await audit({ actor: actorOf(req), action: "revenda.video.generate", entityType: "partner", entityId: req.user.partnerId, metadata: req.valid.body }); noStore(res).status(201).json({ ok: true });
 });
+// Narração do vídeo: devolve só a pronúncia. A voz é criada no aparelho da revenda.
+router.post("/banners/fala", bannerLimiter, requireFeature("gerador-video"), validate({ body: z.object({ textos: z.array(z.object({ texto: z.string().trim().min(1).max(400), ingles: z.boolean().default(false) }).strict()).min(1).max(16) }).strict() }), async (req, res) => noStore(res).json({ fonemas: await fonemas(req.valid.body.textos) }));
 router.get("/banners/image/:size/:name", bannerImageLimiter, bannerOn, validate({ params: z.object({ size: z.enum(["w342", "w500", "w780", "w1280"]), name: z.string().regex(/^[A-Za-z0-9_-]{6,60}\.(jpg|png)$/) }) }), async (req, res) => {
   const img = await banner.image(req.valid.params); res.set({ "Content-Type": img.type, "Cache-Control": "private, max-age=86400" }); res.send(img.body);
 });

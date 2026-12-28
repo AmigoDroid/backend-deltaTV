@@ -63,7 +63,9 @@ const score = (d) => (Number(d.vote_count) >= 10 && Number(d.vote_average) > 0 ?
 
 const card = (d, type) => {
   const date = ymd(d.release_date ?? d.first_air_date);
-  return { id: Number(d.id), type, title: text(d.title ?? d.name, 160), date, year: date?.slice(0, 4) || null, poster: file(d.poster_path), backdrop: file(d.backdrop_path), rating: score(d) };
+  const title = text(d.title ?? d.name, 160);
+  // `ingles`: o nome ficou igual ao original em inglês (a narração lê com a pronúncia certa)
+  return { id: Number(d.id), type, title, ingles: d.original_language === "en" && text(d.original_title ?? d.original_name, 160) === title, date, year: date?.slice(0, 4) || null, poster: file(d.poster_path), backdrop: file(d.backdrop_path), rating: score(d) };
 };
 const cards = (body, type) => (body.results || []).filter((d) => d?.id && !d.adult && (d.media_type ? d.media_type === type || !["movie", "tv", "person"].includes(d.media_type) : true)).map((d) => card(d, type)).filter((c) => c.title && c.poster);
 const pageOf = (body, type) => ({ data: cards(body, type), page: Number(body.page) || 1, pages: Math.min(Number(body.total_pages) || 1, 20) });
