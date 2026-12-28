@@ -203,5 +203,5 @@ O servidor só entrega os dados do TMDB. O banner é desenhado no navegador (can
 
 - Sem limite de geração por enquanto (decisão do dono: limite só quando existir a geração de vídeo). Há só a trava contra abuso: 90 consultas e 240 imagens por minuto.
 - No site: `src/banner/models.js` tem os modelos (10 de um título, 4 de vários) e os 4 formatos; `src/pages/Banners.jsx` é a tela. Modelo novo = mais um item em `SINGLE` ou `MULTI`.
-- A logo enviada na tela fica só no aparelho (`localStorage`); a do painel vem de Configurações.
+- Logo: usa sozinha a que a revenda já tem, nesta ordem: marca do painel (Configurações), app (Personalizar Sistema), foto de perfil. A da rede de cima aparece só como opção. Dá para trocar com um toque, enviar outra (fica só no aparelho, em `localStorage`) ou ficar sem logo.
 - O TMDB pede o crédito que aparece no fim da tela: não remova. Uso comercial da API depende de acordo com o TMDB.
