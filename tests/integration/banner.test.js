@@ -11,7 +11,7 @@ globalThis.fetch = async (url, opts = {}) => { const u = new URL(url); if (u.hos
 const conta = async (on) => { const s = randomUUID().slice(0, 8); const [[{ id }]] = await sequelize.query(`INSERT INTO partners (name, slug, starts_at, ends_at, kind, distribution_role, panel_plan, revenda_house) VALUES ('R', :s, now() - interval '1 day', now() + interval '60 days', 'reseller', 'master', 'paid', true) RETURNING id`, { replacements: { s: `bn-${s}` } });
   await db.AdminUser.create({ name: "Dono", email: `bn-${s}@example.test`, passwordHash: await hashPassword(password), role: "partner", partnerId: id }); if (on) await setBeta(id, true, { type: "system" });
   const tk = (await (await real(`${base}/api/v1/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: `bn-${s}@example.test`, password, audience: "partner" }) })).json()).accessToken;
-  return async (path, auth = tk) => { const r = await real(`${base}/api/v1/revenda-pro/banners${path}`, { headers: auth ? { Authorization: `Bearer ${auth}` } : {} }); return { status: r.status, body: await r.json().catch(() => null) }; }; };
+  return Object.assign(async (path, auth = tk) => { const r = await real(`${base}/api/v1/revenda-pro/banners${path}`, { headers: auth ? { Authorization: `Bearer ${auth}` } : {} }); return { status: r.status, body: await r.json().catch(() => null) }; }, { id, tk }); };
 before(async () => { server = createApp().listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r)); base = `http://127.0.0.1:${server.address().port}`; beta = await conta(true); comum = await conta(false); });
 after(async () => { globalThis.fetch = real; server?.close(); server?.closeAllConnections(); await sequelize.close(); });
 beforeEach(() => { banner.forgetBannerCache(); clearTmdbCache(); process.env.TMDB_READ_TOKEN = "chave-de-teste-que-nao-pode-vazar-0001"; pedidos = []; responde = () => ({ results: [] }); });
@@ -44,3 +44,8 @@ test("sem chave, TMDB fora do ar e título inexistente dão aviso claro", async 
   delete process.env.TMDB_READ_TOKEN; clearTmdbCache(); r = await beta("/catalog?type=tv&list=populares"); assert.equal(r.status, 503); assert.match(r.body.message, /não foi configurada/);
 });
 test("só para quem tem a novidade e está logado", async () => { assert.equal((await comum("/catalog?type=movie&list=alta")).status, 403); assert.equal((await beta("/catalog?type=movie&list=alta", "")).status, 401); });
+test("vídeo: registra quem gerou e recusa quem não tem a novidade ou manda dado estranho", async () => {
+  const manda = async (quem, body) => (await real(`${base}/api/v1/revenda-pro/banners/video`, { method: "POST", headers: { Authorization: `Bearer ${quem.tk}`, "Content-Type": "application/json" }, body: JSON.stringify(body) })).status; const ok = { titulo: "Filme 5", estilo: "trailer", formato: "stories" };
+  assert.equal(await manda(beta, ok), 201); assert.equal(await manda(beta, { ...ok, estilo: "../x" }), 400); assert.equal(await manda(beta, { ...ok, extra: 1 }), 400); assert.equal(await manda(comum, ok), 403);
+  const [{ n }] = await sequelize.query(`SELECT count(*)::int AS n FROM audit_logs WHERE action = 'revenda.video.generate' AND entity_id = :id`, { replacements: { id: String(beta.id) }, type: "SELECT" }); assert.equal(n, 1); assert.equal(pedidos.length, 0);
+});

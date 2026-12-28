@@ -8,7 +8,7 @@ import { z } from "zod";
 import { validate, partialInput } from "../../shared/validate.js";
 import { pageQuery } from "../../shared/pagination.js";
 import { AppError } from "../../shared/errors.js";
-import { actorOf } from "../../shared/audit.js";
+import { actorOf, audit } from "../../shared/audit.js";
 import { env } from "../../config/env.js";
 import { authenticate, requirePartnerRole, portalPermissionGate } from "../../middleware/authenticate.js";
 import { codeCheckLimiter, macWriteLimiter, panelReadLimiter, stockWriteLimiter, pixCreateLimiter, pixReadLimiter, profileSensitiveLimiter, pairingResolveLimiter, bannerLimiter, bannerImageLimiter } from "../../middleware/security.js";
@@ -188,6 +188,11 @@ const bannerOn = requireFeature(banner.FEATURE);
 router.get("/banners/catalog", bannerLimiter, bannerOn, validate({ query: z.object({ type: bannerType, list: z.enum(banner.LIST_KEYS), page: bannerPage }) }), async (req, res) => noStore(res).json(await banner.catalog(req.valid.query)));
 router.get("/banners/search", bannerLimiter, bannerOn, validate({ query: z.object({ type: bannerType, q: z.string().trim().min(2).max(100), page: bannerPage }) }), async (req, res) => noStore(res).json(await banner.search(req.valid.query)));
 router.get("/banners/title/:type/:id", bannerLimiter, bannerOn, validate({ params: z.object({ type: bannerType, id: z.coerce.number().int().min(1).max(999_999_999) }) }), async (req, res) => noStore(res).json(await banner.title(req.valid.params)));
+// O vídeo é feito no aparelho da revenda; antes de começar, a tela avisa aqui. Fica no registro de auditoria quem gerou, quando e o quê.
+// É neste ponto que entra o limite por dia, quando houver: basta recusar com 429 e a tela mostra a mensagem.
+router.post("/banners/video", bannerLimiter, requireFeature("gerador-video"), validate({ body: z.object({ titulo: z.string().trim().min(1).max(160), estilo: z.string().regex(/^[a-z]{3,20}$/), formato: z.enum(["feed", "stories", "quadrado", "horizontal"]) }).strict() }), async (req, res) => {
+  await audit({ actor: actorOf(req), action: "revenda.video.generate", entityType: "partner", entityId: req.user.partnerId, metadata: req.valid.body }); noStore(res).status(201).json({ ok: true });
+});
 router.get("/banners/image/:size/:name", bannerImageLimiter, bannerOn, validate({ params: z.object({ size: z.enum(["w342", "w500", "w780", "w1280"]), name: z.string().regex(/^[A-Za-z0-9_-]{6,60}\.(jpg|png)$/) }) }), async (req, res) => {
   const img = await banner.image(req.valid.params); res.set({ "Content-Type": img.type, "Cache-Control": "private, max-age=86400" }); res.send(img.body);
 });
