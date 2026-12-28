@@ -17,7 +17,14 @@ export const LISTS = {
   movie: { alta: "trending/movie/week", cinema: "movie/now_playing", breve: "movie/upcoming", populares: "movie/popular", avaliados: "movie/top_rated" },
   tv: { alta: "trending/tv/week", noar: "tv/on_the_air", populares: "tv/popular", avaliados: "tv/top_rated" },
 };
-export const LIST_KEYS = [...new Set(Object.values(LISTS).flatMap(Object.keys))];
+/** Listas por gênero (número do gênero no TMDB): os mais vistos, com votos suficientes para não vir título desconhecido. */
+export const GENRES = {
+  movie: { acao: 28, aventura: 12, animacao: 16, comedia: 35, crime: 80, documentario: 99, drama: 18, familia: 10751, fantasia: 14, ficcao: 878, misterio: 9648, romance: 10749, suspense: 53, terror: 27 },
+  tv: { acao: 10759, animacao: 16, comedia: 35, crime: 80, documentario: 99, drama: 18, familia: 10751, ficcao: 10765, infantil: 10762, misterio: 9648 },
+};
+export const LIST_KEYS = [...new Set([...Object.values(LISTS), ...Object.values(GENRES)].flatMap(Object.keys))];
+/** O TMDB manda alguns gêneros em inglês (ou com nome estranho) mesmo pedindo português. */
+const GENRE_PT = { "Action & Adventure": "Ação e aventura", "Sci-Fi & Fantasy": "Ficção e fantasia", "War & Politics": "Guerra e política", Kids: "Infantil", Soap: "Novela", Talk: "Entrevistas", News: "Notícias", Thriller: "Suspense", "Cinema TV": "Filme para TV" };
 
 const cache = new Map(); const flying = new Map(); let active = 0;
 export const forgetBannerCache = () => { cache.clear(); flying.clear(); };
@@ -62,7 +69,8 @@ const cards = (body, type) => (body.results || []).filter((d) => d?.id && !d.adu
 const pageOf = (body, type) => ({ data: cards(body, type), page: Number(body.page) || 1, pages: Math.min(Number(body.total_pages) || 1, 20) });
 
 export async function catalog({ type, list, page = 1 }) {
-  const path = LISTS[type]?.[list];
+  const path = LISTS[type]?.[list], genre = GENRES[type]?.[list];
+  if (genre) return pageOf(await ask(`discover/${type}`, { with_genres: String(genre), sort_by: "popularity.desc", "vote_count.gte": "100", include_adult: "false", page: String(page) }, HOUR), type);
   if (!path) throw new AppError(422, "INVALID_LIST", "Esta lista não existe.");
   return pageOf(await ask(path, { page: String(page), ...(type === "movie" && ["cinema", "breve"].includes(list) ? { region: "BR" } : {}) }, HOUR), type);
 }
@@ -85,7 +93,7 @@ export async function title({ type, id }) {
     : (d.release_dates?.results || []).find((r) => r.iso_3166_1 === "BR")?.release_dates?.map((r) => r.certification).find(Boolean);
   const age = /^(L|AL|10|12|14|16|18|A(10|12|14|16|18))$/i.test(br || "") ? String(br).toUpperCase().replace(/^A(?=\d|L)/, "") : null;
   return {
-    ...card(d, type), original: text(d.original_title ?? d.original_name, 160), tagline: text(d.tagline, 140), overview: text(d.overview, 900), genres: (d.genres || []).map((g) => text(g.name, 30)).filter(Boolean).slice(0, 4),
+    ...card(d, type), original: text(d.original_title ?? d.original_name, 160), tagline: text(d.tagline, 140), overview: text(d.overview, 900), genres: (d.genres || []).map((g) => GENRE_PT[g.name] || text(g.name, 30)).filter(Boolean).slice(0, 4),
     minutes: type === "movie" ? Number(d.runtime) || null : null, seasons: type === "tv" ? Number(d.number_of_seasons) || null : null, age,
     backdrops: withMain(images(d.images?.backdrops, ["", "pt", "en"], 14), file(d.backdrop_path)), posters: withMain(images(d.images?.posters, ["pt", "", "en"], 14), file(d.poster_path)),
     logos: images((d.images?.logos || []).filter((l) => (Number(l.width) || 0) >= 200), ["pt", "en", ""], 6),

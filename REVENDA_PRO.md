@@ -196,12 +196,15 @@ O servidor só entrega os dados do TMDB. O banner é desenhado no navegador (can
 
 | Rota (`/api/v1/revenda-pro`) | O que faz |
 | --- | --- |
-| `GET /banners/catalog?type=movie\|tv&list&page` | Listas prontas. Filme: `alta`, `cinema`, `breve`, `populares`, `avaliados`. Série: `alta`, `noar`, `populares`, `avaliados`. |
+| `GET /banners/catalog?type=movie\|tv&list&page` | Listas prontas. Filme: `alta`, `cinema`, `breve`, `populares`, `avaliados`. Série: `alta`, `noar`, `populares`, `avaliados`. Também por gênero (`terror`, `comedia`, `acao`…, em `GENRES`): os mais vistos daquele gênero. |
 | `GET /banners/search?type&q&page` | Busca pelo nome. |
 | `GET /banners/title/:type/:id` | Sinopse, nota, gêneros, duração, classificação, fundos, cartazes e logos do título. |
 | `GET /banners/image/:size/:name` | Plano B: só é usada quando o navegador não consegue abrir `image.tmdb.org`. |
 
 - Sem limite de geração por enquanto (decisão do dono: limite só quando existir a geração de vídeo). Há só a trava contra abuso: 90 consultas e 240 imagens por minuto.
-- No site: `src/banner/models.js` tem os modelos (10 de um título, 4 de vários) e os 4 formatos; `src/pages/Banners.jsx` é a tela. Modelo novo = mais um item em `SINGLE` ou `MULTI`.
+- No site: `src/banner/models.js` tem a lista dos modelos (24 de um título, 8 de vários) e os 4 formatos; o desenho fica nele, em `modelos-filme.js` e em `modelos-lista.js`. A tela é `src/pages/Banners.jsx` e `src/pages/banner/`. Modelo novo = mais um item em `SINGLE` ou `MULTI`.
+- Sugestão automática (`src/banner/smart.js`): são regras nossas, no aparelho, sem IA paga. Gênero, nota, data, tamanho do nome e formato dão pontos a cada modelo; daí saem também cor, selo, botão e frase. Para mudar o gosto, ajuste a tabela `CLIMAS`. Nota abaixo de 6 não aparece no banner, a não ser que a pessoa ligue.
+- Enquadramento (`src/banner/foco.js`): lê uma miniatura da imagem para achar o assunto, não cortar o personagem e escolher a melhor cena do TMDB para o formato.
+- Aba Aleatório (`src/pages/banner/Sorteio.jsx`): sorteia títulos sem repetir os últimos 200, monta 4, 8 ou 12 banners sem repetir modelo e baixa tudo em um `.zip` com as legendas.
 - Logo: usa sozinha a que a revenda já tem, nesta ordem: marca do painel (Configurações), app (Personalizar Sistema), foto de perfil. A da rede de cima aparece só como opção. Dá para trocar com um toque, enviar outra (fica só no aparelho, em `localStorage`) ou ficar sem logo.
 - O TMDB pede o crédito que aparece no fim da tela: não remova. Uso comercial da API depende de acordo com o TMDB.

@@ -22,6 +22,11 @@ test("catálogo: lista pronta em português, sem adulto nem título sem cartaz, 
   const r = await beta("/catalog?type=movie&list=cinema"); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual(r.body.data.map((x) => x.id), [1, 4]); assert.equal(r.body.data[0].rating, 8.2); assert.equal(r.body.data[1].rating, null, "poucos votos: sem nota"); assert.equal(r.body.pages, 20);
   assert.equal(pedidos[0].path, "movie/now_playing"); assert.equal(pedidos[0].q.region, "BR"); assert.equal(pedidos[0].q.language, "pt-BR"); assert.match(pedidos[0].auth, /^Bearer chave/); await beta("/catalog?type=movie&list=cinema"); assert.equal(pedidos.length, 1); assert.doesNotMatch(JSON.stringify(r.body), /chave-de-teste/);
 });
+test("lista por gênero: usa o número do TMDB, só vale no tipo certo, e o nome do gênero sai em português", async () => {
+  responde = (u) => (/movie\/5$/.test(u.pathname) ? { ...filme(5), genres: [{ name: "Thriller" }, { name: "Action & Adventure" }, { name: "Terror" }] } : { page: 1, total_pages: 9, results: [filme(5)] });
+  const r = await beta("/catalog?type=movie&list=terror&page=2"); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(pedidos[0].path, "discover/movie"); assert.equal(pedidos[0].q.with_genres, "27"); assert.equal(pedidos[0].q.include_adult, "false"); assert.equal(pedidos[0].q.page, "2");
+  assert.equal((await beta("/catalog?type=tv&list=terror")).status, 422, "série não tem o gênero terror no TMDB"); assert.equal(pedidos.length, 1); assert.deepEqual((await beta("/title/movie/5")).body.genres, ["Suspense", "Ação e aventura", "Terror"]);
+});
 test("busca e detalhes: logo em português primeiro, fundo sem texto primeiro e classificação do Brasil", async () => {
   const img = (n, iso) => ({ file_path: `/${n}xyz12.png`, iso_639_1: iso, width: 800, height: 300, vote_average: 5 });
   responde = (u) => (u.pathname.includes("search") ? { results: [filme(7, { title: undefined, name: "Série 7", release_date: undefined, first_air_date: "2025-01-02" })] } : { ...filme(7, { title: undefined, name: "Série 7" }), number_of_seasons: 3, genres: [{ name: "Drama" }], overview: "Uma  história.", content_ratings: { results: [{ iso_3166_1: "US", rating: "TV-MA" }, { iso_3166_1: "BR", rating: "16" }] },
