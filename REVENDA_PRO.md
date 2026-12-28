@@ -215,5 +215,13 @@ O servidor só entrega os dados do TMDB. O banner é desenhado no navegador (can
     - Uso do servidor: uns 10 segundos por vídeo, usando até 2 núcleos, e 600 MB de memória enquanto fala. Roda em um processo à parte (`banner-voz.processo.js`), com prioridade baixa e sem acesso às senhas do `.env`; fala uma de cada vez, fecha após 3 minutos parado e não abre com menos de 1 GB livre (aí a tela sugere as vozes do aparelho). O que já foi falado fica guardado em `modelos/narracao/prontas`, até 300 MB.
     - Licença: Apache 2.0, permite uso comercial, sem aviso obrigatório no vídeo.
     - Para trocar ou incluir voz, alguém precisa ouvir o sotaque antes: ver `src/modules/revenda-pro/vozes/LICENCA.txt`.
+- **Texto da narração por IA** (Gemini, opcional). A chave e os ajustes ficam no painel admin, em Configurações Globais > IA (Gemini). A chave é guardada cifrada (`platform_settings`, chave `gemini`) e nenhuma resposta a devolve; `GEMINI_API_KEY` no `.env` é a reserva.
+  - Caminho (`narracao-ia.js`): número do título no TMDB → Wikidata → artigo da Wikipédia em português (ou inglês) → Gemini escreve 3 versões → conferência → banco. A tela pede em `POST /banners/texto`; lista vazia = usa o texto por regras. Nenhuma falha chega à revenda.
+  - **Nunca mande texto do TMDB para a IA**: os termos deles proíbem. Só os números (`externalIds`) saem de lá. O teste `narracao-ia.test.js` garante isso.
+  - Spoiler: a IA recebe só a abertura do artigo e os primeiros 40% do enredo; depois, versão com sinal de final é descartada.
+  - Cada título é escrito uma vez e vale para toda a rede (tabela `narration_texts`). Sem artigo, tenta de novo em 30 dias; texto ruim, em 7. Há um limite de pedidos por dia no painel (`narration_ai_usage`), que zera junto com o do Google. Cota do Google esgotada: espera 15 minutos antes de insistir.
+  - Modelo "automático": o `gemini-*-flash-lite` mais novo que a chave alcança.
+  - Crédito: a licença da Wikipédia (CC BY-SA) pede. Ele aparece pequeno na cena final e com o link do artigo na tela. Não remova.
+  - No plano gratuito o Google pode usar o que recebe para melhorar os produtos dele. Só vai texto público da Wikipédia: nada de cliente nem de revenda.
 - Antes de cada vídeo a tela chama `POST /banners/video`, que grava `revenda.video.generate` na auditoria (quem, quando, título, estilo e formato). O limite por dia entra nesse ponto: responder 429 com a mensagem já basta para a tela parar. Como o vídeo é montado no navegador, é um limite de uso normal, não uma trava contra quem mexe no código.
 - O TMDB pede o crédito que aparece no fim da tela: não remova. Uso comercial da API depende de acordo com o TMDB.

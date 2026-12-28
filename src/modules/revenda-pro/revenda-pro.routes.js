@@ -54,6 +54,7 @@ import { quoteExtra } from "./extra-panel.service.js";
 import * as banner from "./banner.service.js";
 import { fonemas } from "./banner-fala.js";
 import * as voz from "./banner-voz.js";
+import { textoDaNarracao } from "./narracao-ia.js";
 import * as dueSync from "./due-sync.service.js";
 import * as iptvPanels from "./iptv-panel.service.js";
 import { requireFeature } from "../features/features.service.js";
@@ -197,6 +198,8 @@ router.post("/banners/video", bannerLimiter, requireFeature("gerador-video"), va
 });
 // Narração do vídeo: devolve só a pronúncia. A voz é criada no aparelho da revenda.
 router.post("/banners/fala", bannerLimiter, requireFeature("gerador-video"), validate({ body: z.object({ textos: z.array(z.object({ texto: z.string().trim().min(1).max(400), ingles: z.boolean().default(false) }).strict()).min(1).max(16) }).strict() }), async (req, res) => noStore(res).json({ fonemas: await fonemas(req.valid.body.textos) }));
+// Texto escrito pela IA a partir da Wikipédia. Lista vazia = o site usa o texto montado por regras.
+router.post("/banners/texto", bannerLimiter, requireFeature("gerador-video"), validate({ body: z.object({ type: bannerType, id: z.number().int().min(1).max(999_999_999) }).strict() }), async (req, res) => noStore(res).json(await textoDaNarracao(req.valid.body)));
 // Vozes naturais (opcionais: aparecem só se foram instaladas neste servidor)
 router.get("/banners/vozes", bannerLimiter, requireFeature("gerador-video"), (_req, res) => noStore(res).json({ vozes: voz.vozes(), taxa: voz.TAXA }));
 router.post("/banners/voz", bannerLimiter, requireFeature("gerador-video"), validate({ body: z.object({ voz: z.enum(voz.IDS), velocidade: z.number().min(0.85).max(1.3).default(1), partes: z.array(z.object({ texto: z.string().trim().min(1).max(420), ingles: z.boolean().default(false) }).strict()).min(1).max(3) }).strict() }), async (req, res) => noStore(res).type("application/octet-stream").send(await voz.gerarVoz(req.valid.body)));

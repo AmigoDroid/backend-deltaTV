@@ -106,6 +106,9 @@ export async function title({ type, id }) {
   };
 }
 
+/** Só os números do título em outros catálogos, para achar o artigo na Wikipédia. Nenhum texto do TMDB vai para a IA (os termos deles proíbem). */
+export async function externalIds({ type, id }) { const d = await ask(`${type}/${id}/external_ids`, {}, 24 * HOUR); return { wikidata_id: d?.wikidata_id || null, imdb_id: d?.imdb_id || null }; }
+
 /** Imagem pelo nosso servidor: usada quando o navegador não consegue pegar direto do TMDB. */
 export async function image({ size, name }) {
   const img = await tmdbImage({ size, file: name });
