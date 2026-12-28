@@ -10,7 +10,7 @@ import { tmdbImage } from "../msx/msx-tmdb.js";
 
 export const FEATURE = "gerador-banner";
 const API = "https://api.themoviedb.org/3/";
-const HOUR = 3_600_000; const MAX_ENTRIES = 500; const MAX_ACTIVE = 10; const MAX_TEXT = 1_500_000;
+const HOUR = 3_600_000; const MAX_ENTRIES = 500; const MAX_ACTIVE = 10; const MAX_TEXT = 3_000_000;
 
 /** Listas prontas da tela. `region` BR: datas e cartaz dos cinemas do Brasil. */
 export const LISTS = {
@@ -88,8 +88,10 @@ const images = (list, order, max) => {
 };
 const withMain = (list, main) => (main && !list.some((i) => i.file === main) ? [{ file: main, w: 0, h: 0, lang: null }, ...list] : list);
 
+const names = (list, max) => [...new Set((list || []).map((p) => text(p?.name, 40)).filter(Boolean))].slice(0, max);
+
 export async function title({ type, id }) {
-  const d = await ask(`${type}/${id}`, { append_to_response: `images,${type === "tv" ? "content_ratings" : "release_dates"}`, include_image_language: "pt,en,null" }, 6 * HOUR);
+  const d = await ask(`${type}/${id}`, { append_to_response: `images,credits,${type === "tv" ? "content_ratings" : "release_dates"}`, include_image_language: "pt,en,null" }, 6 * HOUR);
   if (d.adult) throw new AppError(404, "TITLE_NOT_FOUND", "Título não disponível.");
   const br = type === "tv" ? (d.content_ratings?.results || []).find((r) => r.iso_3166_1 === "BR")?.rating
     : (d.release_dates?.results || []).find((r) => r.iso_3166_1 === "BR")?.release_dates?.map((r) => r.certification).find(Boolean);
@@ -97,6 +99,8 @@ export async function title({ type, id }) {
   return {
     ...card(d, type), original: text(d.original_title ?? d.original_name, 160), tagline: text(d.tagline, 140), overview: text(d.overview, 900), genres: (d.genres || []).map((g) => GENRE_PT[g.name] || text(g.name, 30)).filter(Boolean).slice(0, 4),
     minutes: type === "movie" ? Number(d.runtime) || null : null, seasons: type === "tv" ? Number(d.number_of_seasons) || null : null, age,
+    // Só nomes: completam a narração quando a sinopse é curta ou não existe em português
+    cast: names(d.credits?.cast, 4), directors: names(type === "tv" ? d.created_by : (d.credits?.crew || []).filter((p) => p?.job === "Director"), 2),
     backdrops: withMain(images(d.images?.backdrops, ["", "pt", "en"], 14), file(d.backdrop_path)), posters: withMain(images(d.images?.posters, ["pt", "", "en"], 14), file(d.poster_path)),
     logos: images((d.images?.logos || []).filter((l) => (Number(l.width) || 0) >= 200), ["pt", "en", ""], 6),
   };

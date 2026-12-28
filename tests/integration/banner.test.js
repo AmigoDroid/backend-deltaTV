@@ -34,6 +34,11 @@ test("busca e detalhes: logo em português primeiro, fundo sem texto primeiro e 
   assert.equal((await beta("/search?type=tv&q=serie")).body.data[0].title, "Série 7"); const d = (await beta("/title/tv/7")).body;
   assert.equal(d.age, "16"); assert.equal(d.seasons, 3); assert.equal(d.overview, "Uma história."); assert.deepEqual(d.logos.map((l) => l.file), ["logoptxyz12.png", "logoenxyz12.png"]); assert.deepEqual(d.backdrops.map((l) => l.file), ["fundo7abc.jpg", "limpoxyz12.png", "comtextoxyz12.png"]); assert.equal(d.posters[1].file, "capaptxyz12.png");
 });
+test("elenco e direção: só nomes, sem repetir", async () => {
+  responde = (u) => (u.pathname.includes("/tv/") ? { ...filme(8, { title: undefined, name: "Série 8" }), created_by: [{ name: "Ana" }], credits: { cast: [{ name: "Bia", profile_path: "/x.jpg" }, { name: "Bia" }, { name: "Caio" }] } } : { ...filme(9), credits: { cast: [], crew: [{ job: "Director", name: "Davi" }, { job: "Writer", name: "Eva" }] } });
+  const s = (await beta("/title/tv/8")).body; assert.deepEqual(s.cast, ["Bia", "Caio"]); assert.deepEqual(s.directors, ["Ana"]); assert.doesNotMatch(JSON.stringify(s), /profile|x\.jpg/);
+  const m = (await beta("/title/movie/9")).body; assert.deepEqual(m.directors, ["Davi"]); assert.deepEqual(m.cast, []); assert.match(pedidos[0].q.append_to_response, /credits/);
+});
 test("entrada inválida não chega ao TMDB", async () => {
   for (const p of ["/catalog?type=movie&list=noar", "/catalog?type=person&list=alta", "/search?type=movie&q=a", "/title/movie/abc", "/title/movie/..%2Faccount", "/image/original/abcdef12.jpg", "/image/w780/..%2F..%2Fx.jpg", "/image/w780/abc.svg"]) assert.ok((await beta(p)).status >= 400, p);
   assert.equal(pedidos.length, 0);
