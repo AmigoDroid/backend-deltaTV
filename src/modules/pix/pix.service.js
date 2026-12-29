@@ -22,6 +22,7 @@ import { getPanelSettings } from "../revenda-pro/settings.service.js";
 import { unitPriceOf, feeFor, isTopAccount, renewalEnd } from "../revenda-pro/panel.policy.js";
 import { creditTable } from "../revenda-pro/credit-price.service.js";
 import { applyExtra } from "../revenda-pro/extra-panel.service.js";
+import { applyEmergency, lockTree, tellEmergency } from "../revenda-pro/emergency.service.js";
 import { appRenewAddon } from "../whatsapp/app-renew.service.js";
 import { rateFor, MAX_CREDIT_RECHARGE } from "../credits/credit.service.js";
 
@@ -186,21 +187,21 @@ export async function createCreditCharge({ partner, user, actor, credits }) {
 }
 
 /** Mensalidade do painel Revenda Pro do Master principal, paga no Pix da plataforma. `quantity` = meses. */
-export async function createPanelCharge({ partner, user, actor, months }) {
+export async function createPanelCharge({ partner, user, actor, months, emergency = null }) {
   const provider = await getProvider();
   assertCanPay(partner);
   // Mensalidade: o Master principal paga à DeltaTV; quem está abaixo de uma conta própria também (a conta própria não recebe).
   const parent = partner.parentPartnerId ? await Partner.findByPk(partner.parentPartnerId, { attributes: ["id", "revendaHouse"] }) : null;
-  if (!partner.panelPlan || !(isTopAccount(partner) || parent?.revendaHouse)) throw new AppError(422, "MONTHLY_NOT_AVAILABLE", "A mensalidade é cobrada só do Master principal.");
+  if (!partner.panelPlan || !(isTopAccount(partner) || parent?.revendaHouse || emergency)) throw new AppError(422, "MONTHLY_NOT_AVAILABLE", "A mensalidade é cobrada só do Master principal.");
   if (!Number.isInteger(months) || months < 1 || months > 36) throw new AppError(422, "INVALID_QUANTITY", "Informe de 1 a 36 meses.");
   // Renovação pelo app ligada na rede: soma o valor por conta da árvore na mensalidade do Master principal.
   const rateCents = feeFor(partner, await getPanelSettings(partner.ownerAdminId)) + (await appRenewAddon(partner)).addonCents;
   const amountCents = rateCents * months;
   if (amountCents > MAX_CHARGE_CENTS) throw new AppError(422, "AMOUNT_TOO_HIGH", "Valor acima do limite por Pix. Pague menos meses por vez.");
-  const fields = { purpose: "panel", quantity: months, unitPriceCents: rateCents };
+  const fields = { purpose: "panel", quantity: months, unitPriceCents: rateCents, emergency };
   return openCharge({
     provider, partner, user, actor, description: `Mensalidade Revenda Pro (${months} mês(es)) - ${partner.name}`,
-    fields: { ...fields, amountCents }, reuseWhere: fields,
+    fields: { ...fields, amountCents }, reuseWhere: { ...fields, emergency: emergency ? { [Op.contains]: { from: emergency.from } } : null },
   });
 }
 
@@ -234,8 +235,10 @@ async function expireIfDue(charge) {
 /** Entrega o que foi comprado, de forma atômica e idempotente. `info` = pagamento já consultado no provedor. */
 async function fulfil(chargeId, info, actor) {
   let outcome;
+  const emergency = Boolean((await PixCharge.findByPk(chargeId, { attributes: ["emergency"] }))?.emergency);
   try {
     outcome = await sequelize.transaction(async (t) => {
+      if (emergency) await lockTree(t);
       const c = await PixCharge.findByPk(chargeId, { transaction: t, lock: t.LOCK.UPDATE });
       if (!c) throw notFound("Cobrança");
       if (c.status === "paid" || c.status === "refunded") return { already: true, reactivated: false };
@@ -245,6 +248,7 @@ async function fulfil(chargeId, info, actor) {
       const now = new Date();
       let paymentId = null;
       let reactivated = false;
+      let done = null; // renovação emergencial do Revenda Pro
 
       if (c.purpose === "invoice") {
         const r = await confirmPaymentTx(t, c.invoiceId, {
@@ -276,6 +280,7 @@ async function fulfil(chargeId, info, actor) {
           throw new AppError(409, "INVALID_STATE", "O cadastro não pode renovar o painel no estado atual.");
         }
         const settings = await getPanelSettings(partner.ownerAdminId, t);
+        done = await applyEmergency(t, partner, c.emergency, actor);
         await partner.update({ endsAt: renewalEnd(partner, c.quantity), panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null }, { transaction: t });
         reactivated = true; // os clientes voltam na hora
       } else if (c.purpose === "extra") {
@@ -308,7 +313,7 @@ async function fulfil(chargeId, info, actor) {
         actor, action: "pix.paid", entityType: "pix_charge", entityId: c.id,
         metadata: { purpose: c.purpose, partnerId: c.partnerId, amountCents: c.amountCents, invoiceId: c.invoiceId, months: c.months, quantity: c.quantity }, transaction: t,
       });
-      return { already: false, reactivated };
+      return { already: false, reactivated, emergency: done };
     });
   } catch (e) {
     if (e instanceof AppError && e.status < 500) {
@@ -324,7 +329,8 @@ async function fulfil(chargeId, info, actor) {
   }
   if (outcome.reactivated) clearMirrorAuth(); // parceria reativada pelo pagamento: o espelho não pode seguir negando pelo cache
   const charge = await reload(chargeId);
-  if (!outcome.already) pixAlert(charge).catch(() => {});
+  if (outcome.emergency) tellEmergency(charge.partnerId, outcome.emergency, { ref: charge.id, months: charge.quantity }).catch(() => {});
+  else if (!outcome.already) pixAlert(charge).catch(() => {});
   return charge;
 }
 

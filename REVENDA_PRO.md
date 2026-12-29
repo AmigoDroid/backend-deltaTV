@@ -43,6 +43,17 @@ Cada conta paga **quem está logo acima** e o dinheiro cai na conta de quem vend
   "Pago, falta crédito" e é entregue quando ele tiver créditos (ao abrir Recebimentos ou a tela de compra).
 - Preço fixo para todos: o Master compra e vende o crédito pelo mesmo valor.
 
+### Renovação emergencial
+Quando quem está acima não consegue renovar (sem crédito, em teste, vencida ou inativa), `GET /credits` traz `emergency` e a revenda pode pagar a mensalidade direto à rede (Admin ou DeltaTV): `POST /credits` `{ "credits": 1, "kind": "emergency" }`.
+- Liberada só depois de 3 tentativas de "Pagar meu painel" sem sucesso (`EMERGENCY_TRIES`), com 5 minutos de espera após cada uma (`TRY_MINUTES`): 15 minutos depois da primeira. Só vale do dia do vencimento em diante (horário de Brasília); antes disso as tentativas não contam. As tentativas valem por 24 horas.
+- O botão de pagar nunca trava: dentro dos 5 minutos o clique funciona e confere o master de novo, só não conta como tentativa nova.
+- Cada tentativa confere de novo quem está acima, que é avisado na primeira.
+- 1 mês por vez, e ela **continua na rede**; quem está acima é avisado de que não pode virar rotina.
+- Na 3ª seguida (`EMERGENCY_LIMIT`; de 20 a 60 dias entre uma e outra; várias no mesmo mês contam como uma), com o pagamento confirmado ela vai para o topo e leva quem está abaixo. A tela avisa antes. Uma renovação normal pela revenda acima zera a contagem.
+- O botão aparece sempre, com cadeado até ser liberado.
+- Se quem está acima renovar antes de o pagamento cair, ela continua na rede e os meses pagos são somados.
+- Ao ir para o topo, a renovação pela TV e a marca herdadas da rede antiga não acompanham: valem as da própria conta.
+
 ## Convite e recebimento de cada rede
 A DeltaTV (Superadmin) e cada Admin têm o próprio link e a própria forma de receber. As rotas existem nos dois prefixos
 acima; na tela são as abas **Convite e recebimento** e **Pagamentos**.

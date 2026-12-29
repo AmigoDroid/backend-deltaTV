@@ -15,6 +15,7 @@ import * as pix from "../pix/pix.service.js";
 import { normalizeNetworkLimits } from "../admin-workspaces/permissions.js";
 import { getPanelSettings } from "./settings.service.js";
 import { applyExtra, quoteExtra } from "./extra-panel.service.js";
+import { applyEmergency, emergencyOf, hasUpline, lockTree, requireEmergency, tellEmergency, tryUpline } from "./emergency.service.js";
 import { creditTable } from "./credit-price.service.js";
 import { isHouse, canManageNetwork, renewalEnd, feeFor, isTopAccount, unitPriceOf, canBuyCredits } from "./panel.policy.js";
 import { creditBalanceOf } from "../credits/credit-ledger.js";
@@ -215,6 +216,7 @@ const receiverOfOrder = (order) => order.seller_partner_id ?? order.network_id;
 export async function createOrder({ partner, user, actor, credits, kind: wanted }) {
   if (["cancelled", "blocked"].includes(partner.status)) throw new AppError(409, "INVALID_STATE", "Este cadastro não pode fazer pagamentos.");
   if (isHouse(partner)) throw new AppError(422, "HOUSE_ACCOUNT", "Esta é uma conta própria da DeltaTV: não paga mensalidade nem compra créditos.");
+  if (wanted === "emergency") return createEmergencyOrder({ partner, user, actor, months: credits });
   const top = isTopAccount(partner), buys = canBuyCredits(partner);
   if (wanted === "monthly" && !top) throw new AppError(422, "MONTHLY_NOT_AVAILABLE", "A mensalidade é cobrada só do Master principal.");
   // Para o Master principal, `credits` é a quantidade de meses quando o pedido é de mensalidade.
@@ -226,6 +228,7 @@ export async function createOrder({ partner, user, actor, credits, kind: wanted 
   const settings = await getPanelSettings(partner.ownerAdminId);
   if (kind === "credits" && credits < settings.minCredits)
     throw new AppError(422, "MIN_CREDITS", `A compra mínima é de ${settings.minCredits} créditos.`);
+  if (kind === "renewal") await tryUpline(partner);
   const { row, method, ready, seller, name } = await payeeOf(partner);
   if (!ready) throw new AppError(422, "PAYMENT_NOT_CONFIGURED", `${seller ? name : "Sua rede"} ainda não recebe por aqui. Fale com quem está acima de você.`);
   if (method === "platform") {
@@ -245,6 +248,28 @@ export async function createOrder({ partner, user, actor, credits, kind: wanted 
   return placeOrder({ partner, user, actor, row, method, seller, kind, credits, amount: unit * credits, label });
 }
 
+/** Renovação emergencial: a mensalidade vai direto para a rede (Admin ou DeltaTV); se virou rotina, a conta também sai de baixo da revenda. */
+async function createEmergencyOrder({ partner, user, actor, months }) {
+  if (months > 36) throw new AppError(422, "VALIDATION_ERROR", "Renove no máximo 36 meses por vez.");
+  const emergency = await requireEmergency(partner, months);
+  const { row, method, ready } = await paymentOf(networkIdOf(partner.ownerAdminId));
+  if (!ready) throw new AppError(422, "PAYMENT_NOT_CONFIGURED", "A sua rede ainda não configurou como receber. Fale com o suporte.");
+  if (method === "platform") return { ...pix.chargeView(await pix.createPanelCharge({ partner, user, actor, months, emergency })), method, kind: "monthly", credits: months, emergency: true };
+  const unit = feeFor(partner, await getPanelSettings(partner.ownerAdminId));
+  return placeOrder({ partner, user, actor, row, method, seller: null, kind: "monthly", credits: months, amount: unit * months, label: `Mensalidade (${months} mês(es)) Revenda Pro`, extra: { emergency } });
+}
+
+/** O que a tela mostra. O botão aparece sempre, com cadeado enquanto `available` for falso; null = esta conta já paga direto à rede. */
+export async function emergencyView(partner) {
+  if (!(await hasUpline(partner))) return null;
+  const e = await emergencyOf(partner);
+  if (!e) return { blocked: false, available: false };
+  const { sellerId: _id, ...view } = e;
+  const networkId = networkIdOf(partner.ownerAdminId);
+  const [payment, owner, settings] = await Promise.all([paymentOf(networkId), networkOwner(networkId), getPanelSettings(partner.ownerAdminId)]);
+  return { blocked: true, ...view, ready: payment.ready, payTo: owner?.name ?? "DeltaTV", monthlyFeeCents: feeFor(partner, settings) };
+}
+
 /** Painel IPTV extra: vai direto para a rede (Admin ou DeltaTV), nunca para o Master acima, em qualquer degrau. */
 export async function createExtraPanelOrder({ partner, user, actor, panelId, months }) {
   if (["cancelled", "blocked"].includes(partner.status)) throw new AppError(409, "INVALID_STATE", "Este cadastro não pode fazer pagamentos.");
@@ -261,14 +286,14 @@ async function placeOrder({ partner, user, actor, row, method, seller, kind, cre
   const open = await select(`SELECT * FROM revenda_pro_orders WHERE partner_id=:partner AND status IN ('pending','claimed')
     AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC`, { partner: partner.id });
   const receiver = seller?.id ?? networkIdOf(partner.ownerAdminId);
-  const same = open.find((o) => o.method === method && o.kind === kind && o.amount_cents === amount && o.credits === credits && receiverOfOrder(o) === receiver && (o.panel_id ?? null) === (extra.panelId ?? null)
+  const same = open.find((o) => o.method === method && o.kind === kind && o.amount_cents === amount && o.credits === credits && receiverOfOrder(o) === receiver && (o.panel_id ?? null) === (extra.panelId ?? null) && (o.emergency?.from ?? null) === (extra.emergency?.from ?? null)
     && (!extra.panelUntil || new Date(o.panel_until).getTime() === extra.panelUntil.getTime()));
   if (same) return view(same, payee(row, same)); // duplo clique ou tela reaberta: mesmo pedido
   if (open.length >= MAX_OPEN_ORDERS) throw new AppError(429, "TOO_MANY_PENDING", "Você já tem vários pedidos aguardando pagamento.");
 
   const id = crypto.randomUUID();
   const order = { id, network: networkIdOf(partner.ownerAdminId), seller: seller?.id ?? null, kind, partner: partner.id, credits, amount, method,
-    qr: null, qrImage: null, ref: null, token: null, expires: null, payUrl: null, handle: null, ipKey: null, panelId: extra.panelId ?? null, panelUntil: extra.panelUntil ?? null };
+    qr: null, qrImage: null, ref: null, token: null, expires: null, payUrl: null, handle: null, ipKey: null, panelId: extra.panelId ?? null, panelUntil: extra.panelUntil ?? null, emergency: extra.emergency ? JSON.stringify(extra.emergency) : null };
   if (method === "pix_key") {
     order.qr = buildPixPayload({ key: row.pix_key, name: row.pix_name, city: row.pix_city, amountCents: amount, txid: txidOf(id) });
   } else if (method === "infinitepay") {
@@ -291,8 +316,8 @@ async function placeOrder({ partner, user, actor, row, method, seller, kind, cre
     });
     Object.assign(order, { qr: charge.qrCode, qrImage: charge.qrCodeBase64, ref: charge.providerRef, token: row.mp_token_enc, expires: charge.expiresAt ?? expiresAt });
   }
-  await execute(`INSERT INTO revenda_pro_orders(id,network_id,seller_partner_id,kind,partner_id,credits,amount_cents,method,qr_code,qr_base64,provider_ref,mp_token_enc,expires_at,pay_url,ip_handle,ip_key_enc,panel_id,panel_until)
-    VALUES(:id,:network,:seller,:kind,:partner,:credits,:amount,:method,:qr,:qrImage,:ref,:token,:expires,:payUrl,:handle,:ipKey,:panelId,:panelUntil)`, order);
+  await execute(`INSERT INTO revenda_pro_orders(id,network_id,seller_partner_id,kind,partner_id,credits,amount_cents,method,qr_code,qr_base64,provider_ref,mp_token_enc,expires_at,pay_url,ip_handle,ip_key_enc,panel_id,panel_until,emergency)
+    VALUES(:id,:network,:seller,:kind,:partner,:credits,:amount,:method,:qr,:qrImage,:ref,:token,:expires,:payUrl,:handle,:ipKey,:panelId,:panelUntil,CAST(:emergency AS jsonb))`, order);
   await audit({ actor, action: "revenda.order.create", entityType: "revenda_order", entityId: id, metadata: { credits, kind, sellerId: order.seller, amountCents: amount, method } });
   return view(await orderById(id), payee(row, { method }));
 }
@@ -307,7 +332,9 @@ const AUTOMATIC = ["pending", "claimed", "waiting", "expired", "cancelled", "rej
  * (`automatic`) e o Master está sem saldo, o pedido fica "waiting" e é entregue quando ele tiver créditos.
  */
 async function settle(id, { actor, decidedBy = null, from, automatic = false }) {
+  const emergency = Boolean((await orderById(id))?.emergency);
   const result = await sequelize.transaction(async (transaction) => {
+    if (emergency) await lockTree(transaction);
     const [o] = await select(`SELECT * FROM revenda_pro_orders WHERE id=:id FOR UPDATE`, { id }, transaction);
     if (!o) throw notFound("Pedido");
     if (o.status === "paid") return o;
@@ -326,6 +353,7 @@ async function settle(id, { actor, decidedBy = null, from, automatic = false }) 
     } else if (o.kind === "monthly" || (o.kind === "renewal" && !o.seller_partner_id)) {
       const buyer = await Partner.findByPk(o.partner_id, { transaction, lock: transaction.LOCK.UPDATE });
       const settings = await getPanelSettings(buyer.ownerAdminId, transaction);
+      o.done = await applyEmergency(transaction, buyer, o.emergency, actor);
       await buyer.update({ endsAt: renewalEnd(buyer, o.credits), panelPlan: "paid", panelGraceDays: settings.graceDays, deviceLimit: null }, { transaction });
     } else if (!o.seller_partner_id) {
       await creditMove(transaction, { partnerId: o.partner_id, delta: o.credits, kind: "topup", rateCents: Math.round(o.amount_cents / o.credits),
@@ -359,7 +387,8 @@ async function settle(id, { actor, decidedBy = null, from, automatic = false }) 
     return { ...o, status: "paid" };
   });
   if (result.status === "paid") { clearMirrorAuth(); clearContractAccessCache(); } // clientes voltam na hora
-  orderAlerts(result).catch(() => {});
+  if (result.done) tellEmergency(result.partner_id, result.done, { ref: result.id, months: result.credits }).catch(() => {});
+  else orderAlerts(result).catch(() => {});
   return result;
 }
 

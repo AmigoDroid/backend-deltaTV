@@ -472,6 +472,7 @@ export const PixCharge = def("PixCharge", "pix_charges", {
   // Compra pelo site (migration 20261102000001): TV que recebe a licença, e-mail de quem paga e licença criada/renovada.
   mac: { type: T.CHAR(17) }, payerEmail: str(200), licenseId: { type: T.UUID },
   panelId: { type: T.UUID }, panelUntil: ts(), // painel IPTV extra (purpose 'extra')
+  emergency: { type: T.JSONB }, // renovação emergencial do Revenda Pro (purpose 'panel')
 });
 
 // Caso financeiro aberto por devolução Pix; não altera saldo nem presume recebimento.

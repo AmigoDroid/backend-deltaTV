@@ -92,6 +92,7 @@ export async function readAllAlerts(partnerId) {
 /* ---------- vencimento do painel (gerado na hora em que o sino é aberto, sem agendador) ---------- */
 
 const DAY = 86_400_000;
+const localDate = (d) => new Date(d).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
 
 /**
  * Painel vencendo em até 3 dias, no último dia ou vencido (carência). Cada vencimento gera no máximo
@@ -102,6 +103,8 @@ export async function ensureExpiryAlerts(partner, now = new Date()) {
   const ends = new Date(partner.endsAt);
   const left = Math.ceil((ends.getTime() - now.getTime()) / DAY);
   const stamp = ends.toISOString().slice(0, 16);
+  // Dias de calendário em Brasília: "hoje" é o dia do vencimento, a qualquer hora.
+  const dates = Math.round((Date.parse(localDate(ends)) - Date.parse(localDate(now))) / DAY);
   const trial = partner.panelPlan === "trial";
   const what = trial ? "O seu teste" : "O seu painel";
   const renew = partner.parentPartnerId
@@ -116,15 +119,20 @@ export async function ensureExpiryAlerts(partner, now = new Date()) {
       title: `${what} venceu`,
       message: `${what} venceu em ${day(ends)}. O painel e os clientes funcionam só até ${day(until)}. ${renew}`,
     });
-  } else if (left <= 1) {
+  } else if (dates === 0) {
+    await alertPartner(partner.id, {
+      kind: "plan", severity: "warning", link: "#/creditos", key: `plan-due0:${stamp}`,
+      title: `${what} vence hoje`, message: `${what} vence hoje, ${day(ends)}. ${renew}`,
+    });
+  } else if (dates === 1) {
     await alertPartner(partner.id, {
       kind: "plan", severity: "warning", link: "#/creditos", key: `plan-due1:${stamp}`,
       title: `${what} vence amanhã`, message: `${what} vence em ${day(ends)}. ${renew}`,
     });
-  } else if (left <= 3) {
+  } else if (dates <= 3) {
     await alertPartner(partner.id, {
       kind: "plan", severity: "important", link: "#/creditos", key: `plan-due3:${stamp}`,
-      title: `${what} vence em ${left} dias`, message: `${what} vence em ${day(ends)}. ${renew}`,
+      title: `${what} vence em ${dates} dias`, message: `${what} vence em ${day(ends)}. ${renew}`,
     });
   }
 }

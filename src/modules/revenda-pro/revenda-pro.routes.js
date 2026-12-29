@@ -306,14 +306,14 @@ router.post("/renew", stockWriteLimiter, noImpersonation,
   async (req, res) => res.json(await svc.renewPanel(req.user.partnerId, { targetId: req.user.partnerId, ...req.valid.body }, actorOf(req))));
 
 router.get("/credits", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) => {
-  const [overview, ledger, payTo, orders] = await Promise.all([
+  const [overview, ledger, payTo, orders, emergency] = await Promise.all([
     svc.overview(req.user.partnerId), listLedger({ partnerId: req.user.partnerId, ...req.valid.query }),
-    network.payeeOf(req.panel), network.recentOrders(req.user.partnerId),
+    network.payeeOf(req.panel), network.recentOrders(req.user.partnerId), network.emergencyView(req.panel),
   ]);
   // Sem Master acima, só uma Master compra (do admin ou da DeltaTV).
   const canBuy = payTo.ready && (overview.canBuyCredits || Boolean(req.panel.parentPartnerId) || overview.isTop);
   noStore(res).json({ balance: overview.credits, priceCents: overview.priceCents, rateCents: overview.priceCents,
-    maxRecharge: overview.canBuyCredits ? 1000 : 36, monthlyFeeCents: overview.monthlyFeeCents, appRenew: overview.appRenew, priceTiers: overview.priceTiers, selling: overview.selling, minCredits: overview.minCredits, canBuy, canRecharge: canBuy, orders, ledger,
+    maxRecharge: overview.canBuyCredits ? 1000 : 36, monthlyFeeCents: overview.monthlyFeeCents, appRenew: overview.appRenew, priceTiers: overview.priceTiers, selling: overview.selling, minCredits: overview.minCredits, canBuy, canRecharge: canBuy, emergency, orders, ledger,
     payTo: { name: payTo.name, phone: payTo.phone }, kind: overview.canBuyCredits ? "credits" : "renewal" });
 });
 // Lucro e faixas por quantidade desta revenda para quem está logo abaixo (só se a administração liberou). null = padrão da rede.
@@ -328,7 +328,7 @@ router.put("/credits/selling", stockWriteLimiter, noImpersonation, validate({ bo
 router.get("/credits/ledger", pixReadLimiter, validate({ query: z.object({ ...pageQuery }) }), async (req, res) =>
   noStore(res).json(await listLedger({ partnerId: req.user.partnerId, ...req.valid.query })));
 // O front só informa QUANTOS créditos (ou meses) quer; o valor é o preço do painel e o destino é quem está acima.
-router.post("/credits", pixCreateLimiter, noImpersonation, validate({ body: z.object({ credits: z.number().int().min(1).max(1000), kind: z.enum(["credits", "monthly", "renewal"]).optional() }).strict() }),
+router.post("/credits", pixCreateLimiter, noImpersonation, validate({ body: z.object({ credits: z.number().int().min(1).max(1000), kind: z.enum(["credits", "monthly", "renewal", "emergency"]).optional() }).strict() }),
   async (req, res) => noStore(res).status(201).json(await network.createOrder({ partner: req.panel, user: req.user, actor: actorOf(req), ...req.valid.body })));
 router.get("/credits/charges/:id", pixReadLimiter, validate({ params: id }), async (req, res) =>
   noStore(res).json(await network.getCharge(req.user.partnerId, req.valid.params.id)));
