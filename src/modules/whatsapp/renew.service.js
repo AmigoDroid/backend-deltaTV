@@ -24,6 +24,7 @@ import { createMercadoPago } from "../pix/providers/mercadopago.js";
 import { broadcastExpiryForClient } from "../clients/expiry-notice.service.js";
 import { renewLine } from "../revenda-pro/panel-renew.service.js";
 import { cancelQueued, linesOf } from "../revenda-pro/sigma-fila.service.js";
+import { STATE_SQL } from "../revenda-pro/network-stats.service.js";
 import { MAYBE_MADE, recreateLine } from "../revenda-pro/panel-recreate.service.js";
 import { trialOfPhone, trialReady } from "./trial-buy.service.js";
 import * as ip from "./infinitepay.client.js";
@@ -484,7 +485,10 @@ export async function pollPending() {
 /* ------------------------------------------------------------------ lembrete de vencimento */
 
 let reminding = false;
-/** Só das 9h às 20h; 1 lembrete por vencimento; poucos por rodada e com pausa entre eles (protege o número). */
+/**
+ * Só das 9h às 20h; 1 lembrete por vencimento; poucos por rodada e com pausa entre eles (protege o número).
+ * Painel da revenda desativado ou bloqueado: não envia (as TVs estão sem acesso). Renovou, volta sozinho.
+ */
 export async function sendReminders({ perRun = 20, gapMs = 9000, anyHour = false } = {}) {
   if (reminding) return 0;
   const hour = Number(new Date().toLocaleString("en-US", { timeZone: TZ, hour: "2-digit", hour12: false }));
@@ -500,7 +504,9 @@ export async function sendReminders({ perRun = 20, gapMs = 9000, anyHour = false
       const days = Math.max(1, Math.min(10, Number(rs.reminderDays) || 2));
       const due = await q(`SELECT id, name, phone, to_char(due_date, 'YYYY-MM-DD') AS "dueDate" FROM reseller_clients
         WHERE partner_id = :partnerId AND NOT is_trial AND phone IS NOT NULL AND (group_id IS NULL OR group_id = id) AND due_date = (now() AT TIME ZONE :tz)::date + :days
-          AND renew_reminded_for IS DISTINCT FROM due_date ORDER BY id LIMIT :limit`, { partnerId: bot.partnerId, tz: TZ, days, limit: perRun });
+          AND renew_reminded_for IS DISTINCT FROM due_date
+          AND EXISTS (SELECT 1 FROM partners p WHERE p.id = reseller_clients.partner_id AND ${STATE_SQL} NOT IN ('disabled', 'blocked'))
+        ORDER BY id LIMIT :limit`, { partnerId: bot.partnerId, tz: TZ, days, limit: perRun });
       for (const c of due) {
         const jid = jidOf(c.phone);
         // Marca antes de enviar: se o envio falhar, não insiste (nada de mensagens repetidas).
