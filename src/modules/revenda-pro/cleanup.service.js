@@ -41,7 +41,8 @@ const ELIGIBLE = `p.panel_plan IS NOT NULL AND p.status<>'deleted' AND NOT p.rev
   AND p.ends_at + (CASE WHEN p.panel_plan='paid' THEN COALESCE(p.panel_grace_days,0) ELSE 0 END) * interval '1 day' <= now()
   AND p.ends_at < now() - ${LIMIT}
   AND NOT EXISTS (SELECT 1 FROM audit_logs l WHERE l.entity_type='partner' AND l.entity_id=CAST(p.id AS text) AND l.action='partner.restore.admin' AND l.created_at >= now() - ${LIMIT})`;
-const KEEP = `CASE
+/** Motivo para NÃO apagar a conta `p` numa limpeza: tem crédito ou pagamento em andamento. */
+export const KEEP = `CASE
   WHEN COALESCE((SELECT balance FROM credit_wallets w WHERE w.partner_id=p.id),0) > 0 THEN 'credits'
   WHEN EXISTS (SELECT 1 FROM revenda_pro_orders o WHERE o.partner_id=p.id AND (o.status IN ('claimed','waiting') OR (o.status='pending' AND o.created_at > now() - interval '7 days'))) THEN 'payment'
   WHEN EXISTS (SELECT 1 FROM revenda_pro_orders o WHERE o.seller_partner_id=p.id AND o.status IN ('claimed','waiting')) THEN 'payment'

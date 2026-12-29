@@ -28,6 +28,7 @@ import { broadcastDeviceHint, transportForActivation } from "../../realtime/devi
 import { decryptSecret } from "../../shared/crypto.js";
 import * as clientSvc from "../clients/client.service.js";
 import { lineExpiry, providerUrl } from "../revenda-pro/panel-renew.service.js";
+import { panelWorking } from "../revenda-pro/network-stats.service.js";
 import { alertPartner } from "../notifications/alerts.service.js";
 import { trialReady } from "./trial-buy.service.js";
 import { renewSettings, planOptions, mpOf, ipOf, checkRenewal, money, brDate, plural, digitsOf, PIX_MINUTES, noDueRenewal, todayIso } from "./renew.service.js";
@@ -169,6 +170,7 @@ export async function offerFor(activationId, { launchId, window = true } = {}) {
   if (!ctx) return none;
   const root = await rootOf(ctx.partnerId);
   if (!root?.enabled) return none;
+  if (!(await panelWorking(ctx.partnerId))) return none; // painel da revenda vencido ou bloqueado: pagar não devolveria o acesso
   // Cobrança enviada pela revenda ("Cobrar na TV") ainda aberta: a TV abre direto no QR, fora da janela do vencimento.
   if (window) {
     const [pc] = await q(`SELECT id FROM whatsapp_renewals WHERE activation_id = :activationId AND channel = 'panel' AND status = 'pending'

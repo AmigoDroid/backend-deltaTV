@@ -312,6 +312,10 @@ async function settle(id, { actor, decidedBy = null, from, automatic = false }) 
     if (!o) throw notFound("Pedido");
     if (o.status === "paid") return o;
     if (!from.includes(o.status)) throw new AppError(409, "INVALID_STATE", "Este pedido não pode mais ser confirmado.");
+    if (!automatic) {
+      const [gone] = await select(`SELECT 1 FROM partners WHERE id=:id AND status='deleted'`, { id: o.partner_id }, transaction);
+      if (gone) throw new AppError(409, "BUYER_DELETED", "A conta que fez este pedido foi excluída. Recuse o pedido ou peça ao suporte para restaurar a conta.");
+    }
     const by = { id: null, name: actor?.name ?? "Admin" };
     const code = o.id.slice(0, 8);
     let note = null;
@@ -423,6 +427,44 @@ export async function refreshOrder(order) {
 export async function webhookOrder(id) {
   const order = await orderById(id);
   if (order) await refreshOrder(order);
+}
+
+/**
+ * A cada 2 minutos: o aviso do provedor pode se perder e ninguém abrir a tela de novo.
+ *  - pago, esperando saldo: entrega assim que quem vendeu tiver crédito;
+ *  - Mercado Pago: pergunta pelo pagamento; InfinitePay: só dá para perguntar depois que o aviso trouxe os identificadores.
+ */
+let reconciling = false;
+export async function reconcileOrders({ limit = 40 } = {}) {
+  const out = { checked: 0, paid: 0 };
+  if (reconciling) return out;
+  reconciling = true;
+  try {
+    const rows = [...await select(`SELECT o.* FROM revenda_pro_orders o JOIN credit_wallets w ON w.partner_id=o.seller_partner_id
+        WHERE o.status='waiting' AND w.balance >= o.credits ORDER BY o.created_at LIMIT :limit`, { limit }),
+      ...await select(`SELECT * FROM revenda_pro_orders WHERE status='pending' AND provider_ref IS NOT NULL AND method IN ('mercadopago','infinitepay')
+        AND created_at > now() - interval '3 days' AND (checked_at IS NULL OR checked_at < now() - interval '90 seconds')
+        ORDER BY checked_at NULLS FIRST, created_at LIMIT :limit`, { limit })];
+    for (const order of rows) {
+      out.checked += 1;
+      try {
+        if (order.method === "infinitepay" && order.status === "pending") {
+          await execute(`UPDATE revenda_pro_orders SET checked_at=now() WHERE id=:id`, { id: order.id });
+          const [transactionNsu, slug] = order.provider_ref.split("|");
+          if (slug) await verifyInfinitePay(order.id, { transactionNsu, slug });
+        } else await refreshOrder(order);
+        if ((await orderById(order.id))?.status === "paid") out.paid += 1;
+      } catch (error) { console.warn(`[revenda-pro] pedido ${order.id}: ${error.message}`); }
+    }
+  } finally { reconciling = false; }
+  return out;
+}
+
+/** Aviso da InfinitePay: guarda os identificadores antes de conferir. Se a conferência falhar agora, a rotina tenta de novo. */
+export async function infinitePayNotice(id, { transactionNsu, slug }) {
+  await execute(`UPDATE revenda_pro_orders SET provider_ref=:ref WHERE id=:id AND method='infinitepay' AND status='pending'`, { id, ref: `${transactionNsu}|${slug}` })
+    .catch((e) => console.warn(`[revenda-pro] pedido ${id}: ${e.message}`)); // guardar não pode impedir a conferência
+  await verifyInfinitePay(id, { transactionNsu, slug });
 }
 
 /**

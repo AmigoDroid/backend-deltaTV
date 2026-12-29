@@ -93,7 +93,9 @@ Link: `REVENDA_PRO_URL/#cadastro?convite=rv_...`
 
 `POST /api/v1/auth/revenda-pro/invite/verify` e `POST /api/v1/auth/revenda-pro/invite/register`.
 
-Painel desativado: só `/me`, `/credits` e `/renew` respondem; o resto devolve `PANEL_DISABLED`.
+Painel desativado: só `/me`, `/credits`, `/renew`, `/notifications`, `/tickets` e a conversa com a revenda de cima (`/support/upline`, `/support/chat-summary`) respondem; o resto devolve `PANEL_DISABLED`.
+Enquanto estiver desativado, o robô do WhatsApp não lembra nem cobra, e a TV não oferece a renovação.
+Pedidos pagos são conferidos a cada 2 minutos (`reconcileOrders`), mesmo se o aviso do provedor se perder.
 
 ## Controle pelo admin (abas Contas, Balanço e Revendas antigas)
 | Rota (nos dois prefixos) | Para quê |

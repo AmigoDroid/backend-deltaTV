@@ -5,6 +5,7 @@ import { generateForAll, sweepDelinquency, lastClosedCompetence, recoverMissedIn
 import { startMailWorker } from "../modules/mail/mail.worker.js";
 import {cleanupUsage} from "../modules/partner-portal-usage/usage.service.js";
 import {sweepExpiredCommercialInvites} from "../modules/partner-portal-sales/invitations.service.js";
+import { reconcileOrders } from "../modules/revenda-pro/network.service.js";
 import * as renewJobs from "../modules/whatsapp/renew.service.js";
 
 // Rotina horária e idempotente: gera a cobrança do mês e aplica a política de inadimplência.
@@ -64,6 +65,11 @@ export function startScheduler() {
   const safePix = () => runPixJobs().catch((e) => console.error("[jobs] pix falhou:", e.message));
   after(safePix, 20_000);
   every(safePix, 2 * 60 * 1000);
+  // Revenda Pro: entrega pedidos pagos cujo aviso se perdeu ou que esperavam quem vendeu ter crédito.
+  const safeOrders = () => reconcileOrders().then((r) => { if (r.paid) console.log(`[jobs] pedidos Revenda Pro: ${r.checked} conferidos, ${r.paid} entregues`); })
+    .catch((e) => console.warn("[jobs] pedidos Revenda Pro:", e.message));
+  after(safeOrders, 35_000);
+  every(safeOrders, 2 * 60 * 1000);
   // Expira reservas comerciais a cada 5 minutos. Nunca afeta licenças de TV.
   let commercialSweepRunning=false;
   const commercialSweep=async()=>{

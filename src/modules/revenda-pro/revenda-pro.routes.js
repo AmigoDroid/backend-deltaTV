@@ -78,8 +78,8 @@ router.use("/panels/integracao-sigma/worker", integracaoWorker); // worker resid
 router.use(authenticate, requirePartnerRole, portalPermissionGate);
 router.use(async (req, _res, next) => {
   req.panel = await svc.loadPanelAccount(req.user.partnerId);
-  // Painel desativado: só consulta a própria situação, compra créditos, renova a si mesmo e fala com o suporte.
-  if (panelState(req.panel) === "disabled" && !/^\/(me|credits|renew|notifications|tickets)(\/|$)/.test(req.path))
+  // Painel desativado: só consulta a própria situação, compra créditos, renova a si mesmo e fala com o suporte e com a revenda de cima.
+  if (panelState(req.panel) === "disabled" && !/^\/(me|credits|renew|notifications|tickets|support\/upline|support\/chat-summary)(\/|$)/.test(req.path))
     throw new AppError(403, "PANEL_DISABLED", "Painel desativado por falta de renovação. Renove para todos os clientes voltarem.");
   next();
 });

@@ -15,6 +15,7 @@ import { loadPanelAccount } from "./revenda-pro.service.js";
 import { panelState, accessEndsAt } from "./panel.policy.js";
 import { chatAvailable } from "./tickets.service.js";
 import { deletePartnerAsSuper } from "../admin-deletion.service.js";
+import { KEEP } from "./cleanup.service.js";
 
 const select = (sql, replacements) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const TELEGRAM = /^[A-Za-z][A-Za-z0-9_]{4,31}$/;
@@ -260,11 +261,16 @@ export async function chatSummary(partnerId) {
  * a conta sai de operação e os clientes, TVs e aparelhos dela são apagados de verdade (é o que ocupa espaço no
  * servidor). Contas pagas não: essas continuam com o suporte/admin. Confirmação pelo nome da conta.
  */
-export async function deleteTrialReseller(masterId, childId, { confirmation }, actor) {
+export async function deleteTrialReseller(masterId, childId, { confirmation }, actor, { cleaning = false } = {}) {
   const { master, child } = await ownChild(masterId, childId);
   if (child.panelPlan !== "trial") throw new AppError(409, "RESELLER_NOT_TRIAL", "Só contas em teste podem ser apagadas aqui. Para contas pagas, fale com o suporte.");
   const out = await deletePartnerAsSuper(child.id, { confirmation, deleteClients: true, deleteDevices: true,
-    reason: `Revenda em teste apagada por ${master.name}`.slice(0, 200) }, actor, undefined, { masterId: master.id });
+    reason: `Revenda em teste apagada por ${master.name}`.slice(0, 200) }, actor, undefined, { masterId: master.id }, async (partner, transaction) => {
+    // Conferido com a conta travada: quem já pagou (ou avisou que pagou) não pode ser apagado antes de o pagamento ser resolvido.
+    const [{ paying, keep }] = await sequelize.query(`SELECT EXISTS (SELECT 1 FROM revenda_pro_orders o WHERE o.partner_id=p.id AND o.status IN ('claimed','waiting')) AS paying,
+      ${KEEP} AS keep FROM partners p WHERE p.id=:id`, { replacements: { id: partner.id }, type: QueryTypes.SELECT, transaction });
+    if (paying || (cleaning && keep)) throw new AppError(409, "RESELLER_PAYING", "Esta revenda tem um pagamento em andamento. Confirme ou recuse em Recebimentos antes de apagar.");
+  });
   // Histórico de testes grátis e dados do robô do WhatsApp dela também saem (economia de espaço).
   await select(`WITH a AS (DELETE FROM trial_generations WHERE partner_id = :id RETURNING 1) SELECT count(*)::int AS n FROM a`, { id: child.id }).catch(() => null);
   return { deleted: true, removedClients: out.removedClients, removedActivations: out.removedActivations, removedDevices: out.removedDevices };
@@ -278,12 +284,12 @@ export async function deleteExpiredTrials(masterId, actor) {
       AND p.status <> 'deleted' AND (p.ends_at IS NULL OR p.ends_at < now())
       AND NOT EXISTS (SELECT 1 FROM partners x WHERE x.parent_partner_id = p.id AND x.status <> 'deleted')
     ORDER BY p.ends_at NULLS FIRST LIMIT 200`, { masterId });
-  let deleted = 0, clients = 0, devices = 0; const failed = [];
+  let deleted = 0, clients = 0, devices = 0, kept = 0; const failed = [];
   for (const r of rows) {
     try {
-      const out = await deleteTrialReseller(masterId, r.id, { confirmation: r.name }, actor);
+      const out = await deleteTrialReseller(masterId, r.id, { confirmation: r.name }, actor, { cleaning: true });
       deleted++; clients += out.removedClients || 0; devices += out.removedDevices || 0;
-    } catch (e) { failed.push({ name: r.name, message: e.message }); }
+    } catch (e) { if (e.code === "RESELLER_PAYING") kept++; failed.push({ name: r.name, message: e.message }); }
   }
-  return { deleted, removedClients: clients, removedDevices: devices, failed: failed.slice(0, 10), more: rows.length === 200 };
+  return { deleted, kept, removedClients: clients, removedDevices: devices, failed: failed.slice(0, 10), more: rows.length === 200 };
 }

@@ -24,7 +24,7 @@ import { createMercadoPago } from "../pix/providers/mercadopago.js";
 import { broadcastExpiryForClient } from "../clients/expiry-notice.service.js";
 import { renewLine } from "../revenda-pro/panel-renew.service.js";
 import { cancelQueued, linesOf } from "../revenda-pro/sigma-fila.service.js";
-import { STATE_SQL } from "../revenda-pro/network-stats.service.js";
+import { STATE_SQL, panelWorking } from "../revenda-pro/network-stats.service.js";
 import { MAYBE_MADE, recreateLine } from "../revenda-pro/panel-recreate.service.js";
 import { trialOfPhone, trialReady } from "./trial-buy.service.js";
 import * as ip from "./infinitepay.client.js";
@@ -125,8 +125,17 @@ async function handoff(bot, chat, jid, s, clientText, alertTitle, alertText) {
     key: `wa-renew:${chat.id}:${new Date().toISOString().slice(0, 13)}` });
 }
 
+/** Painel da revenda vencido ou bloqueado: as TVs estão sem acesso, então não cobra (o cliente pagaria e continuaria sem sinal). */
+async function refuseIfPanelOff(bot, chat, jid) {
+  if (await panelWorking(bot.partnerId)) return false;
+  await clearFlow(chat.id);
+  await say(bot, jid, "A renovação não está disponível no momento, por isso não vou gerar nenhuma cobrança. 🙏\n\nPara falar com o atendente, digite *3*.");
+  return true;
+}
+
 /** Cliente pediu para renovar ("5", "renovar", "pagar"…). */
 export async function startRenew(bot, chat, jid, s) {
+  if (await refuseIfPanelOff(bot, chat, jid)) return undefined;
   const rs = renewSettings(bot);
   if (!rs.enabled) return handoff(bot, chat, jid, s, "👍 Já chamei o atendente para fazer a sua renovação. Ele te responde por aqui em breve.",
     "Cliente quer renovar", "pediu para renovar a assinatura no WhatsApp.");
@@ -162,6 +171,7 @@ async function showPlans(bot, chat, jid, s, client) {
 /** Resposta do cliente enquanto está no meio da renovação. Devolve true se tratou a mensagem. */
 export async function onFlowMessage(bot, chat, jid, s, t, raw) {
   const data = chat.flowData || {};
+  if (["renew_pick", "renew_mac", "renew_plan"].includes(chat.flow) && t !== "3" && await refuseIfPanelOff(bot, chat, jid)) return true; // venceu no meio da conversa
   if (chat.flow === "renew_pick") {
     const i = Number(t) - 1;
     const id = Number.isInteger(i) && data.ids?.[i];

@@ -12,6 +12,11 @@ const select = (sql, replacements) => sequelize.query(sql, { replacements, type:
 export const STATE_SQL = `CASE WHEN p.status<>'active' THEN 'blocked'
   WHEN p.ends_at + (CASE WHEN p.panel_plan='paid' THEN COALESCE(p.panel_grace_days,0) ELSE 0 END) * interval '1 day' <= now() THEN 'disabled'
   WHEN p.panel_plan='trial' THEN 'trial' WHEN p.ends_at <= now() THEN 'grace' ELSE 'active' END`;
+/** O painel desta conta está funcionando (teste no prazo, pago ou na carência)? Vencido, suspenso, bloqueado ou excluído: não. */
+export async function panelWorking(partnerId) {
+  const [row] = await select(`SELECT ${STATE_SQL} NOT IN ('disabled', 'blocked') AS ok FROM partners p WHERE p.id = :partnerId`, { partnerId });
+  return Boolean(row?.ok);
+}
 const LIVE = "p.panel_plan IS NOT NULL AND p.status<>'deleted'";
 /** Topo de uma rede: ninguém do Revenda Pro acima. */
 export const TOP_SQL = `(p.parent_partner_id IS NULL OR NOT EXISTS (SELECT 1 FROM partners up WHERE up.id=p.parent_partner_id AND up.panel_plan IS NOT NULL AND up.status<>'deleted'))`;

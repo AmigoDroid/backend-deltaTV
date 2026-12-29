@@ -56,6 +56,6 @@ revendaProWebhooks.post("/mercadopago/:id", webhookLimiter, validate({ params: i
 revendaProWebhooks.post("/infinitepay/:id", webhookLimiter, validate({ params: id }), async (req, res) => {
   const transactionNsu = String(req.body?.transaction_nsu ?? "");
   const slug = String(req.body?.invoice_slug ?? req.body?.slug ?? "");
-  if (/^[\w-]{1,160}$/.test(transactionNsu) && /^[\w-]{1,160}$/.test(slug)) await svc.verifyInfinitePay(req.valid.params.id, { transactionNsu, slug });
+  if (/^[\w-]{1,160}$/.test(transactionNsu) && /^[\w-]{1,160}$/.test(slug)) await svc.infinitePayNotice(req.valid.params.id, { transactionNsu, slug });
   res.status(200).json({ success: true });
 });
