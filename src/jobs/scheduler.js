@@ -113,6 +113,12 @@ export function startScheduler() {
   const financeBook=()=>import("../modules/finance-report/finance-report.service.js").then((m)=>m.keepBook()).catch(e=>console.warn('[jobs] livro financeiro:',e.message));
   after(financeBook,70_000);
   every(financeBook,60*60*1000);
+  // Histórico que só crescia: sessões vencidas e registros técnicos antigos (history-cleanup.js diz o que sai e o que fica).
+  const historyCleanup=()=>import("./history-cleanup.js").then((m)=>m.cleanHistory())
+    .then((r)=>{if(Object.keys(r).length)console.log('[jobs] limpeza do histórico:',JSON.stringify(r));})
+    .catch(e=>console.warn('[jobs] limpeza do histórico:',e.message));
+  after(historyCleanup,600_000);
+  every(historyCleanup,24*60*60*1000);
   startMailWorker(); // fila de e-mails (só age se SMTP_HOST/MAIL_FROM estiverem definidos)
   return () => {stopped=true;for(const handle of timers){clearInterval(handle);clearTimeout(handle);}};
 }

@@ -11,9 +11,6 @@ import { requireDevice } from "../access/access.middleware.js";
 import { checkActivation } from "../access/access.service.js";
 import { decryptSecret, encryptSecret } from "../../shared/crypto.js";
 import { isPlaylistHead, readMediaHead, rewritePlaylist, shouldInspectPlaylist, isHlsContentType } from "./hls-rewrite.js";
-import { liveVariantOrigin } from "./live-variant.js";
-import { repo as catalogRepo } from "../catalog/catalog.runtime.js";
-import { resolvePlayable, isUuid } from "../catalog/query.service.js";
 import { isXtreamId, resolvePlayable as resolveXtreamPlayable } from "../xtream/xtream.catalog.js";
 import { xtreamAccountOf } from "../xtream/xtream.client.js";
 import {
@@ -33,13 +30,14 @@ import {
  * até ela mesma revogá-la — o bloqueio aqui impede novas URLs, não anula o que já foi entregue.
  */
 const router = Router();
+const isUuid = (v) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
 let activeProxies = 0;
 const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
 
 router.get("/:sourceId/:ref", requireDevice("play"), async (req, res) => {
   const { activation } = req.device;
   const ref = req.params.ref.replace(/\.[A-Za-z0-9]{2,5}$/, ""); // remove a extensão-dica (.ts, .m3u8...)
-  // A extensão-dica também escolhe a variante de um canal ao vivo (HLS x MPEG-TS), ver live-variant.js.
+  // A extensão-dica também escolhe a variante de um canal ao vivo (HLS x MPEG-TS).
   const hint = (req.params.ref.match(/\.([A-Za-z0-9]{2,5})$/)?.[1] ?? "").toLowerCase();
   let target;
   let deliveryMode;
@@ -53,20 +51,8 @@ router.get("/:sourceId/:ref", requireDevice("play"), async (req, res) => {
     target = row.origin;
     deliveryMode = "proxy";
   } else if (isUuid(ref)) {
-    // Catálogo persistente: o id é estável e a origem (cifrada) só existe no servidor. A autorização da lista é a mesma de antes.
-    const personal = req.params.sourceId === PERSONAL;
-    const source = personal
-      ? null
-      : await getAllowedSource(activation, req.params.sourceId);
-    const scope = personal
-      ? { type: "activation", id: activation.id }
-      : { type: "source", id: source.id };
-    const row = await resolvePlayable({ repo: catalogRepo, scope, id: ref });
-    if (!row) throw new AppError(404, "NOT_FOUND", "Item não encontrado.");
-    let origin = decryptSecret(row.originEnc);
-    if (row.kind === "live") origin = liveVariantOrigin(origin, hint);
-    target = personal ? origin : signedOrigin(source, origin);
-    deliveryMode = personal ? "proxy" : source.deliveryMode;
+    // Id do catálogo antigo, que saiu do banco na migration 20261019000001: não existe mais.
+    throw new AppError(404, "NOT_FOUND", "Item não encontrado.");
   } else if (req.params.sourceId === PERSONAL) {
     // Playlist do próprio cliente (servidor do provedor da parceria + credenciais guardadas cifradas).
     const r = await resolvePersonalOrigin(activation, ref);

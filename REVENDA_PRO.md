@@ -249,3 +249,9 @@ Mostra a foto de perfil do WhatsApp em Clientes e TVs. Enquanto está em beta, s
 - Proteção do número: uma consulta por vez; 6 a 12 s de intervalo para quem está na tela e 40 a 90 s na busca adiantada; no máximo 100 por dia por robô, sendo até 70 adiantadas. A contagem fica no banco e vale mesmo se o servidor reiniciar. Quatro falhas seguidas param a fila por 10 minutos.
 - Nono dígito: tenta sem e com o 9, porque a Evolution tira o 9 sozinha.
 - Teste: `tests/unit/whatsapp-photo-book.test.js` e `tests/integration/whatsapp-photos.test.js`.
+
+## Exame do banco e limpeza do histórico
+- `node scripts/db-check.mjs`: só lê. Mostra migrations pendentes, tabelas diferentes do projeto, tamanho, tabelas vazias, dados estranhos, saldo x extrato e ligações quebradas. Não mostra nome, telefone, MAC, código nem senha.
+- Limpeza diária (`src/jobs/history-cleanup.js`, 10 min depois de ligar o servidor): sessões vencidas há mais de 30 dias, cliques do Superadmin com mais de 6 meses, linhas alteradas e logins com mais de 12 meses. Ações de negócio na auditoria não são apagadas.
+- Tabela nova precisa do gatilho `deltatv_row_audit` ou entrar em `NO_ROW_AUDIT` (migration 49). `tests/integration/db-structure.test.js` cobra isso.
+- Ao criar migration que muda tabela ou coluna, refaça `scripts/db-check.schema.json`.

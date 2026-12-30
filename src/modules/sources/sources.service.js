@@ -458,15 +458,6 @@ export async function resolvePersonalOrigin() {
   throw notFound("Item");
 }
 
-/* ---------- Cola com o catálogo persistente (catalog.runtime.js) ---------- */
-
-let catalogInvalidator = null;
-/** O catálogo registra aqui como descartar o catálogo de uma ativação (a lista da TV mudou). */
-export const setCatalogInvalidator = (fn) => {
-  catalogInvalidator = fn;
-};
-export const invalidateActivationCatalog = (activationId) => catalogInvalidator?.(activationId);
-
 /** URL (com credenciais — só no servidor) da playlist cadastrada para a fonte. */
 export const playlistUrlForSource = (source) => {
   if (!source?.urlEnc) throw new AppError(422, "SOURCE_WITHOUT_URL", "A fonte não tem URL de playlist.");

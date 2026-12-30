@@ -492,7 +492,11 @@ test("financial receipts include Pix without double counting linked payments", a
   const r = await request("/admin/control/reports?partnerId=" + p1.id);
   assert.equal(r.status, 200, JSON.stringify(r));
   assert.equal(Number(r.data.finance.revenueCents), 5000);
-  assert.equal(r.data.clients.active,2);
+  // As licenças deste arquivo são de teste, e teste não conta como cliente ativo.
+  assert.equal(r.data.clients.active, 0);
+  await db.License.update({ isTrial: false }, { where: { id: batch[1].id } });
+  assert.equal((await request("/admin/control/reports?partnerId=" + p1.id)).data.clients.active, 2);
+  await db.License.update({ isTrial: true }, { where: { id: batch[1].id } });
   const other = await request("/admin/control/reports?partnerId=" + p2.id);
   assert.equal(Number(other.data.finance.revenueCents), 12345);
 });
