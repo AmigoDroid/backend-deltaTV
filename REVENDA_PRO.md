@@ -257,3 +257,9 @@ Mostra a foto de perfil do WhatsApp em Clientes e TVs. Enquanto está em beta, s
 - Limpeza diária (`src/jobs/history-cleanup.js`, 10 min depois de ligar o servidor): sessões vencidas há mais de 30 dias, cliques do Superadmin com mais de 6 meses, linhas alteradas e logins com mais de 12 meses. Ações de negócio na auditoria não são apagadas.
 - Tabela nova precisa do gatilho `deltatv_row_audit` ou entrar em `NO_ROW_AUDIT` (migration 49). `tests/integration/db-structure.test.js` cobra isso.
 - Ao criar migration que muda tabela ou coluna, refaça `scripts/db-check.schema.json`.
+
+## Monitor de DNS e e-mail de queda
+- Cada endereço é testado a cada 4 s (limite de 2 s). Falhou, testa de novo em 1 s; duas falhas seguidas marcam `down` e avisam as TVs. Duas respostas boas marcam a volta.
+- O IP de cada domínio fica guardado entre os testes (`probe-address.js`). Sem isso, poucos domínios mortos ocupavam as vagas de consulta de nome do processo e DNS bons eram marcados como fora do ar.
+- E-mail (`outage-alerts.js`): só depois de 5 min sem nenhuma resposta em todos os DNS do código; um e-mail por endereço, no máximo 1 por hora; o mesmo código só avisa de novo depois de recuperar e de 6 h. Se metade ou mais dos DNS cair junto, segura o e-mail e registra no log (internet da VPS).
+- Teste: `tests/unit/dns-outage-alerts.test.js` e `tests/integration/dns-outage-alerts.test.js`.

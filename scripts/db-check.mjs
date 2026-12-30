@@ -86,7 +86,7 @@ try {
     console.log("\n   Detalhes (tem dados de clientes: não publique)");
     const show = async (label, sql, line) => { console.log(`   - ${label}:`); list(await q(sql), (r) => `  ${line(r)}`); };
     await show("código ativo sem DNS", `SELECT p.name AS conta, c.code FROM partner_codes c JOIN partners p ON p.id = c.partner_id WHERE c.deleted_at IS NULL AND c.status = 'active' AND c.provider_id IS NULL AND NOT EXISTS (SELECT 1 FROM code_server_pools s WHERE s.code_id = c.id) LIMIT 30`, (r) => `${r.conta}: código ${r.code}`);
-    await show("DNS com mais de um código ativo", `SELECT p.name AS conta, v.name AS dns, string_agg(c.code || ' (criado em ' || to_char(c.created_at, 'DD/MM/YYYY') || ', ' || (SELECT count(*) FROM activations a WHERE a.partner_code_id = c.id AND a.status <> 'revoked') || ' TVs)', ', ' ORDER BY c.created_at) AS codigos FROM partner_codes c JOIN partners p ON p.id = c.partner_id JOIN partner_providers v ON v.id = c.provider_id
+    await show("DNS com mais de um código ativo", `SELECT p.name AS conta, v.name AS dns, string_agg(c.code || ' (criado em ' || to_char(c.created_at, 'DD/MM/YYYY') || COALESCE(' por ' || (SELECT u.name FROM admin_users u WHERE u.id::text = c.created_by::text), ' pelo sistema') || ', ' || (SELECT count(*) FROM activations a WHERE a.partner_code_id = c.id AND a.status <> 'revoked') || ' TVs)', ', ' ORDER BY c.created_at) AS codigos FROM partner_codes c JOIN partners p ON p.id = c.partner_id JOIN partner_providers v ON v.id = c.provider_id
       WHERE c.deleted_at IS NULL AND c.status = 'active' GROUP BY p.name, v.id, v.name HAVING count(*) > 1 LIMIT 30`, (r) => `${r.conta}, ${r.dns}: ${r.codigos}`);
     await show("TV ativa com código apagado", `SELECT p.name AS conta, a.mac, c.code, to_char(c.deleted_at, 'DD/MM/YYYY') AS dia, v.name AS dns, (SELECT string_agg(n.code, ', ') FROM partner_codes n WHERE n.partner_id = a.partner_id AND n.provider_id = a.provider_id AND n.deleted_at IS NULL AND n.status = 'active') AS novo
       FROM activations a JOIN partner_codes c ON c.id = a.partner_code_id LEFT JOIN partners p ON p.id = a.partner_id LEFT JOIN partner_providers v ON v.id = a.provider_id WHERE a.status = 'active' AND c.deleted_at IS NOT NULL LIMIT 30`, (r) => `${r.conta}, TV ${r.mac}, DNS ${r.dns || "nenhum"}: código ${r.code} apagado em ${r.dia}. Código em uso neste DNS: ${r.novo || "nenhum"}`);
@@ -94,6 +94,19 @@ try {
     await show("ficha de cliente sem TV ativa na conta", `SELECT p.name AS conta, c.name AS cliente, c.mac FROM reseller_clients c JOIN partners p ON p.id = c.partner_id WHERE NOT EXISTS (SELECT 1 FROM activations a WHERE a.partner_id = c.partner_id AND a.mac = c.mac AND a.status <> 'revoked') LIMIT 30`, (r) => `${r.conta}: ${r.cliente}, TV ${r.mac}`);
     await show("DNS que mais mudaram de estado nos últimos 7 dias", `SELECT p.name AS conta, v.name AS dns, count(*)::int AS n, count(*) FILTER (WHERE e.state = 'down')::int AS quedas, count(*) FILTER (WHERE e.state = 'slow')::int AS lento FROM provider_health_events e JOIN partner_providers v ON v.id = e.provider_id JOIN partners p ON p.id = v.partner_id
       WHERE e.occurred_at > now() - interval '7 days' GROUP BY p.name, v.id, v.name ORDER BY 3 DESC LIMIT 8`, (r) => `${r.conta}, ${r.dns}: ${r.n} mudanças, ${r.quedas} quedas, ${r.lento} vezes lento`);
+    // Quedas de 7 dias, uma vez por endereço (várias contas podem usar o mesmo DNS). "Juntas": pelo menos 3 outros endereços caíram nos mesmos 30 s.
+    const FALLS = `WITH one AS (SELECT DISTINCT ON (lower(rtrim(base_url, '/'))) id, lower(rtrim(base_url, '/')) AS url, name FROM partner_providers WHERE deleted_at IS NULL AND status = 'active' ORDER BY 2, created_at),
+      ev AS (SELECT o.url, o.name, e.state, e.note, e.occurred_at AS at, lag(e.state) OVER w AS before, min(CASE WHEN e.state NOT IN ('down', 'suspect') THEN e.occurred_at END) OVER (PARTITION BY e.provider_id ORDER BY e.occurred_at DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS back
+        FROM provider_health_events e JOIN one o ON o.id = e.provider_id WHERE e.occurred_at > now() - interval '7 days' WINDOW w AS (PARTITION BY e.provider_id ORDER BY e.occurred_at)),
+      falls AS (SELECT url, name, at, note, floor(extract(epoch FROM at) / 30) AS slot, extract(epoch FROM back - at) AS secs FROM ev WHERE state = 'down' AND before IS DISTINCT FROM 'down'),
+      slots AS (SELECT slot, count(DISTINCT url) - 1 AS others FROM falls GROUP BY slot),
+      f AS (SELECT falls.*, slots.others FROM falls JOIN slots USING (slot))`;
+    const PCT = (cond) => `round(100.0 * count(*) FILTER (WHERE ${cond}) / count(*))::int`;
+    const COLS = `count(*)::int AS n, round((percentile_cont(0.5) WITHIN GROUP (ORDER BY secs))::numeric)::int AS meio, ${PCT("secs < 30")} AS curtas, ${PCT("secs >= 300")} AS longas, ${PCT("others >= 3")} AS juntas`;
+    const text = (r) => `${r.n} quedas, duração típica ${r.meio ?? "?"} s, ${r.curtas}% com menos de 30 s, ${r.longas}% com 5 min ou mais, ${r.juntas}% juntas com outros DNS`;
+    await show("quedas em 7 dias, todos os DNS", `${FALLS} SELECT (SELECT count(*) FROM one)::int AS urls, count(DISTINCT url)::int AS com, ${COLS} FROM f HAVING count(*) > 0`, (r) => `${r.com} de ${r.urls} endereços caíram: ${text(r)}`);
+    await show("quedas em 7 dias, por DNS", `${FALLS} SELECT name, ${COLS} FROM f GROUP BY url, name ORDER BY 2 DESC LIMIT 12`, (r) => `${r.name}: ${text(r)}`);
+    await show("motivo das quedas", `${FALLS} SELECT COALESCE(NULLIF(regexp_replace(note, '[0-9]{1,3}(\\.[0-9]{1,3}){3}(:[0-9]+)?', '[ip]', 'g'), ''), 'sem motivo') AS motivo, count(*)::int AS n FROM f GROUP BY 1 ORDER BY 2 DESC LIMIT 8`, (r) => `${r.motivo}: ${r.n}`);
   }
 
   title("8. Dinheiro e créditos (o certo é 0)");

@@ -3,26 +3,21 @@ import https from 'node:https';
 import { isIP } from 'node:net';
 import { monitorProbeUrl } from './url-utils.js';
 import { isReachableHttpStatus } from './probe-policy.js';
+import { addressBook } from './probe-address.js';
 
 // O lookup injetado em produção é safeLookup. O transporte usa exatamente os
 // endereços validados, mantendo hostname/Host e SNI para o provedor HTTPS.
 export function createFastHttp(lookup, slowMs) {
-  const resolving = new Map();
-  function addresses(host) {
-    if (resolving.has(host)) return resolving.get(host);
-    const task = new Promise((resolve, reject) => lookup(host, {all:true}, (err, rows) =>
-      err ? reject(err) : resolve(rows))).finally(() => resolving.delete(host));
-    resolving.set(host, task);
-    return task;
-  }
+  const book = addressBook(lookup);
   return function probe(raw, timeoutMs = 2000) {
     const start = performance.now();
     return new Promise(resolve => {
-      let request, finished = false, address;
+      let request, finished = false, address, host;
       const finish = (good, status, error) => {
         if (finished) return;
         finished = true;
         clearTimeout(deadline);
+        if (!good && status === null && host) book.failed(host);
         const latencyMs = Math.round(performance.now()-start);
         resolve({good, status, error, address, latencyMs, slow:good && latencyMs > slowMs, sampledAt:new Date()});
       };
@@ -32,8 +27,8 @@ export function createFastHttp(lookup, slowMs) {
       }, timeoutMs);
       (async () => {
         const target = monitorProbeUrl(raw);
-        const host = target.hostname.replace(/^\[|\]$/g, '');
-        const rows = await addresses(host);
+        host = target.hostname.replace(/^\[|\]$/g, '');
+        const rows = await book.get(host);
         if (finished) return;
         address = rows[0].address;
         if (!isIP(address)) throw new Error('Endereço inválido');

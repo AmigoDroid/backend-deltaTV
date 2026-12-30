@@ -5,13 +5,12 @@ import https from "node:https";
 import { Op, QueryTypes } from "sequelize";
 import { sequelize } from "../../db/sequelize.js";
 import { recordHealthChanges } from "./health-history.js";
-import { Partner, PartnerCode, PartnerProvider, ProviderHealth, CodeFailover, CodeServerPool, ProviderHealthEvent } from "../../db/models/index.js";
+import { PartnerCode, PartnerProvider, ProviderHealth, ProviderHealthEvent } from "../../db/models/index.js";
 import { assertPublicUrl, safeLookup } from "../../shared/ssrf.js";
 import { clearMirrorAuth } from "../mirror/mirror.cache.js";
 import { queueRefreshForDownProvider } from "./active-route.service.js";
 import { clearResolutionCache } from "./resolve.service.js";
-import { sendMail } from "../mail/mail.transport.js";
-import { env } from "../../config/env.js";
+import { alertOutages } from "./outage-alerts.js";
 import { broadcastChange } from "../../realtime/socket.js";
 import {getServicePlan} from "../service-plans/plan.service.js";
 import { invalidatePartnerServerAlerts } from "./visibility.service.js";
@@ -34,7 +33,7 @@ const MAX_PER_CYCLE = int("PROVIDER_MONITOR_MAX_PER_CYCLE",60,5,250);
 const PROBE_TTL_MS = Math.min(int("PROVIDER_MONITOR_DEDUP_TTL_MS",5000,1000,120_000), INTERVAL*1000-1000);
 let fastMonitor, initialTimer, panelTimer;
 const panelChanges = new Set();
-let timer, running=false, alertRunning=false, cycles=0, lastCleanup=0, alertCursor=null;
+let timer, running=false, alertRunning=false, cycles=0, lastCleanup=0;
 
 /** Sondagem HTTP leve na URL base cadastrada: NÃO acrescenta /player_api.php.
  * Apenas mede se a origem respondeu (status 200..499, exceto 429), sem
@@ -186,60 +185,10 @@ export async function monitorOnce() {
     // E-mail e milhares de códigos NÃO bloqueiam o loop de sondagem.
     if(++cycles % 3 === 0 && !alertRunning) {
       alertRunning=true;
-      void alertOutages().catch(e=>console.error("[provider-monitor] alertas",e.message))
+      void alertOutages({freshMs:Math.max(180_000,INTERVAL*3000)}).catch(e=>console.error("[provider-monitor] alertas",e.message))
         .finally(()=>{alertRunning=false;});
     }
   }finally{running=false;}
-}
-
-// Notifica somente incidentes confirmados, por código, e apenas quando TODAS suas URLs estão DOWN.
-async function alertOutages() {
-  // Cursor com lote fixo: independe do número total de códigos cadastrados.
-  const where = { status: "active", deletedAt:null, ...(alertCursor ? { id: { [Op.gt]: alertCursor } } : {}) };
-  let codes = await PartnerCode.findAll({where, attributes:["id","partnerId","code","providerId"],order:[["id","ASC"]],limit:200,raw:true});
-  if (!codes.length && alertCursor) {
-    alertCursor = null;
-    codes = await PartnerCode.findAll({where:{status:"active",deletedAt:null},attributes:["id","partnerId","code","providerId"],order:[["id","ASC"]],limit:200,raw:true});
-  }
-  if (!codes.length) return;
-  alertCursor = codes[codes.length - 1].id;
-  const links=await CodeServerPool.findAll({where:{codeId:{[Op.in]:codes.map(c=>c.id)}},attributes:["codeId","providerId"],raw:true});
-  const pools=new Map();for(const l of links){if(!pools.has(l.codeId))pools.set(l.codeId,[]);pools.get(l.codeId).push(l.providerId);}
-  const providerIds = [...new Set(codes.flatMap(c => [...(pools.get(c.id) || []), c.providerId].filter(Boolean)))];
-  const activeProviders=await PartnerProvider.findAll({where:{status:"active",deletedAt:null,id:{[Op.in]:providerIds}},attributes:["id"],raw:true});
-  const activeIds=new Set(activeProviders.map(p=>p.id));
-  const states=await ProviderHealth.findAll({where:{providerId:{[Op.in]:providerIds}},attributes:["providerId","state","lastCheckedAt"],raw:true});
-  const health=new Map(states.map(s=>[s.providerId,s]));
-  const known=await CodeFailover.findAll({where:{codeId:{[Op.in]:codes.map(c=>c.id)}},attributes:["id","codeId","outageNotifiedAt"],raw:false});
-  const byCode=new Map(known.map(s=>[s.codeId,s]));
-  const now=Date.now(), activeCutoff=Math.max(180_000,INTERVAL*3000);
-  let emails=0;
-  for(const code of codes){
-    const ids=(pools.get(code.id)|| (code.providerId?[code.providerId]:[])).filter(id=>activeIds.has(id));
-    if(!ids.length)continue;
-    const unavailable=ids.every(id=>{
-      const h=health.get(id);
-      return h?.state==="down" && h.lastCheckedAt && now-new Date(h.lastCheckedAt).getTime()<activeCutoff;
-    });
-    const recovered=ids.some(id=>["healthy", "slow"].includes(health.get(id)?.state));
-    let state=byCode.get(code.id);
-    if(!unavailable && (!recovered || !state?.outageNotifiedAt))continue;
-    if(recovered && state?.outageNotifiedAt){await state.update({outageNotifiedAt:null});continue;}
-    if(!unavailable || state?.outageNotifiedAt)continue;
-    if(emails>=20){console.warn("[provider-monitor] lote de alertas limitado; restantes na próxima rodada");break;}
-    if(!env.mail.configured)continue;
-    if(!(await getServicePlan(code.partnerId)).features.emailAlerts)continue;
-    const partner=await Partner.findByPk(code.partnerId,{attributes:["contactEmail"]});
-    if(partner?.contactEmail){
-      emails++;
-      try{
-        await sendMail({to:partner.contactEmail,subject:`[Delta TV] Servidores indisponíveis — código ${code.code}`,
-          text:`Todos os endereços vinculados ao código ${code.code} estão indisponíveis. Consulte parceiro.deltatv.com.br.`});
-        if(!state)state=await CodeFailover.create({codeId:code.id,originalProviderId:code.providerId,currentProviderId:code.providerId});
-        await state.update({outageNotifiedAt:new Date()});
-      }catch(e){console.error("[provider-monitor] alerta por e-mail",e.message);}
-    }
-  }
 }
 
 export function startProviderMonitor() {
