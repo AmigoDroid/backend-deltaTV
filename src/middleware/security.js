@@ -122,6 +122,8 @@ export const stockWriteLimiter = limiter(60_000, 20, (req) => `stockwrite:${req.
 export const macWriteLimiter = limiter(60_000, 20, (req) => `macwrite:${req.user?.id ?? req.ip}`);
 // Leitura da lista do painel IPTV: cada uma entra no painel de fora. Separada das ações, para editar vários clientes seguidos.
 export const panelReadLimiter = limiter(60_000, 30, (req) => `panelread:${req.user?.id ?? req.ip}`);
+// Fotos dos clientes: a tela pergunta de novo a cada poucos segundos enquanto a fila anda.
+export const photosLimiter = limiter(60_000, 40, (req) => `waphotos:${req.user?.id ?? req.ip}`);
 // Gerador de banner: buscas e imagens do TMDB, por usuário.
 export const bannerLimiter = limiter(60_000, 90, (req) => `banner:${req.user?.id ?? req.ip}`);
 export const bannerImageLimiter = limiter(60_000, 240, (req) => `bannerimg:${req.user?.id ?? req.ip}`);

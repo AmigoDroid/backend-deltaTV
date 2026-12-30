@@ -103,3 +103,5 @@ export async function fetchInstance(name) {
   return i ? { phone: (i.ownerJid || i.owner || "").split("@")[0] || null, profileName: i.profileName || null, savedState: i.connectionStatus || null } : null;
 }
 export const sendText = (name, number, text) => call("POST", `/message/sendText/${enc(name)}`, { number, text, delay: 800 });
+/** Link da foto de perfil de um número, ou null (sem foto, escondida ou número sem WhatsApp). Nada é baixado aqui. */
+export const profilePicture = (name, number) => call("POST", `/chat/fetchProfilePictureUrl/${enc(name)}`, { number: String(number) }).then((r) => r?.profilePictureUrl || null);

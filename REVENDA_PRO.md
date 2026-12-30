@@ -238,3 +238,10 @@ O servidor só entrega os dados do TMDB. O banner é desenhado no navegador (can
   - No plano gratuito o Google pode usar o que recebe para melhorar os produtos dele. Só vai texto público da Wikipédia: nada de cliente nem de revenda.
 - Antes de cada vídeo a tela chama `POST /banners/video`, que grava `revenda.video.generate` na auditoria (quem, quando, título, estilo e formato). O limite por dia entra nesse ponto: responder 429 com a mensagem já basta para a tela parar. Como o vídeo é montado no navegador, é um limite de uso normal, não uma trava contra quem mexe no código.
 - O TMDB pede o crédito que aparece no fim da tela: não remova. Uso comercial da API depende de acordo com o TMDB.
+
+## Foto dos clientes (novidade `fotos-whatsapp`)
+Mostra a foto de perfil do WhatsApp em Clientes e TVs. Começa em beta e, mesmo liberada, nasce desligada: cada revenda liga em WhatsApp > Fotos dos clientes.
+- O painel manda os ids das fichas em `POST /revenda-pro/whatsapp/photos`; o servidor lê o telefone, só de clientes da própria conta, e pergunta o **link** da foto ao robô da revenda (Evolution, `/chat/fetchProfilePictureUrl`). A imagem vai do WhatsApp direto para o navegador.
+- Nada é gravado em banco ou arquivo. O link fica na memória do processo por até 12 h, ou até vencer; quem não tem foto só é perguntado de novo no dia seguinte.
+- Proteção do número: um por vez, com 1,5 a 3 s de intervalo, no máximo 300 consultas por dia por robô. Falha do robô para a fila por 10 minutos.
+- Teste: `tests/unit/whatsapp-photo-book.test.js` e `tests/integration/whatsapp-photos.test.js`.

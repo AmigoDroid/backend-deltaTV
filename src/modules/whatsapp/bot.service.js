@@ -23,6 +23,7 @@ import { stepsFor, SYSTEMS, systemOf, systemsText } from "./tv-guide.js";
 import { createTvLink, tvLinkFor } from "./tv-link.service.js";
 import * as renew from "./renew.service.js";
 import { appRenewStatusFor } from "./app-renew.service.js";
+import { forgetPhotos } from "./photos.service.js";
 import { callPanel, loadGenerator, logRun, note, noIp } from "../revenda-pro/trial-generator.service.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
@@ -40,6 +41,7 @@ export const DEFAULTS = {
   pauseHours: 12,
   closedHours: 24,
   trialProviderId: null,
+  photos: false, // mostrar a foto de perfil dos clientes no painel (photos.service.js)
   ...renew.RENEW_TEXTS,
 };
 const MENU_COOLDOWN_MS = 10 * 60_000; // mensagem que o bot não entende: no máximo 1 menu a cada 10 min
@@ -171,6 +173,7 @@ async function refreshProfile(bot) {
 export async function disconnect(partnerId, actor) {
   const bot = await botOf(partnerId);
   if (!bot) return { status: "disconnected" };
+  forgetPhotos(bot.instanceName);
   await evo.logout(bot.instanceName);
   await evo.removeInstance(bot.instanceName);
   await exec(`UPDATE whatsapp_bots SET status = 'disconnected', phone = NULL, profile_name = NULL, updated_at = now() WHERE id = :id`, { id: bot.id });
@@ -197,6 +200,7 @@ export async function saveSettings(partnerId, input, actor) {
   }
   await exec(`UPDATE whatsapp_bots SET settings = CAST(:s AS jsonb), enabled = COALESCE(:enabled, enabled), updated_at = now() WHERE id = :id`,
     { id: bot.id, s: JSON.stringify(settings), enabled: enabled ?? null });
+  if (input.photos === false) forgetPhotos(bot.instanceName);
   await audit({ actor, action: "whatsapp.settings", entityType: "whatsapp_bot", entityId: bot.id, metadata: { enabled, keys: Object.keys(texts) } });
   return overview(partnerId);
 }

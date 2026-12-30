@@ -1,10 +1,12 @@
 import { Router } from "express";
 import { z } from "zod";
 import { validate } from "../../shared/validate.js";
-import { macWriteLimiter } from "../../middleware/security.js";
+import { macWriteLimiter, photosLimiter } from "../../middleware/security.js";
 import { actorOf } from "../../shared/audit.js";
 import * as bot from "./bot.service.js";
 import * as renew from "./renew.service.js";
+import { requireFeature } from "../features/features.service.js";
+import { clientPhotos } from "./photos.service.js";
 import { listTvLinks, removeTvLinks } from "./tv-link.service.js";
 
 const noStore = (res) => res.set("Cache-Control", "no-store");
@@ -39,7 +41,11 @@ whatsappPanel.put("/settings", validate({ body: z.object({
   close: text(600), thanks: text(400), trialFail: text(400),
   renewPlans: text(800), renewPix: text(800), renewLink: text(800), renewPaid: text(600), renewReminder: text(600), closedHours: z.number().int().min(1).max(168).nullable().optional(),
   pauseHours: z.number().int().min(1).max(72).nullable().optional(), trialProviderId: z.string().uuid().nullable().optional(),
+  photos: z.boolean().optional(),
 }).strict() }), async (req, res) => noStore(res).json(await bot.saveSettings(req.user.partnerId, req.valid.body, actorOf(req))));
+/* Fotos de perfil dos clientes: devolve o que já sabe e avisa quantas ainda faltam (a tela pergunta de novo) */
+whatsappPanel.post("/photos", requireFeature("fotos-whatsapp"), photosLimiter, validate({ body: z.object({ clientIds: z.array(z.string().uuid()).min(1).max(50) }).strict() }), async (req, res) =>
+  noStore(res).json(await clientPhotos(req.user.partnerId, req.valid.body.clientIds)));
 /* Links "Ativar canais na TV" enviados pelo bot */
 whatsappPanel.get("/links", validate({ query: z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(50).default(10) }) }), async (req, res) =>
   noStore(res).json(await listTvLinks(req.user.partnerId, req.valid.query)));
