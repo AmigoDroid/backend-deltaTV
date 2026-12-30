@@ -92,6 +92,7 @@ async function updateOne(provider) {
       // de estados por origem aplica as amostras HTTP e confirma a queda.
       const shared = TIMEOUT===2000 ? fastMonitor.sample(provider.baseUrl,PROBE_TTL_MS) : null;
       const sample = await (shared || sharedProbe(provider.baseUrl));
+      if (sample?.pending) return {stateChanged:false,notify:false}; // não chegou a testar: fora das estatísticas
       return {stateChanged:false,notify:false,providerId:provider.id,sample};
     }
     const r=await sharedProbe(provider.baseUrl);

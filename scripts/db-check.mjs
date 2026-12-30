@@ -105,6 +105,9 @@ try {
     const COLS = `count(*)::int AS n, round((percentile_cont(0.5) WITHIN GROUP (ORDER BY secs))::numeric)::int AS meio, ${PCT("secs < 30")} AS curtas, ${PCT("secs >= 300")} AS longas, ${PCT("others >= 3")} AS juntas`;
     const text = (r) => `${r.n} quedas, duração típica ${r.meio ?? "?"} s, ${r.curtas}% com menos de 30 s, ${r.longas}% com 5 min ou mais, ${r.juntas}% juntas com outros DNS`;
     await show("quedas em 7 dias, todos os DNS", `${FALLS} SELECT (SELECT count(*) FROM one)::int AS urls, count(DISTINCT url)::int AS com, ${COLS} FROM f HAVING count(*) > 0`, (r) => `${r.com} de ${r.urls} endereços caíram: ${text(r)}`);
+    await show("quedas por dia (compare antes e depois de uma correção)", `${FALLS} SELECT to_char(at AT TIME ZONE 'America/Sao_Paulo', 'DD/MM') AS dia, ${COLS} FROM f GROUP BY 1, date_trunc('day', at AT TIME ZONE 'America/Sao_Paulo') ORDER BY date_trunc('day', at AT TIME ZONE 'America/Sao_Paulo')`, (r) => `${r.dia}: ${text(r)}`);
+    await show("quedas por hora, últimas 12 horas", `${FALLS} SELECT to_char(h, 'DD/MM HH24"h"') AS hora, (SELECT count(*)::int FROM f WHERE date_trunc('hour', f.at AT TIME ZONE 'America/Sao_Paulo') = h) AS n
+      FROM generate_series(date_trunc('hour', now() AT TIME ZONE 'America/Sao_Paulo') - interval '11 hours', date_trunc('hour', now() AT TIME ZONE 'America/Sao_Paulo'), interval '1 hour') h ORDER BY h`, (r) => `${r.hora}: ${r.n}`);
     await show("quedas em 7 dias, por DNS", `${FALLS} SELECT name, ${COLS} FROM f GROUP BY url, name ORDER BY 2 DESC LIMIT 12`, (r) => `${r.name}: ${text(r)}`);
     await show("motivo das quedas", `${FALLS} SELECT COALESCE(NULLIF(regexp_replace(note, '[0-9]{1,3}(\\.[0-9]{1,3}){3}(:[0-9]+)?', '[ip]', 'g'), ''), 'sem motivo') AS motivo, count(*)::int AS n FROM f GROUP BY 1 ORDER BY 2 DESC LIMIT 8`, (r) => `${r.motivo}: ${r.n}`);
   }

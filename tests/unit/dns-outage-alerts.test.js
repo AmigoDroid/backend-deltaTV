@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 process.env.DATABASE_URL ||= "postgres://x:x@127.0.0.1:1/x";
 const { addressBook } = await import("../../src/modules/provider-monitor/probe-address.js");
 const { lasting, looksLocal, outageMail, reasonText } = await import("../../src/modules/provider-monitor/outage-alerts.js");
+const { createFastHttp } = await import("../../src/modules/provider-monitor/fast-http.js"); const { fastSchedule } = await import("../../src/modules/provider-monitor/fast-schedule.js");
 const err = (code) => Object.assign(new Error(code), { code }); const ip = (a) => [{ address: a, family: 4 }]; const settle = () => new Promise((r) => setImmediate(r));
 const setup = () => {
   const clock = { t: 1_000_000 }, waiting = []; const book = addressBook((host, _o, cb) => waiting.push({ host, cb }), { now: () => clock.t });
@@ -15,7 +16,7 @@ test("endereço conhecido responde na hora, mesmo com a consulta de nome travada
   clock.t += 30_000; await book.get("a"); assert.equal(waiting.length, 0); // 1 min sem consultar de novo
   clock.t += 40_000; assert.equal((await book.get("a"))[0].address, "1.1.1.1"); assert.equal(waiting.length, 1); // atualiza por trás e não espera
   await answer(err("EAI_AGAIN")); assert.equal((await book.get("a"))[0].address, "1.1.1.1"); assert.equal(waiting.length, 0); // sem resposta: mantém e não insiste
-  clock.t += 15_000; await book.get("a"); assert.equal(waiting.length, 1); await answer(null, ip("2.2.2.2")); assert.equal((await book.get("a"))[0].address, "2.2.2.2");
+  clock.t += 4000; await book.get("a"); assert.equal(waiting.length, 1); await answer(null, ip("2.2.2.2")); assert.equal((await book.get("a"))[0].address, "2.2.2.2");
   clock.t += 700_000; const late = assert.rejects(book.get("a"), /EAI_AGAIN/); await answer(err("EAI_AGAIN")); await late; // velho demais: não serve mais
 });
 test("domínio que deixou de existir e endereço bloqueado são falha de verdade", async () => {
@@ -32,7 +33,7 @@ test("depois de uma falha espera o endereço novo, mas só um instante", async (
 test("sem resposta nenhuma: espera cada vez mais antes de consultar de novo", async () => {
   const { clock, waiting, book, answer } = setup(); let asked = 0;
   for (let s = 0; s < 240; s += 4) { const p = book.get("a").catch(() => {}); if (waiting.length) { asked += 1; await answer(err("EAI_AGAIN")); } await p; clock.t += 4000; }
-  assert.ok(asked >= 4 && asked <= 7, `consultou ${asked} vezes em 4 min`);
+  assert.ok(asked >= 5 && asked <= 9, `consultou ${asked} vezes em 4 min`);
 });
 test("e-mail: diz qual DNS, desde quando, códigos, TVs e motivo", () => {
   const now = Date.UTC(2026, 11, 30, 10, 30), i = { account: "Luciano", names: ["NEEY IMPORTS 03"], codes: ["1234", "736537"], since: now - 12 * 60_000, tvs: 23, error: "Timeout da sondagem HTTP" };
@@ -51,4 +52,13 @@ test("vários DNS caindo juntos: suspeita da internet da VPS", () => {
   assert.equal(looksLocal([s(1, "down", 11), s(2, "healthy", 0), s(3, "healthy", 0), s(4, "healthy", 0)], now), null);
   assert.equal(looksLocal([s(1, "down", 999), s(2, "down", 999), s(3, "down", 999), s(4, "healthy", 0)], now), null); // mortos há dias não contam
   assert.equal(looksLocal([s(1, "down", 11), s(1, "down", 11), s(1, "down", 11), s(2, "healthy", 0)], now), null); // o mesmo endereço em 3 contas é um só
+});
+test("acabou de reiniciar e o nome ainda não respondeu: não é queda; domínio morto é", async () => {
+  let cb; const probe = createFastHttp((_h, _o, done) => { cb = done; }, 1200);
+  const waiting = await probe("http://a.test", 30); assert.equal(waiting.pending, true); assert.equal(waiting.good, false);
+  cb(err("ENOTFOUND")); await settle(); const dead = await probe("http://a.test", 200); assert.equal(dead.pending, undefined); assert.match(dead.error, /ENOTFOUND/);
+  const seen = []; let next = { pending: true, good: false }; const clock = { t: 0 }; const engine = fastSchedule(async () => next, (_t, s) => seen.push(s), { now: () => clock.t, random: () => 0 });
+  engine.configure([{ id: "1", baseUrl: "http://a.test" }]); const [t] = engine.targets.values();
+  engine.tick(); await settle(); assert.equal(seen.length, 0); assert.equal(t.failures, 0); assert.equal(t.due, 1000);
+  next = { good: false, sampledAt: new Date() }; clock.t = 1000; engine.tick(); await settle(); assert.equal(seen.length, 1); assert.equal(t.failures, 1); engine.stop();
 });

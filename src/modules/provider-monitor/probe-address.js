@@ -4,7 +4,7 @@
  * a consulta dos outros esperava na fila mais de 2 s e o monitor marcava queda em DNS que estava perfeito.
  *  - resposta de até 1 min: usa na hora; até 10 min: usa na hora e atualiza por trás;
  *  - domínio que não existe mais (ENOTFOUND) apaga o guardado: aí a queda é de verdade;
- *  - consulta sem resposta: usa o último endereço conhecido; sem nenhum, falha e só tenta de novo depois de 15, 30 e 60 s;
+ *  - consulta sem resposta: usa o último endereço conhecido; sem nenhum, falha e só tenta de novo depois de 4, 8, 16, 32 e 60 s;
  *  - sondagem que falhou (`failed`): a próxima confere o endereço, porque o DNS pode ter mudado de IP.
  */
 const FRESH = 60_000, STALE = 600_000, RECHECK_WAIT = 800;
@@ -24,7 +24,7 @@ export function addressBook(lookup, { now = Date.now, max = 2000 } = {}) {
       .catch((err) => {
         // Bloqueio de endereço interno (safeLookup) também não pode continuar valendo pelo guardado.
         if (GONE.has(err?.code) || err?.status) e.rows = null;
-        e.tries += 1; e.error = err; e.retryAt = now() + (GONE.has(err?.code) ? 500 : Math.min(60_000, 15_000 * 2 ** (e.tries - 1)));
+        e.tries += 1; e.error = err; e.retryAt = now() + (GONE.has(err?.code) ? 500 : Math.min(60_000, 4000 * 2 ** (e.tries - 1)));
         throw err;
       }).finally(() => { e.task = null; });
     e.task.catch(() => {}); // quem precisar do erro espera pela tarefa

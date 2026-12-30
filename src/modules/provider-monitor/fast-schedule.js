@@ -39,6 +39,8 @@ export function fastSchedule(probe, onSample, {limit=384, now=Date.now, random=M
     pending++;
     t.work = Promise.resolve().then(() => probe(t.key)).then(sample => {
       if (stopped || targets.get(t.key)!==t) return sample;
+      // Sem o endereço ainda: tenta de novo em 1 s, sem contar como falha nem como resposta.
+      if (sample.pending) { t.due = now()+1000; return sample; }
       bind(t,sample.address);
       t.last = sample;
       t.failures = sample.good ? 0 : Math.min(2,t.failures+1);
