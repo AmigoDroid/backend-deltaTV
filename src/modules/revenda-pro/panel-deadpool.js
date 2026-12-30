@@ -212,7 +212,10 @@ export function readPlans(page) {
   }
   return [...out].map(([id, name]) => ({ id, name }));
 }
-export const deadpoolPlans = (cfg) => withSession(cfg, async (s) => readPlans(await s.get("dashboard.php")));
+/** Testes do deadpool.sbs, informados pela revenda: valem quando os botões da tela não são reconhecidos. Outro endereço pode numerar diferente. */
+const KNOWN_PLANS = [{ id: "6", name: "Teste 2 horas sem adultos" }, { id: "5", name: "Teste 2 horas com adultos" }];
+export const plansOr = (cfg, read) => (read.length || origin(cfg) !== DEADPOOL_URL ? read : KNOWN_PLANS);
+export const deadpoolPlans = (cfg) => withSession(cfg, async (s) => plansOr(cfg, readPlans(await s.get("dashboard.php"))));
 /** Cria o teste e devolve { username, password, until, raw }. A duração é a do teste escolhido no painel. */
 export const deadpoolTrial = (cfg, planId) => withSession(cfg, async (s) => {
   await s.get("dashboard.php"); // garante a sessão antes: a chamada que cria não é repetida
