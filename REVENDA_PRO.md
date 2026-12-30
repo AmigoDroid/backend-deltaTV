@@ -242,6 +242,7 @@ O servidor só entrega os dados do TMDB. O banner é desenhado no navegador (can
 ## Foto dos clientes (novidade `fotos-whatsapp`)
 Mostra a foto de perfil do WhatsApp em Clientes e TVs. Começa em beta e, mesmo liberada, nasce desligada: cada revenda liga em WhatsApp > Fotos dos clientes.
 - O painel manda os ids das fichas em `POST /revenda-pro/whatsapp/photos`; o servidor lê o telefone, só de clientes da própria conta, e pergunta o **link** da foto ao robô da revenda (Evolution, `/chat/fetchProfilePictureUrl`). A imagem vai do WhatsApp direto para o navegador.
-- Nada é gravado em banco ou arquivo. O link fica na memória do processo por até 12 h, ou até vencer; quem não tem foto só é perguntado de novo no dia seguinte.
-- Proteção do número: um por vez, com 1,5 a 3 s de intervalo, no máximo 300 consultas por dia por robô. Falha do robô para a fila por 10 minutos.
+- Nada é gravado em banco ou arquivo. O link fica na memória do processo por até 12 h, ou até vencer; "sem foto" vale 30 min na primeira vez e 24 h na segunda, porque a Evolution responde igual quando a consulta falha.
+- Proteção do número: um por vez, com 1,5 a 3 s de intervalo, no máximo 300 consultas por dia por robô. Quatro falhas seguidas param a fila por 10 minutos.
+- Nono dígito: tenta o celular sem e com o 9, porque a Evolution tira o 9 sozinha. A tela WhatsApp mostra quantas fotos foram achadas.
 - Teste: `tests/unit/whatsapp-photo-book.test.js` e `tests/integration/whatsapp-photos.test.js`.

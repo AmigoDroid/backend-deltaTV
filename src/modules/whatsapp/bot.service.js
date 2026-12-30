@@ -23,7 +23,7 @@ import { stepsFor, SYSTEMS, systemOf, systemsText } from "./tv-guide.js";
 import { createTvLink, tvLinkFor } from "./tv-link.service.js";
 import * as renew from "./renew.service.js";
 import { appRenewStatusFor } from "./app-renew.service.js";
-import { forgetPhotos } from "./photos.service.js";
+import { forgetPhotos, photoStats } from "./photos.service.js";
 import { callPanel, loadGenerator, logRun, note, noIp } from "../revenda-pro/trial-generator.service.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
@@ -126,7 +126,8 @@ export async function overview(partnerId) {
     AND created_at > now() - interval '24 hours'`, { partnerId });
   return {
     configured: evo.evolutionConfigured(),
-    bot: bot ? { status: bot.status, phone: bot.phone, profileName: bot.profileName, enabled: bot.enabled, settings: settingsOf(bot), lastEventAt: bot.lastEventAt, lastMessageAt: last } : null,
+    bot: bot ? { status: bot.status, phone: bot.phone, profileName: bot.profileName, enabled: bot.enabled, settings: settingsOf(bot), lastEventAt: bot.lastEventAt, lastMessageAt: last,
+      photoStats: settingsOf(bot).photos ? photoStats(bot.instanceName) : null } : null,
     defaults: DEFAULTS, generators: gens, tests: tests.map((t) => ({ ...t, error: noIp(t.error) })), waiting, testsToday: today,
     renew: await renew.renewOverview(partnerId, bot),
     appRenew: await appRenewStatusFor(partnerId),

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPhotoBook, keepUntil, safePhotoUrl } from "../../src/modules/whatsapp/photo-book.js";
+import { addressesOf, createPhotoBook, keepUntil, safePhotoUrl } from "../../src/modules/whatsapp/photo-book.js";
 
 const URL1 = "https://pps.whatsapp.net/v/t61/1.jpg?oh=x";
 const settle = () => new Promise((r) => setTimeout(r, 5));
@@ -31,10 +31,24 @@ test("devolve na hora o que falta e depois não pergunta de novo", async () => {
   assert.equal(book.ask("a", ["1"]).pending, 1); await settle(); assert.equal(calls.length, 3);
 });
 
-test("quem não tem foto não é perguntado de novo no mesmo dia", async () => {
-  let n = 0; const { book } = setup({ lookup: async () => { n += 1; return null; } });
-  book.ask("a", ["1"]); await settle();
-  assert.equal(book.ask("a", ["1"]).photos.get("1"), null); assert.equal(n, 1);
+test("sem foto: confere de novo em 30 min e só então espera 24 h", async () => {
+  let n = 0; const { book, clock } = setup({ lookup: async () => { n += 1; return null; } });
+  const again = async (ms) => { clock.t += ms; book.ask("a", ["1"]); await settle(); return n; };
+  assert.equal(await again(0), 1); assert.equal(book.ask("a", ["1"]).photos.get("1"), null);
+  assert.equal(await again(60_000), 1); assert.equal(await again(1_800_000), 2);
+  assert.equal(await again(3_600_000), 2); assert.equal(await again(24 * 3_600_000), 3);
+});
+
+test("celular do Brasil é tentado com e sem o nono dígito", async () => {
+  const w = (...l) => l.map((n) => `${n}@s.whatsapp.net`);
+  assert.deepEqual(addressesOf("5585999990001"), w("558599990001", "5585999990001"));
+  assert.deepEqual(addressesOf("558599990001"), w("558599990001", "5585999990001"));
+  assert.deepEqual(addressesOf("5511999990001"), w("5511999990001", "551199990001"));
+  assert.deepEqual(addressesOf("558533330001"), w("558533330001")); assert.deepEqual(addressesOf("351912345678"), w("351912345678"));
+  const seen = []; const { book } = setup({ forms: addressesOf, lookup: async (_b, n) => { seen.push(n); return n.startsWith("55859999900") && n.length === 28 ? URL1 : null; } });
+  book.ask("a", ["5585999990001"]); await settle();
+  assert.equal(book.ask("a", ["5585999990001"]).photos.get("5585999990001"), seen.length === 2 ? URL1 : "?");
+  assert.deepEqual(book.stats("a"), { found: 1, none: 0, failed: 0, waiting: 0, paused: false, dayLimit: false });
 });
 
 test("um número por vez, e um robô não atrasa o outro", async () => {
@@ -50,13 +64,14 @@ test("limite por dia para e volta no dia seguinte", async () => {
   clock.t += 24 * 3_600_000; assert.equal(book.ask("a", ["3"]).pending, 1);
 });
 
-test("falha do robô para a fila por 10 minutos; número inválido só pula", async () => {
-  let fail = true; const seen = [];
-  const { book, clock } = setup({ lookup: async (_b, n) => { seen.push(n); if (fail) throw Object.assign(new Error("x"), { httpStatus: 500 }); if (n === "9") throw Object.assign(new Error("y"), { httpStatus: 400 }); return null; } });
-  book.ask("a", ["1", "2"]); await settle();
-  assert.deepEqual(seen, ["1"]); assert.equal(book.ask("a", ["2"]).pending, 0);
-  fail = false; clock.t += 601_000; book.ask("a", ["9", "2"]); await settle();
-  assert.deepEqual(seen, ["1", "9", "2"]);
+test("um número sem resposta não para os outros; quatro falhas seguidas pausam 10 minutos", async () => {
+  let bad = ["1"]; const seen = [];
+  const { book, clock } = setup({ lookup: async (_b, n) => { seen.push(n); if (bad.includes(n)) throw Object.assign(new Error("x"), { httpStatus: 503 }); if (n === "9") throw Object.assign(new Error("y"), { httpStatus: 400 }); return URL1; } });
+  book.ask("a", ["1", "9", "2"]); await settle();
+  assert.deepEqual(seen, ["1", "9", "2"]); assert.equal(book.stats("a").paused, false); assert.equal(book.stats("a").failed, 1); assert.equal(book.stats("a").none, 1);
+  bad = ["3", "4", "5", "6"]; book.ask("a", ["3", "4", "5", "6", "7"]); await settle();
+  assert.equal(seen.includes("7"), false); assert.equal(book.stats("a").paused, true); assert.equal(book.ask("a", ["7"]).pending, 0);
+  clock.t += 601_000; book.ask("a", ["7"]); await settle(); assert.equal(seen.at(-1), "7");
 });
 
 test("ao desligar, esquece tudo, inclusive a consulta no meio do caminho", async () => {

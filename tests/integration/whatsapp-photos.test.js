@@ -8,7 +8,7 @@ process.env.DATABASE_URL = process.env.DATABASE_URL_TEST; process.env.RATE_LIMIT
 // Evolution de mentira: guarda o que foi perguntado e devolve uma foto por número.
 const asked = [];
 const evo = http.createServer((req, res) => { let raw = ""; req.on("data", (c) => { raw += c; }); req.on("end", () => {
-  const n = raw && JSON.parse(raw).number; const send = (x) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(x)); };
+  const n = raw && JSON.parse(raw).number?.split("@")[0]; const send = (x) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(x)); };
   if (req.url.startsWith("/chat/fetchProfilePictureUrl/")) { asked.push([req.url.split("/").pop(), n]); return send({ wuid: `${n}@s.whatsapp.net`, profilePictureUrl: n.endsWith("2") ? null : n.endsWith("3") ? "https://outro-site.example/x.jpg" : `https://pps.whatsapp.net/${n}.jpg` }); }
   if (req.url.startsWith("/instance/connectionState/")) return send({ instance: { state: "open" } });
   send({});
@@ -32,7 +32,7 @@ async function reseller() {
   return { id, call, client };
 }
 const photos = (r, ids) => r.call("POST", "/whatsapp/photos", { clientIds: ids });
-const all = async (r, ids) => { for (let i = 0; i < 40; i++) { const x = (await photos(r, ids)).body; if (!x.pending) return x; await new Promise((ok) => setTimeout(ok, 300)); } throw new Error("a fila não andou"); };
+const all = async (r, ids) => { for (let i = 0; i < 80; i++) { const x = (await photos(r, ids)).body; if (!x.pending) return x; await new Promise((ok) => setTimeout(ok, 300)); } throw new Error("a fila não andou"); };
 before(async () => { server = createApp().listen(0, "127.0.0.1"); await new Promise((r) => server.once("listening", r)); base = `http://127.0.0.1:${server.address().port}`; await sql(`DELETE FROM platform_settings WHERE key='revenda_beta'`); one = await reseller(); two = await reseller(); });
 after(async () => { await sql(`DELETE FROM platform_settings WHERE key='revenda_beta'`); server?.close(); evo.close(); await sequelize.close(); });
 
@@ -49,9 +49,10 @@ test("fotos: beta, liga e desliga, só da própria conta e sem gravar nada", asy
   await sql(`UPDATE whatsapp_bots SET status='connected' WHERE partner_id=:id`, { id: one.id });
 
   const got = await all(one, [a, b, c, none, other]);
-  assert.deepEqual(got.photos, { [a]: "https://pps.whatsapp.net/5585999990001.jpg", [b]: null, [c]: null }); // sem foto; link de fora do WhatsApp; sem telefone e cliente de outra revenda nem aparecem
-  assert.deepEqual(asked.map((x) => x[1]).sort(), ["5585999990001", "5585999990002", "5585999990003"]);
-  await photos(one, [a, b, c]); assert.equal(asked.length, 3); // já sabe: não pergunta de novo
+  assert.deepEqual(got.photos, { [a]: "https://pps.whatsapp.net/558599990001.jpg", [b]: null, [c]: null }); // sem foto; link de fora do WhatsApp; sem telefone e cliente de outra revenda nem aparecem
+  assert.deepEqual(asked.map((x) => x[1]).sort(), ["558599990001", "558599990002", "558599990003", "5585999990002", "5585999990003"]);
+  assert.deepEqual((await one.call("GET", "/whatsapp")).body.bot.photoStats, { found: 1, none: 2, failed: 0, waiting: 0, paused: false, dayLimit: false });
+  await photos(one, [a, b, c]); assert.equal(asked.length, 5); // já sabe: não pergunta de novo
   assert.equal((await photos(two, [a])).body.enabled, false); // a outra revenda não ligou
 
   await one.call("PUT", "/whatsapp/settings", { photos: false });
