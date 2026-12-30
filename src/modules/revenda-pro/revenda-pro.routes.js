@@ -450,8 +450,9 @@ router.post("/mac/configure", macWriteLimiter, validate({ body: z.object({
 });
 
 /* ---------- Gerador de teste: API do painel IPTV (a dos bots de WhatsApp) cria o teste e a TV já ativa ---------- */
+const deadpoolAccess = { access: z.enum(["panel", "own"]).optional(), userId: z.string().trim().max(80).optional() };
 const genBody = z.object({
-  panelType: z.enum(["xui", "xtream", "chatbot", "custom"]),
+  panelType: z.enum(["xui", "xtream", "chatbot", "deadpool", "custom"]), planId: z.string().trim().max(9).optional(), ...deadpoolAccess,
   url: z.string().trim().max(1000).optional(), apiKey: z.string().trim().max(500).optional(),
   packageId: z.string().trim().max(40).optional(), bouquets: z.string().trim().max(300).optional(),
   method: z.enum(["", "auto", "GET", "POST"]).optional(), message: z.string().trim().max(200).optional(),
@@ -468,6 +469,8 @@ router.put("/trial-generators/:providerId", validate({ params: providerParams, b
   noStore(res).json(await trialGen.saveGenerator(req.user.partnerId, req.valid.params.providerId, req.valid.body, actorOf(req))));
 router.delete("/trial-generators/:providerId", validate({ params: providerParams }), async (req, res) =>
   noStore(res).json(await trialGen.removeGenerator(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
+router.post("/trial-generators/:providerId/plans", macWriteLimiter, validate({ params: providerParams, body: z.object({ ...deadpoolAccess, url: z.string().trim().max(1000).optional(), apiKey: z.string().trim().max(500).optional() }).strict() }), async (req, res) =>
+  noStore(res).json(await trialGen.trialPlans(req.user.partnerId, req.valid.params.providerId, req.valid.body)));
 router.post("/trial-generators/:providerId/check", macWriteLimiter, validate({ params: providerParams }), async (req, res) =>
   noStore(res).json(await trialGen.checkGenerator(req.user.partnerId, req.valid.params.providerId, actorOf(req))));
 /* ---------- Renovação da linha no painel IPTV (quando o Pix é pago): o tipo e o acesso ficam no painel ---------- */

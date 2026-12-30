@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 if (!process.env.DATABASE_URL_TEST) throw new Error("Use DATABASE_URL_TEST de um banco descartável já migrado.");
 process.env.DATABASE_URL = process.env.DATABASE_URL_TEST; process.env.RATE_LIMIT_DISABLED = "true"; process.env.ALLOW_PRIVATE_SOURCES = "true";
 
-const D = { rows: [], live: new Set(), posts: [], logins: 0, mode: "", layout: "json" };
+const sent = []; const D = { rows: [], live: new Set(), posts: [], logins: 0, mode: "", layout: "json" };
 const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 const tr = (c) => `<tr><td>${esc(c.name)}</td><td>${c.status === "1" ? "Ativo" : "Bloqueado"}</td><td>${D.layout === "texto" ? "" : `<button onclick="edit(${esc(JSON.stringify(c))})">Editar</button>`}
   <form method="post"><input type="hidden" name="csrf" value="CS"><input type="hidden" name="action" value="toggle_status"><input type="hidden" name="id" value="${c.id}"></form></td></tr>`;
@@ -18,9 +18,16 @@ const panel = http.createServer((req, res) => {
   let raw = ""; req.on("data", (d) => { raw += d; }); req.on("end", () => {
     const u = new URL(req.url, "http://x"); const b = Object.fromEntries(new URLSearchParams(raw)); const go = (to, h = {}) => { res.writeHead(302, { location: to, ...h }); res.end(); };
     const html = (t, type = "text/html") => { res.writeHead(200, { "content-type": type }); res.end(t); };
+    if (u.pathname.startsWith("/message/sendText")) { sent.push(JSON.parse(raw).text); return html(JSON.stringify({ key: { id: `B${sent.length}` } }), "application/json"); }
     if (u.pathname === "/") return html(LOGIN);
     if (u.pathname === "/index.php") { if (b.username !== "Rev" || b.password !== "SENHA-DP" || b.tema !== "dark") return html(LOGIN); D.logins += 1; const k = randomUUID(); D.live.add(k); return go("dashboard.php", { "set-cookie": `PHPSESSID=${k}; path=/; HttpOnly` }); }
     if (!D.live.has(/PHPSESSID=([\w-]+)/.exec(req.headers.cookie || "")?.[1])) return go("index.php");
+    if (u.pathname === "/dashboard.php") {
+      if (req.method === "GET") return html(D.layout === "texto" ? "<p>oi</p>" : `<button class="x" onclick="quickTest(5, this)"><i></i> Teste 4h &amp; VOD</button><button data-plan-id="6">Teste 6h</button><button onclick="abrir(9)">Outro</button>`);
+      D.posts.push(b); if (D.mode === "recusa") return html(JSON.stringify({ status: "error", message: "Sem créditos" }), "application/json");
+      const e = new Date(Date.now() + 6 * 3600e3).toLocaleString("pt-BR", { timeZone: "America/Fortaleza", dateStyle: "short", timeStyle: "short" }).replace(",", "").replace(/\/(\d\d) /, "/20$1 ");
+      return html(JSON.stringify({ status: "success", message: "ok", details: { username: 887766, password: "pwT", expires: e, formatted_message: "Usuário: x" } }), "application/json");
+    }
     if (req.method === "GET") return u.searchParams.get("action") === "get_server_packages" ? html(JSON.stringify({ status: "success", packages: [{ id: 2, name: "Mensal" }, { id: 3, name: "Completo" }] }), "application/json") : html(page());
     if (b.csrf !== "CS") return go("clients.php"); D.posts.push(b); const c = D.rows.find((x) => x.id === (b.id || b.client_id));
     if (D.mode !== "mente") {
@@ -34,6 +41,7 @@ const panel = http.createServer((req, res) => {
   });
 });
 await new Promise((r) => panel.listen(0, "127.0.0.1", r)); const P = `http://127.0.0.1:${panel.address().port}`;
+process.env.EVOLUTION_API_URL = P; process.env.EVOLUTION_API_KEY = "k";
 const { createApp } = await import("../../src/app.js");
 const db = await import("../../src/db/models/index.js"); const { sequelize } = await import("../../src/db/sequelize.js"); const { hashPassword } = await import("../../src/shared/crypto.js");
 const { setBeta, setFeature } = await import("../../src/modules/features/features.service.js");
@@ -115,5 +123,32 @@ test("lê usuário, senha e vencimento das colunas quando os botões não trazem
 test("sessão guardada: reaproveita e entra de novo se o painel derrubar", async () => {
   reset(); process.env.PANEL_SESSION_MINUTES = "30"; D.logins = 0; await call(at("/clients")); await call(at("/clients")); assert.equal(D.logins, 1);
   D.live.clear(); assert.equal((await call(at("/clients"))).status, 200); assert.equal(D.logins, 2); delete process.env.PANEL_SESSION_MINUTES;
+});
+test("gerador de teste: usa o acesso do painel do DNS, e o bot do WhatsApp entrega o teste com a hora do painel", async () => {
+  reset(); const gen = (o = {}, id = providerId) => call(`/revenda-pro/trial-generators/${id}`, "PUT", { panelType: "deadpool", hours: 4, dailyLimit: 100, ...o });
+  assert.ok((await call("/revenda-pro/trial-generators")).body.panels.deadpool);
+  assert.deepEqual((await call(`/revenda-pro/trial-generators/${providerId}/plans`, "POST", {})).body.plans, [{ id: "5", name: "Teste 4h & VOD" }, { id: "6", name: "Teste 6h" }]);
+  assert.equal((await gen()).status, 422); const g = await gen({ planId: "6" }); assert.equal(g.status, 200, JSON.stringify(g.body)); assert.equal(g.body.planId, "6"); assert.doesNotMatch(JSON.stringify(g.body), /SENHA-DP/);
+  const lone = (await db.PartnerProvider.create({ partnerId, name: "DNS solto", baseUrl: `${P}/solto`, playlistTemplate: "{base}/get.php?username={username}&password={password}", status: "active" })).id;
+  const no = await gen({ planId: "6" }, lone); assert.equal(no.status, 409); assert.equal(no.body.code, "TRIAL_PANEL_REQUIRED");
+  // DNS sem painel: acesso digitado no próprio gerador.
+  const own = { access: "own", url: P, userId: "Rev", apiKey: "SENHA-DP" }; const plans = (b) => call(`/revenda-pro/trial-generators/${lone}/plans`, "POST", b);
+  assert.equal((await plans({ access: "own", url: P, userId: "Rev" })).status, 422); assert.equal((await plans({ ...own, apiKey: "errada" })).status, 422); assert.equal((await plans(own)).body.plans.length, 2);
+  assert.equal((await gen({ ...own, apiKey: "errada", planId: "5" }, lone)).status, 422);
+  const w = await gen({ ...own, planId: "5" }, lone); assert.equal(w.status, 200, JSON.stringify(w.body)); assert.equal(w.body.userId, "Rev"); assert.equal(w.body.hasKey, true); assert.doesNotMatch(JSON.stringify(w.body), /SENHA-DP/);
+  assert.equal((await gen({ access: "own", planId: "6" }, lone)).status, 200, "em branco mantém"); assert.equal((await gen({ access: "own", userId: "Outro", planId: "6" }, lone)).status, 422); assert.equal((await gen({ access: "own", url: "http://localhost:1", planId: "6" }, lone)).status, 422);
+  assert.equal((await call(`/revenda-pro/trial-generators/${lone}/check`, "POST", {})).body.username, "887766"); D.posts = [];
+  const k = await call(`/revenda-pro/trial-generators/${providerId}/check`, "POST", {}); assert.equal(k.body.username, "887766", JSON.stringify(k.body)); assert.doesNotMatch(k.body.raw, /pwT/); assert.deepEqual(D.posts, [{ action: "quick_test", plan_id: "6" }]);
+
+  const bot = await import("../../src/modules/whatsapp/bot.service.js"); await sql(`INSERT INTO partner_codes (partner_id, provider_id, code, status) VALUES (:p, :v, :c, 'active')`, { p: partnerId, v: providerId, c: `D${sfx.slice(0, 7)}`.toUpperCase() });
+  const [B] = await sql(`INSERT INTO whatsapp_bots (partner_id, instance_name, webhook_secret, status, phone, settings) VALUES (:p, :i, :k, 'connected', '5598900000000', CAST(:s AS jsonb)) RETURNING id, webhook_secret AS secret`, { p: partnerId, i: `dp-${sfx}`, k: "ab".repeat(16), s: JSON.stringify({ trialProviderId: providerId }) });
+  const say = async (from, text) => { sent.length = 0; await bot.handleWebhook(B.id, B.secret, { event: "messages.upsert", data: { key: { remoteJid: `${from}@s.whatsapp.net`, id: randomUUID(), fromMe: false }, pushName: "Zé", message: { conversation: text }, messageTimestamp: Math.floor(Date.now() / 1000) } });
+    for (let i = 0; i < 40 && !(text === "1" ? sent.length > 1 : sent.length); i += 1) await new Promise((r) => setTimeout(r, 50)); return sent.join("\n"); };
+  D.posts = []; await say("5598911112222", "oi"); const out = await say("5598911112222", "1"); assert.match(out, /887766/, out); assert.match(out, /pwT/); assert.equal(D.posts.length, 1);
+  const end = new Date(Date.now() + 6 * 3600e3).toLocaleTimeString("pt-BR", { timeZone: "America/Fortaleza", hour: "2-digit" }); assert.ok(out.includes(`${end}:`), out);
+  D.mode = "recusa"; D.posts = []; await say("5598933334444", "oi"); const bad = await say("5598933334444", "1"); assert.doesNotMatch(bad, /pwT|créditos/); assert.equal(D.posts.length, 1);
+  const [a] = await sql(`SELECT message FROM panel_alerts WHERE partner_id = :p AND title LIKE 'Teste não saiu%'`, { p: partnerId }); assert.match(a.message, /Sem créditos/);
+  reset(); D.layout = "texto"; assert.deepEqual((await call(`/revenda-pro/trial-generators/${providerId}/plans`, "POST", {})).body.plans, []);
+  assert.equal((await call(`/revenda-pro/trial-generators/${providerId}`, "PUT", { panelType: "chatbot", hours: 4 })).status, 422, "não aproveita o endereço do Deadpool");
 });
 test("datas do painel", () => { for (const v of ["2027-01-30", "30/01/2027", "2027-01-30 23:59:59"]) assert.equal(new Date(deadpoolExpiry(v) * 1000).toISOString().slice(0, 13), "2027-01-31T02"); assert.equal(deadpoolExpiry("Sem data"), null); });

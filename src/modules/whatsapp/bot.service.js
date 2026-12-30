@@ -24,7 +24,7 @@ import { createTvLink, tvLinkFor } from "./tv-link.service.js";
 import * as renew from "./renew.service.js";
 import { appRenewStatusFor } from "./app-renew.service.js";
 import { contactPhotos, forgetPhotos, photoStats, stopPhotos } from "./photos.service.js";
-import { callPanel, loadGenerator, logRun, note, noIp } from "../revenda-pro/trial-generator.service.js";
+import { callPanel, loadGenerator, logRun, note, noIp, trialEnd } from "../revenda-pro/trial-generator.service.js";
 
 const q = (sql, replacements = {}) => sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
 const exec = (sql, replacements = {}) => sequelize.query(sql, { replacements });
@@ -443,7 +443,7 @@ async function trialFor(bot, chat, jid, s) {
     return say(bot, jid, s.trialFail);
   }
   await logRun({ partnerId, generatorId: g.id, providerId: g.providerId, phone, clientName: chat.name, source: "whatsapp", status: "ok", username: creds.username });
-  const ends = new Date(Date.now() + g.hours * 3600e3);
+  const { endsAt: ends, hours } = trialEnd(creds, g.hours);
   const fim = ends.toLocaleString("pt-BR", { timeZone: "America/Fortaleza", hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" }).replace(",", " às");
   await createTvLink({ partnerId, providerId: g.providerId, phone, jid, username: creds.username, password: creds.password, endsAt: ends }).catch((e) => console.warn("[tv-link] criar:", e.message));
   // Mensagem personalizada sem os dados de acesso: o cliente receberia o teste sem conseguir entrar.
@@ -452,9 +452,9 @@ async function trialFor(bot, chat, jid, s) {
   // Mensagem personalizada antiga não fala do passo a passo: a dica entra no fim.
   if (!/\*2\*/.test(trialText)) trialText += "\n\n📺 Quer ajuda para pôr na TV, sem digitar usuário nem senha? Mande *2*.";
   if (renew.renewSettings(bot).enabled && !/\b5\b/.test(trialText)) trialText += "\n\n💳 *Gostou?* Para assinar e continuar com o mesmo acesso, sem trocar nada na TV, digite *5*.";
-  await say(bot, jid, fill(trialText, { horas: String(g.hours), codigo: code.code, usuario: creds.username, senha: creds.password, fim }));
+  await say(bot, jid, fill(trialText, { horas: String(hours), codigo: code.code, usuario: creds.username, senha: creds.password, fim }));
   await alertPartner(partnerId, { kind: "whatsapp", severity: "info", title: "Novo teste pelo WhatsApp",
-    message: `${chat.name || "Cliente"} (${formatPhone(phone)}) pegou um teste de ${g.hours} h. Usuário ${creds.username}.`, link: "#/whatsapp" });
+    message: `${chat.name || "Cliente"} (${formatPhone(phone)}) pegou um teste de ${hours} h. Usuário ${creds.username}.`, link: "#/whatsapp" });
 }
 
 export const _test = { textOf, phoneOf, norm };

@@ -10,6 +10,7 @@
  *  - xtream:  Xtream UI antigo (api.php?action=user&sub=create). Exige o IP da VPS DeltaTV liberado na API do painel.
  *  - chatbot: "link de teste"/chatbot dos painéis de revenda (Sigma, kOffice, PlayFast, Warez, GOAT, Club…). O painel devolve
  *             JSON ou o texto pronto do bot ("Usuário: … Senha: …"); a leitura é automática.
+ *  - deadpool: usa o acesso do painel Deadpool em que o DNS está (Painéis) ou, sem painel, o digitado no gerador; escolhe-se qual teste gerar.
  *  - custom:  qualquer outra API: método, cabeçalhos e corpo com variáveis {mac} {phone} {name} {hours} {username} {password} {exp}.
  *
  * Segurança: URL e token ficam cifrados no banco e nunca voltam ao navegador; chamadas só para endereços públicos
@@ -42,6 +43,8 @@ export const PANELS = {
     help: "Endereço do painel (ex.: http://painel.com:25500). Libere o IP da VPS DeltaTV na API do painel." },
   chatbot: { label: "Link de teste / Chatbot (Sigma, kOffice, PlayFast, Warez, GOAT, Club e outros)", fields: ["url", "method", "message"],
     help: "No seu painel procure por “Chatbot”, “API de teste” ou “Teste automático” e cole aqui o link completo (com o token)." },
+  deadpool: { label: "Deadpool", fields: ["planId"], feature: "painel-deadpool",
+    help: "O teste é criado no seu painel Deadpool. A duração é a do teste escolhido." },
   custom: { label: "Outro painel (personalizado)", fields: ["url", "method", "headers", "body"],
     help: "Use as variáveis {mac} {phone} {name} {hours} {username} {password} {exp} no link ou no corpo." },
 };
@@ -202,8 +205,61 @@ export function callPanel(type, cfg, opts) {
   return run;
 }
 
+/** Quantas horas o teste dura: as que o painel informou ou, sem isso, as do gerador. */
+export const trialEnd = (creds, hours) => {
+  const endsAt = creds.until ? new Date(creds.until * 1000) : new Date(Date.now() + hours * 3600e3);
+  return { endsAt, hours: creds.until ? Math.max(1, Math.round((endsAt - Date.now()) / 3600e3)) : hours };
+};
+
+/**
+ * Acesso ao Deadpool: o digitado no gerador (`access: "own"`, para DNS sem painel) ou o do painel em que o DNS está, lido na hora:
+ * trocar a senha em Painéis já vale para os testes.
+ */
+async function deadpoolOf(cfg, partnerId, providerId) {
+  if (cfg.access === "own") {
+    const { featureState } = await import("../features/features.service.js");
+    if ((await featureState("painel-deadpool")) === "off") throw new AppError(409, "PANEL_PAUSED", "A ligação com o painel Deadpool está pausada pelo DeltaTV.");
+    return { type: "deadpool", url: cfg.url, userId: cfg.userId, apiKey: cfg.apiKey };
+  }
+  const { panelOfDns } = await import("./iptv-panel.service.js"); // na hora: os dois módulos se usam
+  const panel = await panelOfDns(partnerId, providerId);
+  if (panel?.cfg.type !== "deadpool") throw new AppError(409, "TRIAL_PANEL_REQUIRED", "Este DNS não está num painel Deadpool. Digite o usuário e a senha do painel aqui, ou coloque o DNS no seu Deadpool em Painéis.");
+  return panel.cfg;
+}
+/** Junta o acesso digitado com o salvo. A senha salva nunca vai para outro endereço nem com outro usuário sem ser digitada de novo. */
+async function ownAccess(input, old) {
+  const prev = old.access === "own" ? old : {};
+  let url; try { const t = (input.url || "").trim() || prev.url || "https://deadpool.sbs"; url = parseHttpUrl(/^[a-z]+:\/\//i.test(t) ? t : `https://${t}`).origin; } catch { throw new AppError(422, "TRIAL_URL_REQUIRED", "Endereço do painel inválido."); }
+  if (url.startsWith("http:") && process.env.ALLOW_PRIVATE_SOURCES !== "true") throw new AppError(422, "TRIAL_URL_REQUIRED", "Use o endereço com https://, para a sua senha ir protegida.");
+  const userId = (input.userId || "").trim() || prev.userId || "";
+  const apiKey = (input.apiKey || "").trim() || (prev.url === url && prev.userId === userId ? prev.apiKey : "");
+  if (!userId || !apiKey) throw new AppError(422, "TRIAL_KEY_REQUIRED", "Digite o usuário e a senha do painel Deadpool.");
+  await assertPublicUrl(url);
+  return { access: "own", url, userId, apiKey };
+}
+const savedDeadpool = async (partnerId, providerId) => {
+  const [g] = await q(`SELECT config_enc AS enc FROM trial_generators WHERE partner_id = :partnerId AND provider_id = :providerId AND panel_type = 'deadpool'`, { partnerId, providerId });
+  try { return g ? JSON.parse(decryptSecret(g.enc)) : {}; } catch { return {}; }
+};
+async function allowDeadpool(partnerId) {
+  const { featureOn } = await import("../features/features.service.js");
+  if (!(await featureOn("painel-deadpool", partnerId))) throw new AppError(403, "FEATURE_NOT_AVAILABLE", "O painel Deadpool ainda não está liberado para a sua conta.");
+}
+/** Testes que o Deadpool oferece, com o acesso do painel do DNS ou o digitado (ainda sem salvar). Não cria nada. */
+export async function trialPlans(partnerId, providerId, input = {}) {
+  await providerOf(partnerId, providerId);
+  if (input.access === "own") await allowDeadpool(partnerId);
+  const access = input.access === "own" ? await ownAccess(input, await savedDeadpool(partnerId, providerId)) : {};
+  const { deadpoolPlans } = await import("./panel-deadpool.js");
+  return { plans: await deadpoolPlans(await deadpoolOf(access, partnerId, providerId)) };
+}
+
 async function callPanelOnce(type, cfg, { hours, maxConnections, mac = "", phone = "", name = "", maxWaitMs = 15_000 }, retried = false) {
   if (!cfg.url) throw new AppError(404, "TRIAL_NOT_CONFIGURED", "Este DNS só tem a renovação configurada. Configure o gerador de teste primeiro.");
+  if (type === "deadpool") {
+    const { deadpoolTrial } = await import("./panel-deadpool.js");
+    return deadpoolTrial(await deadpoolOf(cfg, cfg.dns?.partnerId, cfg.dns?.providerId), cfg.planId);
+  }
   const started = Date.now();
   const host = hostOf(cfg.url);
   // Painel pediu para esperar há pouco: espera aqui (dentro do limite) em vez de levar outro "limite atingido".
@@ -334,7 +390,7 @@ function publicView(row) {
   const { configEnc, ...rest } = row;
   let host = "";
   try { host = new URL(cfg.url.replace(/\{[a-z]+\}/g, "x")).host; } catch { /* */ }
-  return { ...rest, lastError: noIp(rest.lastError), host, hasKey: !!cfg.apiKey, packageId: cfg.packageId || "", bouquets: cfg.bouquets || "", method: cfg.method || "",
+  return { ...rest, lastError: noIp(rest.lastError), host, hasKey: !!cfg.apiKey, packageId: cfg.packageId || "", planId: cfg.planId || "", access: cfg.access || "", userId: cfg.userId || "", bouquets: cfg.bouquets || "", method: cfg.method || "",
     message: cfg.message || "", hasHeaders: !!cfg.headers, body: cfg.body || "",
     trialConfigured: !!cfg.url };
 }
@@ -346,6 +402,8 @@ async function providerOf(partnerId, providerId) {
 }
 
 export async function listGenerators(partnerId) {
+  const { featureOn } = await import("../features/features.service.js");
+  const shown = await Promise.all(Object.values(PANELS).map((p) => !p.feature || featureOn(p.feature, partnerId)));
   const [rows, today, recent] = await Promise.all([
     q(`SELECT ${VIEW} FROM trial_generators g WHERE g.partner_id = :partnerId`, { partnerId }),
     q(`SELECT generator_id AS "generatorId", count(*)::int AS n FROM trial_generations WHERE partner_id = :partnerId AND status = 'ok' AND NOT is_check
@@ -355,7 +413,7 @@ export async function listGenerators(partnerId) {
        WHERE t.partner_id = :partnerId ORDER BY t.created_at DESC LIMIT 30`, { partnerId }),
   ]);
   const used = new Map(today.map((r) => [r.generatorId, r.n]));
-  return { panels: Object.fromEntries(Object.entries(PANELS).map(([k, v]) => [k, { label: v.label, fields: v.fields, help: v.help }])),
+  return { panels: Object.fromEntries(Object.entries(PANELS).filter(([k], i) => shown[i] || rows.some((r) => r.panelType === k)).map(([k, v]) => [k, { label: v.label, fields: v.fields, help: v.help }])),
     generators: rows.map((r) => ({ ...publicView(r), usedToday: used.get(r.id) || 0 })), recent: recent.map((r) => ({ ...r, error: noIp(r.error) })) };
 }
 
@@ -366,9 +424,22 @@ export async function saveGenerator(partnerId, providerId, input, actor) {
   const [existing] = await q(`SELECT ${VIEW} FROM trial_generators g WHERE g.provider_id = :providerId AND g.partner_id = :partnerId`, { providerId, partnerId });
   let old = {};
   if (existing) { try { old = JSON.parse(decryptSecret(existing.configEnc)); } catch { /* */ } }
+  let dead = null;
+  if (type === "deadpool") {
+    const prev = existing?.panelType === "deadpool" ? old : {};
+    if ((input.access || prev.access) === "own") {
+      dead = await ownAccess(input, prev);
+      if (["access", "url", "userId", "apiKey"].some((k) => dead[k] !== prev[k])) {
+        await allowDeadpool(partnerId);
+        await (await import("./panel-deadpool.js")).deadpoolPlans(dead); // acesso novo: confere o login antes de guardar
+      }
+    } else dead = { access: "panel", url: (await deadpoolOf({}, partnerId, providerId)).url };
+  }
+  if (dead && !/^\d{1,9}$/.test(input.planId || old.planId || "")) throw new AppError(422, "TRIAL_PLAN_REQUIRED", "Escolha qual teste do Deadpool gerar.");
+  if (!dead && existing?.panelType === "deadpool") old = { renew: old.renew }; // o endereço salvo era o do Deadpool
   // Segredos em branco = manter os que já estavam salvos.
   const cfg = {
-    url: (input.url || "").trim() || old.url || "",
+    url: dead ? dead.url : (input.url || "").trim() || old.url || "",
     apiKey: input.apiKey ? input.apiKey.trim() : (existing?.panelType === type ? old.apiKey : "") || "",
     packageId: (input.packageId ?? old.packageId ?? "").toString().trim(),
     bouquets: (input.bouquets ?? old.bouquets ?? "").toString().trim(),
@@ -382,6 +453,7 @@ export async function saveGenerator(partnerId, providerId, input, actor) {
     renewBody: input.renewBody !== undefined ? (input.renewBody || "") : old.renewBody || "",
     renewHeaders: input.renewHeaders !== undefined ? (input.renewHeaders || "").trim() : old.renewHeaders || "",
   };
+  if (dead) Object.assign(cfg, { access: dead.access, userId: dead.userId || "", apiKey: dead.apiKey || "", planId: input.planId || old.planId });
   // A renovação no painel IPTV é salva à parte (panel-renew.service.js): editar o gerador não pode apagá-la.
   if (old.renew && !input.renewUrl) { cfg.renew = old.renew; for (const k of ["renewUrl", "renewMethod", "renewBody", "renewHeaders"]) delete cfg[k]; }
   if (cfg.renewUrl) await assertPublicUrl(cfg.renewUrl.replace(/\{[a-z]+\}/g, "x"));
@@ -425,7 +497,7 @@ export async function loadGenerator(partnerId, providerId) {
   if (!g) throw new AppError(404, "TRIAL_NOT_CONFIGURED", "Configure o gerador de teste em “DNS e códigos” primeiro.");
   let cfg;
   try { cfg = JSON.parse(decryptSecret(g.configEnc)); } catch { throw new AppError(409, "TRIAL_CONFIG_UNREADABLE", "Não consegui ler a configuração do gerador. Salve de novo a URL e o token."); }
-  return { g, cfg };
+  return { g, cfg: { ...cfg, dns: { partnerId, providerId: g.providerId } } };
 }
 
 export const logRun = (row) => sequelize.query(`INSERT INTO trial_generations (partner_id, generator_id, provider_id, mac, username, status, error, activation_id, is_check, created_by, phone, source, client_name)
@@ -519,7 +591,7 @@ export async function generateTrialForMac(partnerId, { mac: macInput, providerId
     metadata: { mac, providerId: g.providerId, provider: provider.name, username: creds.username, hours: g.hours, panelType: g.panelType } });
 
   // Todo teste vira ficha de cliente com a etiqueta "Teste" e a hora em que acaba (sem nome: "Teste AA:BB:…").
-  const endsAt = new Date(Date.now() + g.hours * 3600e3);
+  const { endsAt, hours } = trialEnd(creds, g.hours);
   let clientError = null;
   try {
     const due = endsAt.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" });
@@ -527,7 +599,7 @@ export async function generateTrialForMac(partnerId, { mac: macInput, providerId
     await clientSvc.upsertClientByMac({ partnerId, actor, input: { name, phone: client?.phone || null, dueDate: due, mac } });
     await clientSvc.markTrial({ partnerId, mac, endsAt });
   } catch (e) { clientError = e.message; }
-  return { ok: true, mac, provider: provider.name, username: creds.username, hours: g.hours,
+  return { ok: true, mac, provider: provider.name, username: creds.username, hours,
     endsAt: endsAt.toISOString(), clientError };
 }
 

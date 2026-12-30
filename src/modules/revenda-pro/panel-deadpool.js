@@ -3,6 +3,7 @@
  * clients.php, e quem confirma cada gravação é a lista lida de novo.
  *   criar: POST clients.php action=create     editar: action=update (grava a ficha inteira, sem o vencimento)
  *   bloquear: action=toggle_status (INVERTE a situação; por isso ela é lida antes)
+ *   teste: POST dashboard.php action=quick_test { plan_id } (responde JSON com o acesso e o vencimento)
  *   pacotes: GET clients.php?action=get_server_packages&server_id=N
  *   renovar: action=renew { client_id, renew_mode, expiry_date }: o painel recebe a DATA nova, então ela é calculada aqui a partir da atual
  * Não há prova de que a lista venha inteira numa página,
@@ -11,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { AppError } from "../../shared/errors.js";
 import { addMonthsSec, sleep } from "./panel-renew.util.js";
-import { form, request } from "./trial-generator.service.js";
+import { form, panelSays, request } from "./trial-generator.service.js";
 
 export const DEADPOOL_URL = "https://deadpool.sbs";
 const origin = (cfg) => new URL(cfg.url || DEADPOOL_URL).origin;
@@ -98,7 +99,7 @@ const sessions = new Map(); // chave do acesso -> { jar, until }; só na memóri
 const keepMs = () => { const m = Number(process.env.PANEL_SESSION_MINUTES || (process.env.NODE_ENV === "test" ? 0 : 30)); return m > 0 ? Math.min(m, 240) * 60_000 : 0; };
 const keyOf = (cfg) => createHash("sha256").update(JSON.stringify([origin(cfg), cfg.userId, cfg.apiKey])).digest("hex");
 const isLogin = (r) => (r.status >= 300 && r.status < 400 ? /^(index|login)?(\.php)?$/i.test(new URL(r.headers.location || "/", "http://x/").pathname.slice(1))
-  : /<input[^>]+name=["']?username\b/i.test(r.text) && /<input[^>]+name=["']?tema\b/i.test(r.text));
+  : !/name=["']?csrf\b/i.test(r.text) && /<input[^>]+name=["']?username\b/i.test(r.text) && /<input[^>]+name=["']?tema\b/i.test(r.text));
 
 async function call(cfg, jar, path, body = null) {
   const r = await request({ method: body ? "POST" : "GET", url: `${origin(cfg)}/${path}`, maxBody: 12 * 1024 * 1024,
@@ -127,7 +128,13 @@ async function withSession(cfg, fn) {
     async get(path) {
       let r = await call(cfg, jar, path);
       if (isLogin(r)) { const fresh = { ready: login(cfg), until: Date.now() + ms }; if (ms) sessions.set(key, fresh); try { jar = await fresh.ready; } catch (err) { sessions.delete(key); throw err; } r = await call(cfg, jar, path); }
-      if (r.status !== 200 || isLogin(r)) throw strange("O painel não abriu a página de clientes.");
+      if (r.status !== 200 || isLogin(r)) throw strange("O painel não abriu a página pedida.");
+      return r.text;
+    },
+    /** Teste rápido. Uma vez só: cada chamada cria um teste. */
+    async trial(planId) {
+      const r = await call(cfg, jar, "dashboard.php", { action: "quick_test", plan_id: planId });
+      if (isLogin(r)) { sessions.delete(key); throw strange("A sessão do painel caiu e o teste não foi criado. Tente de novo."); }
       return r.text;
     },
     /** `page` é a clients.php recém-lida: o csrf vem dela. A resposta perdida não é erro aqui: quem chama confere na lista. */
@@ -192,6 +199,29 @@ export const deadpoolCreate = (cfg, { name, packageName, connections = 1, months
   const made = await prove(s, (rows) => { const n = rows.filter((c) => !before.has(c.id) && c.name === name); return n.length === 1 && n[0].password ? n[0] : null; }, waits);
   if (!made) throw new AppError(502, "PANEL_CREATE_UNCONFIRMED", `O painel não confirmou o cadastro. Antes de tentar de novo, procure “${name}” no painel, para não criar duas vezes.`);
   return { username: made.username, password: made.password, until: deadpoolExpiry(made.until) || until };
+});
+
+/* ---------- teste (botão "Gerar teste", leitura do QR e bot do WhatsApp) ---------- */
+/** Testes que a tela inicial oferece: [{ id, name }]. Lista vazia = não reconheci os botões, e a revenda digita o número. */
+export function readPlans(page) {
+  const html = clean(page); const out = new Map(); const add = (id, name) => { if (/^\d+$/.test(id || "") && !out.has(id)) out.set(id, (name || "").slice(0, 60) || `Teste ${id}`); };
+  for (const o of optionsOf(html, "plan_id")) add(o.value, o.text);
+  for (const m of html.matchAll(/(<(button|a|div|li)\b(?:"[^"]*"|'[^']*'|[^'">])*>)([\s\S]*?)<\/\2>/gi)) {
+    const a = tagsOf(m[1])[0]?.attrs || {};
+    add(a["data-plan-id"] || a["data-plan"] || /\b\w*(?:test|plan)\w*\(\s*['"]?(\d+)/i.exec(a.onclick || "")?.[1], textOf(m[3]));
+  }
+  return [...out].map(([id, name]) => ({ id, name }));
+}
+export const deadpoolPlans = (cfg) => withSession(cfg, async (s) => readPlans(await s.get("dashboard.php")));
+/** Cria o teste e devolve { username, password, until, raw }. A duração é a do teste escolhido no painel. */
+export const deadpoolTrial = (cfg, planId) => withSession(cfg, async (s) => {
+  await s.get("dashboard.php"); // garante a sessão antes: a chamada que cria não é repetida
+  const text = await s.trial(planId); let j = null; try { j = JSON.parse(text); } catch { /* página */ }
+  const d = j?.details;
+  if (j?.status !== "success") throw new AppError(502, "TRIAL_PANEL_REFUSED", `O painel recusou o teste.${j && panelSays(text) ? ` Ele disse: “${panelSays(text)}”` : ""}`);
+  if (!d?.username || !d.password) throw new AppError(502, "TRIAL_NO_CREDENTIALS", "O painel respondeu, mas não mandou o usuário e a senha do teste. Confira no painel se ele foi criado.");
+  const until = deadpoolExpiry(d.expires); const left = (until || 0) - Date.now() / 1000;
+  return { username: String(d.username), password: String(d.password), until: left > 300 && left < 31 * 86_400 ? until : null, raw: text };
 });
 
 /** O painel grava a ficha inteira: o que a revenda não mudou vai como está agora. Sem a ficha completa, nada é enviado. */
