@@ -26,18 +26,73 @@ const decode = (t) => String(t).replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (all, k)
   const n = /^#x/i.test(k) ? parseInt(k.slice(2), 16) : Number(k.slice(1));
   return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : all;
 });
-/** Etiquetas de um trecho: [{ tag, attrs }]. */
-function tagsOf(html) {
-  return [...html.matchAll(/<([a-z][\w-]*)((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?|\s*\/)*)\s*>/gi)].map(([, tag, raw]) => ({ tag: tag.toLowerCase(),
-    attrs: Object.fromEntries([...raw.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?/g)].map(([, k, a, b, c]) => [k.toLowerCase(), decode(a ?? b ?? c ?? "")])) }));
+/*
+ * Leitor de HTML em uma passada. NÃO trocar por expressão regular com repetição dentro de repetição: ela roda no mesmo processo da API,
+ * e uma página torta pode levar minutos e parar o servidor inteiro. O teste "página torta não trava" cobra isso.
+ */
+const SPACE = /\s/; const LETTER = /[a-z]/i;
+/** Etiqueta que começa em `at` ("<"): { tag, attrs, at, end }, ou null se não for uma. Lê atributos como o navegador lê. */
+function tagAt(html, at) {
+  const n = html.length; let i = at + 1; if (!LETTER.test(html[i] || "")) return null;
+  let from = i; while (i < n && html[i] !== ">" && html[i] !== "/" && !SPACE.test(html[i])) i += 1;
+  const tag = html.slice(from, i).toLowerCase(); const attrs = Object.create(null);
+  while (i < n) {
+    while (i < n && (html[i] === "/" || SPACE.test(html[i]))) i += 1;
+    if (i >= n) return null;
+    if (html[i] === ">") return { tag, attrs, at, end: i + 1 };
+    from = i; i += 1; while (i < n && html[i] !== "=" && html[i] !== ">" && html[i] !== "/" && !SPACE.test(html[i])) i += 1;
+    const name = html.slice(from, i).toLowerCase(); let value = "";
+    let k = i; while (k < n && SPACE.test(html[k])) k += 1;
+    if (html[k] === "=") {
+      i = k + 1; while (i < n && SPACE.test(html[i])) i += 1;
+      const quote = html[i];
+      if (quote === '"' || quote === "'") { const z = html.indexOf(quote, i + 1); if (z < 0) return null; value = html.slice(i + 1, z); i = z + 1; }
+      else { from = i; while (i < n && html[i] !== ">" && !SPACE.test(html[i])) i += 1; value = html.slice(from, i); }
+    }
+    if (!(name in attrs)) attrs[name] = decode(value);
+  }
+  return null;
 }
-const clean = (html) => html.replace(/<!--[\s\S]*?-->/g, "").replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, "");
+/** Etiquetas de um trecho, na ordem. */
+function tagsOf(html) {
+  const out = []; let i = html.indexOf("<"); let misses = 0;
+  while (i >= 0) {
+    const t = tagAt(html, i); if (t) out.push(t);
+    else if (LETTER.test(html[i + 1] || "") && (misses += 1) > 50) break; // etiqueta sem fim: cada uma leu até o final da página
+    i = html.indexOf("<", t ? t.end : i + 1);
+  }
+  return out;
+}
+/** Trechos <tag>…</tag>, sem aninhar: [{ html, open, inner }]. */
+function blocksOf(html, tag) {
+  const out = []; const marks = new RegExp(`<(/?)${tag}(?![\\w-])`, "gi"); let open = null; let m;
+  while ((m = marks.exec(html))) {
+    if (!m[1]) { if (!open) { open = tagAt(html, m.index); if (open) marks.lastIndex = open.end; } }
+    else if (open) { const z = html.indexOf(">", m.index); const end = z < 0 ? html.length : z + 1; out.push({ html: html.slice(open.at, end), open, inner: html.slice(open.end, m.index) }); open = null; }
+  }
+  return out;
+}
+/** Tira cada trecho entre `from` e `to`. */
+function without(html, from, to) {
+  let out = ""; let i = 0; const low = html.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  for (;;) {
+    const a = low.indexOf(from, i); if (a < 0) return out + html.slice(i);
+    const z = low.indexOf(to, a + from.length); out += html.slice(i, a); if (z < 0) return out;
+    i = z + to.length;
+  }
+}
+const clean = (html) => without(without(without(html, "<!--", "-->"), "<script", "</script>"), "<style", "</style>");
+const textOf = (h) => {
+  let out = ""; let i = 0;
+  for (;;) { const a = h.indexOf("<", i); if (a < 0) { out += h.slice(i); break; } out += `${h.slice(i, a)} `; const z = h.indexOf(">", a); if (z < 0) break; i = z + 1; }
+  return decode(out).replace(/\s+/g, " ").trim();
+};
 const inputOf = (html, name) => tagsOf(html).find((t) => t.tag === "input" && t.attrs.name === name)?.attrs.value;
-const formOf = (html, action) => [...html.matchAll(/<form\b[\s\S]*?<\/form>/gi)].map((m) => m[0]).find((f) => inputOf(f, "action") === action) || "";
+const formOf = (html, action) => blocksOf(html, "form").find((f) => inputOf(f.html, "action") === action)?.html || "";
 /** Opções de um <select>: [{ value, text, selected }]. */
 function optionsOf(html, name) {
-  const s = [...html.matchAll(/<select\b[^>]*>[\s\S]*?<\/select>/gi)].map((m) => m[0]).find((x) => tagsOf(x)[0]?.attrs.name === name) || "";
-  return [...s.matchAll(/(<option\b[^>]*>)([^<]*)/gi)].map(([, open, text]) => { const a = tagsOf(open)[0]?.attrs || {}; return { value: a.value ?? decode(text).trim(), text: decode(text).trim(), selected: "selected" in a }; });
+  const s = blocksOf(html, "select").find((x) => x.open.attrs.name === name)?.inner || "";
+  return tagsOf(s).filter((t) => t.tag === "option").map((t) => { const z = s.indexOf("<", t.end); const text = decode(s.slice(t.end, z < 0 ? s.length : z)).trim(); return { value: t.attrs.value ?? text, text, selected: "selected" in t.attrs }; });
 }
 
 const ALIAS = { id: "id", name: "name", username: "username", password: "password", max_connections: "screens", connections: "screens", status: "status", package_id: "packageId", package_name: "package", server_id: "serverId",
@@ -69,23 +124,21 @@ function rowOf(html) {
 }
 // O que a tabela mostra em texto, para o que os botões não carregam. Só colunas de nome claro; "Criado em" não serve de vencimento.
 const COLUMN = [["until", /venc|expira|validade/i, /\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d)?|\d\d\/\d\d\/\d{4}(?:\s+\d\d:\d\d)?/], ["username", /^(usu[áa]rio|login|username)$/i, /^\S+$/], ["password", /^(senha|password)$/i, /^\S+$/]];
-const textOf = (h) => decode(h.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
-const cellsOf = (h, tag) => [...h.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, "gi"))].map((m) => textOf(m[1]));
+const cellsOf = (h, tag) => blocksOf(h, tag).map((b) => textOf(b.inner));
 
 /** Clientes da página. Linha que não dá para ler inteira derruba a leitura: melhor avisar do que agir com dado pela metade. */
 export function readClients(page) {
   const html = clean(page); const out = new Map();
-  const tables = [...html.matchAll(/<table\b[\s\S]*?<\/table>/gi)].map((m) => m[0]); let total = 0;
-  for (const table of tables) {
-  const heads = cellsOf(table, "th");
-  const rows = [...table.matchAll(/<tr\b[\s\S]*?<\/tr>/gi)].map((m) => m[0]).filter((r) => (r.match(/<td\b/gi) || []).length > 1);
-  for (const r of rows) {
-    const c = rowOf(r); const cells = cellsOf(r, "td");
-    if (cells.length === heads.length) for (const [k, title, shape] of COLUMN) { const i = heads.findIndex((h) => title.test(h)); const m = i >= 0 && !c[k] && shape.exec(cells[i]); if (m) c[k] = m[0]; }
-    if (!c.id || !c.username) throw layout();
-    out.set(c.id, c);
-  }
-  total += rows.length;
+  let total = 0;
+  for (const { html: table } of blocksOf(html, "table")) {
+    const heads = cellsOf(table, "th"); const cols = COLUMN.map(([k, title, shape]) => [k, heads.findIndex((h) => title.test(h)), shape]).filter(([, i]) => i >= 0);
+    for (const { html: r } of blocksOf(table, "tr")) {
+      const cells = cellsOf(r, "td"); if (cells.length < 2) continue;
+      const c = rowOf(r); total += 1;
+      if (cells.length === heads.length) for (const [k, i, shape] of cols) { const m = !c[k] && shape.exec(cells[i]); if (m) c[k] = m[0]; }
+      if (!c.id || !c.username) throw layout();
+      out.set(c.id, c);
+    }
   }
   if (!total && /value=["']?toggle_status/i.test(html)) throw layout(); // há clientes, mas não numa tabela
   return [...out.values()];
@@ -98,11 +151,12 @@ const view = (c) => ({ id: c.id, name: c.name || "", username: c.username, passw
 const sessions = new Map(); // chave do acesso -> { jar, until }; só na memória deste processo
 const keepMs = () => { const m = Number(process.env.PANEL_SESSION_MINUTES || (process.env.NODE_ENV === "test" ? 0 : 30)); return m > 0 ? Math.min(m, 240) * 60_000 : 0; };
 const keyOf = (cfg) => createHash("sha256").update(JSON.stringify([origin(cfg), cfg.userId, cfg.apiKey])).digest("hex");
+const hasInput = (text, name) => tagsOf(clean(text)).some((t) => t.tag === "input" && t.attrs.name === name);
 const isLogin = (r) => (r.status >= 300 && r.status < 400 ? /^(index|login)?(\.php)?$/i.test(new URL(r.headers.location || "/", "http://x/").pathname.slice(1))
-  : !/name=["']?csrf\b/i.test(r.text) && /<input[^>]+name=["']?username\b/i.test(r.text) && /<input[^>]+name=["']?tema\b/i.test(r.text));
+  : r.text.trimStart().startsWith("<") && !hasInput(r.text, "csrf") && hasInput(r.text, "username") && hasInput(r.text, "tema"));
 
 async function call(cfg, jar, path, body = null) {
-  const r = await request({ method: body ? "POST" : "GET", url: `${origin(cfg)}/${path}`, maxBody: 12 * 1024 * 1024,
+  const r = await request({ method: body ? "POST" : "GET", url: `${origin(cfg)}/${path}`, maxBody: 3 * 1024 * 1024,
     headers: { ...(jar.size ? { cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; ") } : {}), ...(body ? { "content-type": "application/x-www-form-urlencoded" } : {}) }, body: body ? form(body) : null }, 0);
   for (const c of r.headers["set-cookie"] || []) { const [pair] = c.split(";"); const i = pair.indexOf("="); if (i > 0) jar.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim()); }
   if (r.headers["cf-mitigated"] || [403, 429, 503].includes(r.status)) throw strange(`O painel bloqueou o servidor DeltaTV (HTTP ${r.status}). Peça ao dono do painel para liberar o IP.`);
@@ -206,9 +260,13 @@ export const deadpoolCreate = (cfg, { name, packageName, connections = 1, months
 export function readPlans(page) {
   const html = clean(page); const out = new Map(); const add = (id, name) => { if (/^\d+$/.test(id || "") && !out.has(id)) out.set(id, (name || "").slice(0, 60) || `Teste ${id}`); };
   for (const o of optionsOf(html, "plan_id")) add(o.value, o.text);
-  for (const m of html.matchAll(/(<(button|a|div|li)\b(?:"[^"]*"|'[^']*'|[^'">])*>)([\s\S]*?)<\/\2>/gi)) {
-    const a = tagsOf(m[1])[0]?.attrs || {};
-    add(a["data-plan-id"] || a["data-plan"] || /\b\w*(?:test|plan)\w*\(\s*['"]?(\d+)/i.exec(a.onclick || "")?.[1], textOf(m[3]));
+  for (const f of blocksOf(html, "form")) add(inputOf(f.html, "plan_id"), textOf(f.inner));
+  for (const { tag, attrs: a, end } of tagsOf(html)) {
+    const call = [...(a.onclick || "").matchAll(/\b(\w+)\(\s*['"]?(\d+)/g)].find((m) => /test|plan/i.test(m[1]));
+    const id = a["data-plan-id"] || a["data-plan"] || call?.[2]; if (!/^\d+$/.test(id || "") || out.has(id)) continue; // cada número uma vez
+    if (out.size >= 50) break;
+    const close = new RegExp(`</${tag.replace(/[^\w-]/g, "")}\\s*>`, "gi"); close.lastIndex = end; const z = close.exec(html)?.index;
+    add(id, z ? textOf(html.slice(end, Math.min(z, end + 2_000))) : "");
   }
   return [...out].map(([id, name]) => ({ id, name }));
 }

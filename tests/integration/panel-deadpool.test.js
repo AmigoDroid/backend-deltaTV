@@ -45,7 +45,7 @@ process.env.EVOLUTION_API_URL = P; process.env.EVOLUTION_API_KEY = "k";
 const { createApp } = await import("../../src/app.js");
 const db = await import("../../src/db/models/index.js"); const { sequelize } = await import("../../src/db/sequelize.js"); const { hashPassword } = await import("../../src/shared/crypto.js");
 const { setBeta, setFeature } = await import("../../src/modules/features/features.service.js");
-const { canConvert } = await import("../../src/modules/revenda-pro/panel-renew.service.js"); const { deadpoolExpiry, plansOr, readClients } = await import("../../src/modules/revenda-pro/panel-deadpool.js");
+const { canConvert } = await import("../../src/modules/revenda-pro/panel-renew.service.js"); const { deadpoolExpiry, plansOr, readClients, readPlans } = await import("../../src/modules/revenda-pro/panel-deadpool.js");
 const sql = async (t, r = {}) => (await sequelize.query(t, { replacements: r }))[0]; const sfx = randomUUID().slice(0, 8); const password = "Only-for-local-tests-2026!";
 let server, base, token, partnerId, providerId, panelId, actor;
 const call = async (path, method = "GET", body, tk = token) => { const r = await fetch(`${base}/api/v1${path}`, { method, headers: { "Content-Type": "application/json", ...(tk ? { Authorization: `Bearer ${tk}` } : {}) }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json().catch(() => null) }; };
@@ -154,5 +154,14 @@ test("gerador de teste: usa o acesso do painel do DNS, e o bot do WhatsApp entre
 test("nomes dos testes: os da tela valem mais; sem eles, os conhecidos só no deadpool.sbs", () => {
   const read = [{ id: "7", name: "Outro" }]; assert.equal(plansOr({ url: "https://deadpool.sbs" }, read), read); assert.deepEqual(plansOr({ url: "https://outro.sbs" }, []), []);
   assert.deepEqual(plansOr({ url: "https://deadpool.sbs" }, []).map((p) => [p.id, /com adultos/.test(p.name)]), [["6", false], ["5", true]]);
+});
+test("página torta não trava: o tempo cresce com o tamanho, não explode", () => {
+  const row = (x) => `<table><tr><td>a</td><td>b</td><td>${x}</td></tr></table>`; const N = 20_000;
+  const bad = [row(`<a ${"x=b/ ".repeat(N)}"></a>`), row(`<a ${"x=b/ ".repeat(N)}`), row(`<a ${'a="b" '.repeat(N)}"`), row("<a ".repeat(N)), row('<a b="'.repeat(N)), row("< ".repeat(N)), "<!--".repeat(N), "<script".repeat(N), "<table><tr>".repeat(N), "<div onclick=\"planTest(1)\">".repeat(N), `<div onclick="${"plan".repeat(N)}(1">`, `<form>${"&amp".repeat(N)}`, " ".repeat(N * 5)];
+  for (const [i, page] of bad.entries()) { const t = Date.now(); for (const read of [readClients, readPlans]) { try { read(page); } catch (e) { assert.equal(e.code, "PANEL_LAYOUT"); } } assert.ok(Date.now() - t < 1_500, `página ${i}: ${Date.now() - t} ms`); }
+});
+test("acha os testes dentro de outros blocos e em formulários", () => {
+  assert.deepEqual(readPlans('<div><div class="card"><a href="#">Início</a><button onclick="gerarTeste(5)"><b>2h</b> com adultos</button></div></div>'), [{ id: "5", name: "2h com adultos" }]);
+  assert.deepEqual(readPlans('<div><form><input type="hidden" name="plan_id" value="6"><button>2h sem adultos</button></form></div>'), [{ id: "6", name: "2h sem adultos" }]);
 });
 test("datas do painel", () => { for (const v of ["2027-01-30", "30/01/2027", "2027-01-30 23:59:59"]) assert.equal(new Date(deadpoolExpiry(v) * 1000).toISOString().slice(0, 13), "2027-01-31T02"); assert.equal(deadpoolExpiry("Sem data"), null); });
