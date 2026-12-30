@@ -48,7 +48,7 @@ export async function createInstance(name) {
 
 /** Webhook da instância. Tenta o formato aninhado (v2.x) e, se recusado, o formato plano. */
 export async function setWebhook(name, url) {
-  const events = ["MESSAGES_UPSERT", "CONNECTION_UPDATE"];
+  const events = ["MESSAGES_UPSERT", "CONNECTION_UPDATE", "CONTACTS_UPDATE", "CONTACTS_UPSERT"];
   try {
     return await call("POST", `/webhook/set/${enc(name)}`, { webhook: { enabled: true, url, byEvents: false, base64: false, events } });
   } catch (e) {

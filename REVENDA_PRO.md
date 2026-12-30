@@ -240,9 +240,12 @@ O servidor só entrega os dados do TMDB. O banner é desenhado no navegador (can
 - O TMDB pede o crédito que aparece no fim da tela: não remova. Uso comercial da API depende de acordo com o TMDB.
 
 ## Foto dos clientes (novidade `fotos-whatsapp`)
-Mostra a foto de perfil do WhatsApp em Clientes e TVs. Começa em beta e, mesmo liberada, nasce desligada: cada revenda liga em WhatsApp > Fotos dos clientes.
-- O painel manda os ids das fichas em `POST /revenda-pro/whatsapp/photos`; o servidor lê o telefone, só de clientes da própria conta, e pergunta o **link** da foto ao robô da revenda (Evolution, `/chat/fetchProfilePictureUrl`). A imagem vai do WhatsApp direto para o navegador.
-- Nada é gravado em banco ou arquivo. O link fica na memória do processo por até 12 h, ou até vencer; "sem foto" vale 30 min na primeira vez e 24 h na segunda, porque a Evolution responde igual quando a consulta falha.
-- Proteção do número: um por vez, com 1,5 a 3 s de intervalo, no máximo 300 consultas por dia por robô. Quatro falhas seguidas param a fila por 10 minutos.
-- Nono dígito: tenta o celular sem e com o 9, porque a Evolution tira o 9 sozinha. A tela WhatsApp mostra quantas fotos foram achadas.
+Mostra a foto de perfil do WhatsApp em Clientes e TVs. Enquanto está em beta, só as contas beta têm. Para quem tem, já vem **ligada**; a revenda desliga em WhatsApp > Fotos dos clientes.
+- Guarda só o **link** da foto (tabela `whatsapp_photos`, migration 48). A imagem vai do WhatsApp direto para o navegador. Desligar as fotos apaga os links; desconectar o número, não.
+- Cada cliente é consultado **uma vez**. Depois, o link só muda quando a Evolution manda um novo (`CONTACTS_UPDATE`/`CONTACTS_UPSERT`, no mesmo webhook): a cada mensagem do cliente e quando o WhatsApp avisa que ele trocou a foto. Consulta que falhou é tentada mais duas vezes.
+- O link do WhatsApp vence. Se o cliente não escrever até lá, o painel volta a mostrar as iniciais dele. O botão "Atualizar fotos" (uma vez por semana) confere todos de novo, pela mesma fila lenta.
+- `POST /revenda-pro/whatsapp/photos` responde na hora com o que está guardado e põe o resto na fila. O painel manda os ids das fichas, nunca o número.
+- Busca adiantada a cada 5 min (scheduler). Quem está na tela passa na frente.
+- Proteção do número: uma consulta por vez; 6 a 12 s de intervalo para quem está na tela e 40 a 90 s na busca adiantada; no máximo 100 por dia por robô, sendo até 70 adiantadas. A contagem fica no banco e vale mesmo se o servidor reiniciar. Quatro falhas seguidas param a fila por 10 minutos.
+- Nono dígito: tenta sem e com o 9, porque a Evolution tira o 9 sozinha.
 - Teste: `tests/unit/whatsapp-photo-book.test.js` e `tests/integration/whatsapp-photos.test.js`.

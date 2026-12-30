@@ -6,7 +6,7 @@ import { actorOf } from "../../shared/audit.js";
 import * as bot from "./bot.service.js";
 import * as renew from "./renew.service.js";
 import { requireFeature } from "../features/features.service.js";
-import { clientPhotos } from "./photos.service.js";
+import { clientPhotos, refreshPhotos } from "./photos.service.js";
 import { listTvLinks, removeTvLinks } from "./tv-link.service.js";
 
 const noStore = (res) => res.set("Cache-Control", "no-store");
@@ -46,6 +46,7 @@ whatsappPanel.put("/settings", validate({ body: z.object({
 /* Fotos de perfil dos clientes: devolve o que já sabe e avisa quantas ainda faltam (a tela pergunta de novo) */
 whatsappPanel.post("/photos", requireFeature("fotos-whatsapp"), photosLimiter, validate({ body: z.object({ clientIds: z.array(z.string().uuid()).min(1).max(50) }).strict() }), async (req, res) =>
   noStore(res).json(await clientPhotos(req.user.partnerId, req.valid.body.clientIds)));
+whatsappPanel.post("/photos/refresh", requireFeature("fotos-whatsapp"), macWriteLimiter, async (req, res) => noStore(res).json(await refreshPhotos(req.user.partnerId)));
 /* Links "Ativar canais na TV" enviados pelo bot */
 whatsappPanel.get("/links", validate({ query: z.object({ page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(50).default(10) }) }), async (req, res) =>
   noStore(res).json(await listTvLinks(req.user.partnerId, req.valid.query)));

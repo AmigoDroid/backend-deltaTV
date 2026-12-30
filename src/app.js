@@ -114,6 +114,8 @@ export function createApp() {
     next();
   }, express.json({limit:'32mb'}));
   // rawBody é necessário para validar a assinatura HMAC dos webhooks.
+  // Ao conectar, a Evolution manda a lista de contatos de uma vez.
+  app.use("/api/v1/whatsapp/webhook", express.json({ limit: "2mb" }));
   app.use(express.json({ limit: "256kb", verify: (req, _res, buf) => { req.rawBody = buf; } }));
 
   // Reprodução (gateway /api/v1/play e rota espelho Xtream): ficam ANTES do limitador global — playlists HLS fazem

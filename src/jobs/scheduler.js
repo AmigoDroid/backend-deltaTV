@@ -59,6 +59,10 @@ export function startScheduler() {
   const safeSync = () => import("../modules/whatsapp/bot.service.js").then((m) => m.syncAllBots()).catch((e) => console.warn("[jobs] sync WhatsApp:", e.message));
   after(safeSync, 45_000);
   every(safeSync, 5 * 60 * 1000);
+  // Fotos dos clientes: deixa os links prontos antes de a revenda abrir a tela.
+  const safePhotos = () => import("../modules/whatsapp/photos.service.js").then((m) => m.preloadPhotos()).catch((e) => console.warn("[jobs] fotos WhatsApp:", e.message));
+  after(safePhotos, 60_000);
+  every(safePhotos, 5 * 60 * 1000);
   const safeReminders = () => renewJobs.sendReminders().catch((e) => console.warn("[jobs] lembretes WhatsApp:", e.message));
   after(safeReminders, 90_000);
   every(safeReminders, 30 * 60 * 1000);
