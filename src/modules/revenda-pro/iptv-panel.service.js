@@ -11,7 +11,7 @@ import { assertPublicUrl } from "../../shared/ssrf.js";
 import { capsOf, checkOn, domainsOf, endSession } from "./panel-adapters.js";
 import { assertCanAdd, assertUsable, extraView } from "./extra-panel.service.js";
 import { featureOn, featureState } from "../features/features.service.js";
-import { bySigma } from "./panel-renew.util.js";
+import { byDeadpool, bySigma } from "./panel-renew.util.js";
 import { mergeRenewConfig, RENEW_TYPES, renewConfigOf, renewTypesView, renewView, sameLink } from "./panel-renew.types.js";
 
 const MAX_PANELS = 50;
@@ -105,11 +105,11 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
   let check = null;
   const { feature } = RENEW_TYPES[config?.type] || {};
   if (feature && !(await featureOn(feature, partnerId)) && !(id && (await load(partnerId, id)).type === config.type)) throw new AppError(403, "FEATURE_NOT_AVAILABLE", "Este jeito de ligar o painel ainda não está liberado para a sua conta.");
-  if (["login", "sigma", "sigma_login"].includes(config?.type)) {
+  if (["login", "deadpool", "sigma", "sigma_login"].includes(config?.type)) {
     const old = id ? (await load(partnerId, id)).cfg : null;
     const out = mergeRenewConfig(config, old);
     if (out.error) throw new AppError(422, "RENEW_CONFIG_INVALID", out.error);
-    if ((out.cfg.type === "login" || bySigma(out.cfg)) && (!old || !sameAccess(old, out.cfg))) { await assertPublicUrl(out.cfg.url); if (out.cfg.type === "sigma_login") await endSession(out.cfg); check = await checkOn(out.cfg); }
+    if ((out.cfg.type === "login" || byDeadpool(out.cfg) || bySigma(out.cfg)) && (!old || !sameAccess(old, out.cfg))) { await assertPublicUrl(out.cfg.url); if (out.cfg.type === "sigma_login") await endSession(out.cfg); check = await checkOn(out.cfg); }
   }
   const saved = await sequelize.transaction(async (t) => {
     await lock(partnerId, t);

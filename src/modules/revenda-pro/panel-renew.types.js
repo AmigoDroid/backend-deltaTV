@@ -4,7 +4,7 @@
  * Cada painel renova de um jeito. A revenda escolhe o tipo por DNS e preenche só os campos dele. Nenhum tipo é tratado como
  * "deu certo" só porque o painel respondeu: a renovação é conferida no vencimento da própria linha (ver panel-renew.service.js).
  */
-import { byLogin, bySigma, bySigmaLogin } from "./panel-renew.util.js";
+import { byDeadpool, byLogin, bySigma, bySigmaLogin } from "./panel-renew.util.js";
 import { panelSays, parseCredentials } from "./trial-generator.service.js";
 
 export const PERIODS = [1, 3, 6, 12];
@@ -15,6 +15,9 @@ export const RENEW_TYPES = {
   login: { label: "Streaming Pro", fields: ["url", "userId", "apiKey", "newPackage"],
     help: "Para qualquer painel Streaming Pro, mesmo com outro nome ou logotipo (o Neey Imports é um deles). Digite o endereço, o usuário e a senha com que você entra nele. O DeltaTV confere na hora se dá para ligar.",
     labels: { url: "Endereço do painel", userId: "Usuário do painel", apiKey: "Senha do painel" } },
+  deadpool: { label: "Deadpool", fields: ["userId", "apiKey", "url"], defaultUrl: "https://deadpool.sbs", feature: "painel-deadpool",
+    help: "Painel Deadpool: o endereço já vem pronto. Use o mesmo usuário e senha com que você entra nele.",
+    labels: { userId: "Usuário do painel", apiKey: "Senha do painel", url: "Endereço do painel (só se mudar)" } },
   xui: { label: "XUI.one", fields: ["url", "apiKey", "packages"],
     help: "Endereço da API com o código de acesso (ex.: http://painel.com:8080/AbCdEf/) e a API Key do seu usuário. Os pacotes podem ficar vazios: o DeltaTV descobre pelo período. Só informe o ID se houver mais de um pacote do mesmo período.",
     labels: { url: "Endereço da API do XUI", apiKey: "API Key" } },
@@ -94,12 +97,12 @@ export function mergeRenewConfig(input, old, trialCfg = {}, trialType = "") {
   if (!cfg.url) return { error: "Informe o endereço (URL) para renovar." };
   if (!/^https?:\/\//i.test(cfg.url)) return { error: "O endereço precisa começar com http:// ou https://." };
   for (const f of ["apiKey", "secret"]) if (def.fields.includes(f) && !cfg[f]) return { error: `Preencha “${def.labels[f]}”.` };
-  if (["neey", "login", "sigma_login"].includes(input.type) && !cfg.userId) return { error: `Preencha “${def.labels.userId}”.` };
-  if (byLogin(input)) {
+  if (["neey", "login", "sigma_login", "deadpool"].includes(input.type) && !cfg.userId) return { error: `Preencha “${def.labels.userId}”.` };
+  if (byLogin(input) || byDeadpool(input)) {
     try { cfg.url = new URL(cfg.url).origin; } catch { return { error: "Endereço do painel inválido." }; }
     // A senha salva nunca é enviada a outro endereço nem usada com outro usuário sem ser digitada de novo.
     if (prev.apiKey && !input.apiKey && (originOf(prev.url) !== cfg.url || prev.userId !== cfg.userId)) return { error: "Você mudou o usuário ou o endereço: digite a senha do painel de novo." };
-    if (input.type === "neey" && cfg.url.startsWith("http:") && process.env.ALLOW_PRIVATE_SOURCES !== "true") return { error: "Use o endereço com https://, para a sua senha ir protegida." };
+    if (input.type !== "login" && cfg.url.startsWith("http:") && process.env.ALLOW_PRIVATE_SOURCES !== "true") return { error: "Use o endereço com https://, para a sua senha ir protegida." };
   }
   if (/\/api\/chatbot\/[^/]+\/[^/]+\/?$/i.test(cfg.url.split("?")[0]) && ["sigma", "sigma_login"].includes(input.type)) return { error: `Este é o link de teste do chatbot. Informe só o endereço do painel Sigma${input.type === "sigma" ? " e o token da API de Revenda" : ""}.` };
   if (bySigma(cfg)) {

@@ -5,10 +5,11 @@
  */
 import crypto from "node:crypto";
 import { AppError } from "../../shared/errors.js";
+import { deadpoolAccess, deadpoolBlock, deadpoolCheck, deadpoolClients, deadpoolCreate, deadpoolEndSession, deadpoolPackages, deadpoolUpdate } from "./panel-deadpool.js";
 import { neeyAccess, neeyDomains, neeyCheck, neeyClients, neeyCreate, neeyDelete, neeyEndSession, neeyPackages, neeyUpdate } from "./panel-neey.js";
 import { sigmaAccess, sigmaBlock, sigmaCheck, sigmaClient, sigmaClients, sigmaCourtesy, sigmaCreate, sigmaDelete, sigmaDomains, sigmaPackages, sigmaResync, sigmaUpdate } from "./panel-sigma.js";
 import { sigmaEndSession } from "./panel-sigma-login.js";
-import { addMonthsSec, byLogin, bySigma, bySigmaLogin, sleep } from "./panel-renew.util.js";
+import { addMonthsSec, byDeadpool, byLogin, bySigma, bySigmaLogin, sleep } from "./panel-renew.util.js";
 import { xuiAccess, xuiBlock, xuiCheck, xuiClients, xuiCreate, xuiDelete, xuiPackages, xuiUpdate } from "./panel-xui.js";
 import { form, mask, panelSays, parseCredentials, request } from "./trial-generator.service.js";
 
@@ -16,6 +17,7 @@ const NONE = { source: "local", create: false, packages: false, screens: false, 
 export const CAPS = {
   neey: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["name", "phone", "packageName", "connections", "until", "priceCents", "notes", "vodPackage"], trash: true, check: true, domains: true },
   get login() { return this.neey; }, // mesmo sistema do Neey, em outro endereço
+  deadpool: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["name", "packageName", "connections"], spends: true, block: true, check: true },
   xui: { ...NONE, source: "panel", create: true, packages: true, screens: true, edit: ["notes", "connections", "until"], purge: true, block: true, check: true },
   xtream: { ...NONE, create: true, screens: true, edit: ["connections", "until"] },
   activation: { ...NONE, create: true, packages: true, months: [1, 3, 6, 12], check: true },
@@ -64,6 +66,7 @@ const okRow = (x) => /^(true|1|ok|success)$/i.test(String(x?.status ?? ""));
 export async function createOn(cfg, input, { verify, waits }) {
   if (capsOf(cfg).packages && !input.packageName) throw new AppError(422, "PANEL_BAD_PACKAGE", "Escolha o pacote.");
   if (byLogin(cfg)) return neeyCreate(cfg, { ...input, ...(waits ? { waits } : {}) });
+  if (byDeadpool(cfg)) return deadpoolCreate(cfg, { ...input, ...(waits ? { waits } : {}) });
   if (cfg.type === "xui") return xuiCreate(cfg, { ...input, ...(waits ? { waits } : {}) });
   if (bySigma(cfg)) return sigmaCreate(cfg, { ...input, ...(waits ? { waits } : {}) });
   const until = addMonthsSec(now(), input.months);
@@ -96,6 +99,7 @@ async function settle(read, waits = [0, 2_000]) {
 
 export async function packagesOf(cfg) {
   if (byLogin(cfg)) { const o = await neeyPackages(cfg); return { period: "months", ...o, packages: o.packages.map((name) => ({ id: name, name })) }; }
+  if (byDeadpool(cfg)) return deadpoolPackages(cfg);
   if (cfg.type === "xui") return xuiPackages(cfg);
   if (bySigma(cfg)) return sigmaPackages(cfg);
   if (cfg.type === "activation") {
@@ -108,6 +112,7 @@ export async function packagesOf(cfg) {
 /** Lista do próprio painel: { clients, trash, caps }. */
 export async function clientsOf(cfg) {
   if (byLogin(cfg)) return { ...(await neeyClients(cfg)), caps: capsOf(cfg) };
+  if (byDeadpool(cfg)) return { ...(await deadpoolClients(cfg)), caps: capsOf(cfg) };
   if (bySigma(cfg)) return { ...(await sigmaClients(cfg)), caps: capsOf(cfg) };
   const { reseller, clients, account } = await xuiClients(cfg);
   // Conta de revenda do XUI: telas e vencimento vêm do pacote.
@@ -126,6 +131,7 @@ export async function updateOn(cfg, { id, username, patch, account, verify, wait
   for (const k of Object.keys(patch)) need(caps.edit.includes(k), "mudar esse campo");
   const more = waits ? { waits } : {};
   if (byLogin(cfg)) return neeyUpdate(cfg, { id, username, patch, ...more });
+  if (byDeadpool(cfg)) return deadpoolUpdate(cfg, { id, username, patch, ...more });
   if (cfg.type === "xui") return xuiUpdate(cfg, { id, username, patch, ...more });
   if (bySigma(cfg)) return sigmaUpdate(cfg, { id, username, patch, ...more });
   const sec = patch.until ? Math.floor(Date.parse(`${patch.until}T23:59:59-03:00`) / 1000) : null;
@@ -142,8 +148,9 @@ export async function removeFrom(cfg, { id, username, purge }) {
 }
 export async function courtesyOn(cfg, { waits, ...ref }) { need(capsOf(cfg).courtesy, "dar dias de cortesia"); return sigmaCourtesy(cfg, { ...ref, ...(waits ? { waits } : {}) }); }
 export async function resyncOn(cfg, ref) { need(capsOf(cfg).resync, "sincronizar o cliente"); return sigmaResync(cfg, ref); }
-export async function blockOn(cfg, ref) { need(capsOf(cfg).block, "bloquear clientes"); return bySigma(cfg) ? sigmaBlock(cfg, ref) : xuiBlock(cfg, ref); }
+export async function blockOn(cfg, ref) { need(capsOf(cfg).block, "bloquear clientes"); if (byDeadpool(cfg)) return deadpoolBlock(cfg, ref); return bySigma(cfg) ? sigmaBlock(cfg, ref) : xuiBlock(cfg, ref); }
 export async function accessOn(cfg, { id, username }) {
+  if (byDeadpool(cfg)) return deadpoolAccess(cfg, { id, username });
   if (cfg.type === "xui") return xuiAccess(cfg, { id, username });
   if (bySigma(cfg)) return sigmaAccess(cfg, { id, username });
   return neeyAccess(cfg, { id, username });
@@ -151,10 +158,11 @@ export async function accessOn(cfg, { id, username }) {
 /** DNS que o painel informa. */
 export async function domainsOf(cfg) { need(capsOf(cfg).domains, "buscar os DNS"); return bySigma(cfg) ? sigmaDomains(cfg) : neeyDomains(cfg); }
 /** Encerra a sessão guardada do painel, nos tipos por usuário e senha. */
-export const endSession = async (cfg) => { if (byLogin(cfg)) await neeyEndSession(cfg).catch(() => {}); if (bySigmaLogin(cfg)) await sigmaEndSession(cfg).catch(() => {}); };
+export const endSession = async (cfg) => { if (byLogin(cfg)) await neeyEndSession(cfg).catch(() => {}); if (byDeadpool(cfg)) await deadpoolEndSession(cfg); if (bySigmaLogin(cfg)) await sigmaEndSession(cfg).catch(() => {}); };
 /** Confere o acesso sem mudar nada. */
 export async function checkOn(cfg) {
   if (byLogin(cfg)) return neeyCheck(cfg);
+  if (byDeadpool(cfg)) return deadpoolCheck(cfg);
   if (cfg.type === "xui") return xuiCheck(cfg);
   if (bySigma(cfg)) return sigmaCheck(cfg);
   need(cfg.type === "activation", "conferir o acesso; teste com um cliente seu");

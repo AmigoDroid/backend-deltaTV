@@ -16,9 +16,10 @@ import { decryptSecret } from "../../shared/crypto.js";
 import { xtreamApiUrl } from "../provider-monitor/url-utils.js";
 import { chatbotIdentity, fill, form, mask, request, withIdentity } from "./trial-generator.service.js";
 import { neeyLookup, neeyRenew } from "./panel-neey.js";
+import { deadpoolLookup, deadpoolRenew } from "./panel-deadpool.js";
 import { xuiLookup, xuiRenew } from "./panel-xui.js";
 import { sigmaLookup, sigmaRenew } from "./panel-sigma.js";
-import { addMonthsSec, byLogin, bySigma, lineGone, sleep } from "./panel-renew.util.js";
+import { addMonthsSec, byDeadpool, byLogin, bySigma, lineGone, sleep } from "./panel-renew.util.js";
 import { panelById, panelOfDns } from "./iptv-panel.service.js";
 import { readRenewAnswer } from "./panel-renew.types.js";
 import { queuePaid } from "./sigma-fila.service.js";
@@ -130,8 +131,8 @@ export async function renewOnPanel(partnerId, { id: panelId, cfg }, providerId, 
   if (running.has(key)) return manual("Já havia uma renovação desta linha em andamento. Confira no painel IPTV.");
   running.add(key);
   try {
-    if (byLogin(cfg) || cfg.type === "xui" || bySigma(cfg)) { // informam a lista e o vencimento: a conferência é feita no próprio painel
-      const r = await (byLogin(cfg) ? neeyRenew : bySigma(cfg) ? sigmaRenew : xuiRenew)(cfg, { username, months, retry, packageId, paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
+    if (byLogin(cfg) || byDeadpool(cfg) || cfg.type === "xui" || bySigma(cfg)) { // informam a lista e o vencimento: a conferência é feita no próprio painel
+      const r = await (byLogin(cfg) ? neeyRenew : byDeadpool(cfg) ? deadpoolRenew : bySigma(cfg) ? sigmaRenew : xuiRenew)(cfg, { username, months, retry, packageId, paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
       if (r.status === "renewed") return { status: "renewed", panelUntil: isoDay(r.until), verified: true, ...(r.already ? { already: true } : {}) };
       return { status: r.status, reason: mask(r.reason, [password, cfg.apiKey]), ...(r.gone ? { gone: true, was: r.was } : {}) };
     }
@@ -187,7 +188,8 @@ export async function canConvert(partnerId, providerId, { username, months }) {
     const panel = providerId ? await panelOfDns(partnerId, providerId) : null;
     if (!panel) return { ok: false, reason: "o DNS dele não está em nenhum painel" };
     const { cfg } = panel;
-    if (byLogin(cfg)) await neeyLookup(cfg, username);
+    if (byDeadpool(cfg)) await deadpoolLookup(cfg, username);
+    else if (byLogin(cfg)) await neeyLookup(cfg, username);
     else if (bySigma(cfg)) await sigmaLookup(cfg, { username, months });
     else if (cfg.type === "xui") await xuiLookup(cfg, { username, months });
     return { ok: true };
@@ -198,6 +200,10 @@ export async function canConvert(partnerId, providerId, { username, months }) {
 export async function previewRenewal(partnerId, panelId, { username, months }) {
   const { cfg, dns } = await panelById(partnerId, panelId);
   const acc = await accountOf(partnerId, dns, username);
+  if (byDeadpool(cfg)) {
+    const { until } = await deadpoolLookup(cfg, username);
+    return { method: "POST", host: new URL(cfg.url).host, body: "", known: !!acc, currentUntil: until ? isoDay(until) : null, login: true, trial: false };
+  }
   if (byLogin(cfg)) {
     const c = await neeyLookup(cfg, username);
     return { method: "POST", host: new URL(cfg.url).host, body: "", known: !!acc, currentUntil: c.until ? isoDay(c.until) : null, login: true, trial: c.trial, monthly: c.monthly, credits: c.credits };

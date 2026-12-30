@@ -16,4 +16,6 @@ export const bySigmaLogin = (cfg) => cfg?.type === "sigma_login";
 /** Tipos em que o DeltaTV entra com o usuário e a senha do painel: Neey Imports e outros painéis com o mesmo sistema. */
 /** O painel respondeu que o usuário não existe (ou está na lixeira, com o pacote que tinha). */
 export const lineGone = (e) => (e?.code === "RENEW_LINE_NOT_FOUND" ? { gone: true } : e?.code === "RENEW_LINE_IN_TRASH" ? { gone: true, was: e.was || {} } : {});
+/** Painel Deadpool: usuário e senha, lido pelas páginas dele (panel-deadpool.js). */
+export const byDeadpool = (cfg) => cfg?.type === "deadpool";
 export const byLogin = (cfg) => cfg?.type === "neey" || cfg?.type === "login";
