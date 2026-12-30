@@ -50,3 +50,25 @@ test("nenhum arquivo do servidor cita as tabelas do catálogo que foi apagado", 
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === "migrations" ? [] : walk(`${d}/${e.name}`)) : [`${d}/${e.name}`]));
   assert.deepEqual(walk("src").filter((f) => /\.(js|mjs)$/.test(f) && /\bcatalog_(imports|items|groups|series)\b/.test(fs.readFileSync(f, "utf8"))), []);
 });
+test("histórico do DNS: uma falha isolada não gera linha; queda e volta geram", async () => {
+  const { recordHealthChanges } = await import("../../src/modules/provider-monitor/health-history.js");
+  const p = (await db.Partner.create({ name: "Dns", slug: `dns-${randomUUID().slice(0, 8)}`, kind: "reseller", startsAt: new Date(), endsAt: new Date(Date.now() + 9e8) })).id;
+  const id = (await db.PartnerProvider.create({ partnerId: p, name: "Um", baseUrl: `http://${randomUUID()}.example.test`, playlistTemplate: "{base}/get.php" })).id, two = (await db.PartnerProvider.create({ partnerId: p, name: "Dois", baseUrl: `http://${randomUUID()}.example.test`, playlistTemplate: "{base}/get.php" })).id;
+  let t = Date.now() - 600_000; const go = async (...states) => { for (const state of states) await recordHealthChanges([{ providerId: id, state, latencyMs: 12.6, note: null, occurredAt: new Date(t += 1000) }]); };
+  const seen = async (x = id) => (await sql(`SELECT state FROM provider_health_events WHERE provider_id = :x ORDER BY occurred_at`, { x })).map((r) => r.state);
+  await go("checking", "healthy", "suspect", "checking", "healthy", "suspect", "checking", "healthy"); assert.deepEqual(await seen(), ["healthy"]);
+  await go("slow", "healthy"); assert.deepEqual(await seen(), ["healthy", "slow", "healthy"]);
+  await go("suspect", "down", "checking", "suspect", "down", "checking", "healthy"); assert.deepEqual((await seen()).slice(3), ["down", "checking", "down", "checking", "healthy"]);
+  await recordHealthChanges([{ providerId: id, state: "healthy", occurredAt: new Date() }, { providerId: two, state: "down", note: "x".repeat(400), occurredAt: new Date() }]); assert.equal((await seen()).length, 8); assert.deepEqual(await seen(two), ["down"]);
+  await recordHealthChanges([]);
+});
+test("o mesmo pagamento não quita dois pedidos; pendente não atrapalha", async () => {
+  const mk = async () => (await db.Partner.create({ name: "Pag", slug: `pag-${randomUUID().slice(0, 8)}`, kind: "reseller", startsAt: new Date(), endsAt: new Date(Date.now() + 9e8) })).id; const p = await mk(), ref = randomUUID();
+  const dup = (e) => (e.original?.code || e.parent?.code) === "23505";
+  const w = (paid, col = "mp_payment_id") => sql(`INSERT INTO whatsapp_renewals (partner_id, phone, mac, client_name, months, amount_cents, status, webhook_secret, provider, ${col}, paid_at) VALUES (:p, '1', 'AA', 'C', 1, 100, :s, 'x', :v, :ref, ${paid ? "now()" : "NULL"}) RETURNING id`, { p, ref, s: paid ? "paid" : "pending", v: col === "mp_payment_id" ? "mercadopago" : "infinitepay" });
+  for (const col of ["mp_payment_id", "ip_transaction_nsu"]) {
+    await w(false, col); const [{ id }] = await w(false, col); await w(true, col); await assert.rejects(w(true, col), dup);
+    await assert.rejects(sql(`UPDATE whatsapp_renewals SET status = 'paid', paid_at = now() WHERE id = :id`, { id }), dup);
+  }
+  const [i] = await sql(`SELECT indisunique AND indisvalid AS ok FROM pg_index WHERE indexrelid = 'ux_revenda_pro_orders_paid_ref'::regclass`); assert.equal(i.ok, true);
+});

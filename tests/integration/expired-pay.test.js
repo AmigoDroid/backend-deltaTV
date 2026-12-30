@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { fakeSigma } from "./fake-sigma.js";
 if (!process.env.DATABASE_URL_TEST) throw new Error("Use DATABASE_URL_TEST de um banco descartável já migrado.");
 process.env.DATABASE_URL = process.env.DATABASE_URL_TEST; process.env.RATE_LIMIT_DISABLED = "true"; process.env.ALLOW_PRIVATE_SOURCES = "true";
+let PAY = Date.now() * 100; // como no Mercado Pago: número nunca repetido, nem entre arquivos de teste
 const S = fakeSigma(); const sent = []; const pays = []; let paid = null; let ghost = false; let lost = false;
 const srv = http.createServer((req, res) => { let raw = ""; req.on("data", (d) => { raw += d; }); req.on("end", () => {
   const u = new URL(req.url, "http://x"); const send = (o, st = 200) => { res.writeHead(st, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
@@ -14,7 +15,7 @@ const srv = http.createServer((req, res) => { let raw = ""; req.on("data", (d) =
   if (u.pathname.startsWith("/message/sendText")) { sent.push(JSON.parse(raw).text); return send({ key: { id: `B${sent.length}` } }); }
   if (u.pathname.startsWith("/chatbot")) { const c = S.add({ package_id: "PkTA", expires_at: new Date(Date.now() + 4 * 3600e3).toISOString() }); return send({ username: c.username, password: c.password }); }
   if (u.pathname === "/player_api.php") { const c = S.customers.find((x) => x.username === u.searchParams.get("username") && x.password === u.searchParams.get("password") && (!x.deleted_at || ghost)); return send({ user_info: c ? { auth: 1, status: "Active", username: c.username, password: c.password, exp_date: String(Math.floor(Date.parse(c.expires_at) / 1000)) } : { auth: 0 }, server_info: {} }); }
-  if (u.pathname.startsWith("/v1/payments")) { if (req.method === "GET") return send({ id: 1, status: paid ? "approved" : "pending", payment_method_id: "pix", transaction_amount: 9999, external_reference: paid }); const b = JSON.parse(raw); pays.push(b); return send({ id: 1000 + pays.length, date_of_expiration: b.date_of_expiration, point_of_interaction: { transaction_data: { qr_code: "PIXCOPIA" } } }, 201); }
+  if (u.pathname.startsWith("/v1/payments")) { if (req.method === "GET") return send({ id: 1, status: paid ? "approved" : "pending", payment_method_id: "pix", transaction_amount: 9999, external_reference: paid }); const b = JSON.parse(raw); pays.push(b); return send({ id: (PAY += 1), date_of_expiration: b.date_of_expiration, point_of_interaction: { transaction_data: { qr_code: "PIXCOPIA" } } }, 201); }
   return send({}, 404);
 }); });
 await new Promise((r) => srv.listen(0, "127.0.0.1", r)); const P = `http://127.0.0.1:${srv.address().port}`;

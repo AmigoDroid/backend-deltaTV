@@ -4,6 +4,7 @@ import http from "node:http";
 import https from "node:https";
 import { Op, QueryTypes } from "sequelize";
 import { sequelize } from "../../db/sequelize.js";
+import { recordHealthChanges } from "./health-history.js";
 import { Partner, PartnerCode, PartnerProvider, ProviderHealth, CodeFailover, CodeServerPool, ProviderHealthEvent } from "../../db/models/index.js";
 import { assertPublicUrl, safeLookup } from "../../shared/ssrf.js";
 import { clearMirrorAuth } from "../mirror/mirror.cache.js";
@@ -117,7 +118,7 @@ async function updateOne(provider) {
     catch (metricError) { console.warn('[provider-monitor] agregado de disponibilidade:', metricError.message); }
     if(stateChanged){
       // Registro de incidente desacoplado: falha de telemetria não derruba o monitor.
-      try{await ProviderHealthEvent.create({providerId:provider.id,state,latencyMs:r.latencyMs,note:r.error,occurredAt:r.sampledAt});}
+      try{await recordHealthChanges([{providerId:provider.id,state,latencyMs:r.latencyMs,note:r.error,occurredAt:r.sampledAt}]);}
       catch(error){console.warn("[provider-monitor] histórico",error.message)}
     }
     return { stateChanged, notify: stateChanged || latencyChanged, providerId:provider.id, state };
@@ -260,7 +261,7 @@ export function startProviderMonitor() {
           }
           panelChanges.clear();
         },2000).unref();
-        void ProviderHealthEvent.bulkCreate(rows.map(row=>({providerId:row.id,state:row.state,
+        void recordHealthChanges(rows.map(row=>({providerId:row.id,state:row.state,
           latencyMs:row.latency,note:row.error,occurredAt:row.checked}))).catch(e=>console.warn("[provider-monitor] histórico",e.message));
       }
     });

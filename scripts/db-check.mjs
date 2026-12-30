@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * Exame do banco de verdade: só lê, não muda nada (a conexão fica em modo somente leitura).
- * Uso: node scripts/db-check.mjs
- * Não mostra nome, telefone, MAC, código, senha nem token: só contagens e tamanhos.
- * db-check.schema.json é a foto das tabelas depois da migration 49; ao criar outra migration, ela aparece como "a mais" até a foto ser refeita.
+ * Uso: node scripts/db-check.mjs            só contagens e tamanhos (não mostra nome, telefone, MAC, código, senha nem token)
+ *      node scripts/db-check.mjs --detalhes  mostra também quais são os itens da parte 7 (nome da conta, cliente, MAC e código): não publique
+ * db-check.schema.json é a foto das tabelas depois da migration 50; ao criar outra migration, ela aparece como "a mais" até a foto ser refeita.
  */
 import fs from "node:fs";
 import { QueryTypes } from "sequelize";
@@ -82,13 +82,26 @@ try {
   await zero("conta apagada com revenda ativa embaixo", `SELECT 1 FROM partners c JOIN partners p ON p.id = c.parent_partner_id WHERE p.status = 'deleted' AND c.status = 'active'`);
   await zero("telefone de cliente em formato inválido", `SELECT 1 FROM reseller_clients WHERE phone IS NOT NULL AND length(regexp_replace(phone, '\\D', '', 'g')) NOT BETWEEN 10 AND 15`);
 
+  if (process.argv.includes("--detalhes")) {
+    console.log("\n   Detalhes (tem dados de clientes: não publique)");
+    const show = async (label, sql, line) => { console.log(`   - ${label}:`); list(await q(sql), (r) => `  ${line(r)}`); };
+    await show("código ativo sem DNS", `SELECT p.name AS conta, c.code FROM partner_codes c JOIN partners p ON p.id = c.partner_id WHERE c.deleted_at IS NULL AND c.status = 'active' AND c.provider_id IS NULL AND NOT EXISTS (SELECT 1 FROM code_server_pools s WHERE s.code_id = c.id) LIMIT 30`, (r) => `${r.conta}: código ${r.code}`);
+    await show("DNS com mais de um código ativo", `SELECT p.name AS conta, v.name AS dns, string_agg(c.code || ' (criado em ' || to_char(c.created_at, 'DD/MM/YYYY') || ', ' || (SELECT count(*) FROM activations a WHERE a.partner_code_id = c.id AND a.status <> 'revoked') || ' TVs)', ', ' ORDER BY c.created_at) AS codigos FROM partner_codes c JOIN partners p ON p.id = c.partner_id JOIN partner_providers v ON v.id = c.provider_id
+      WHERE c.deleted_at IS NULL AND c.status = 'active' GROUP BY p.name, v.id, v.name HAVING count(*) > 1 LIMIT 30`, (r) => `${r.conta}, ${r.dns}: ${r.codigos}`);
+    await show("TV ativa com código apagado", `SELECT p.name AS conta, a.mac, c.code, to_char(c.deleted_at, 'DD/MM/YYYY') AS dia, v.name AS dns, (SELECT string_agg(n.code, ', ') FROM partner_codes n WHERE n.partner_id = a.partner_id AND n.provider_id = a.provider_id AND n.deleted_at IS NULL AND n.status = 'active') AS novo
+      FROM activations a JOIN partner_codes c ON c.id = a.partner_code_id LEFT JOIN partners p ON p.id = a.partner_id LEFT JOIN partner_providers v ON v.id = a.provider_id WHERE a.status = 'active' AND c.deleted_at IS NOT NULL LIMIT 30`, (r) => `${r.conta}, TV ${r.mac}, DNS ${r.dns || "nenhum"}: código ${r.code} apagado em ${r.dia}. Código em uso neste DNS: ${r.novo || "nenhum"}`);
+    await show("mesma TV em mais de uma conta", `SELECT c.mac, string_agg(p.name || ' (' || c.name || ')', ' e ' ORDER BY c.created_at) AS contas FROM reseller_clients c JOIN partners p ON p.id = c.partner_id GROUP BY c.mac HAVING count(DISTINCT c.partner_id) > 1 LIMIT 30`, (r) => `TV ${r.mac}: ${r.contas}`);
+    await show("ficha de cliente sem TV ativa na conta", `SELECT p.name AS conta, c.name AS cliente, c.mac FROM reseller_clients c JOIN partners p ON p.id = c.partner_id WHERE NOT EXISTS (SELECT 1 FROM activations a WHERE a.partner_id = c.partner_id AND a.mac = c.mac AND a.status <> 'revoked') LIMIT 30`, (r) => `${r.conta}: ${r.cliente}, TV ${r.mac}`);
+    await show("DNS que mais mudaram de estado nos últimos 7 dias", `SELECT p.name AS conta, v.name AS dns, count(*)::int AS n, count(*) FILTER (WHERE e.state = 'down')::int AS quedas, count(*) FILTER (WHERE e.state = 'slow')::int AS lento FROM provider_health_events e JOIN partner_providers v ON v.id = e.provider_id JOIN partners p ON p.id = v.partner_id
+      WHERE e.occurred_at > now() - interval '7 days' GROUP BY p.name, v.id, v.name ORDER BY 3 DESC LIMIT 8`, (r) => `${r.conta}, ${r.dns}: ${r.n} mudanças, ${r.quedas} quedas, ${r.lento} vezes lento`);
+  }
+
   title("8. Dinheiro e créditos (o certo é 0)");
   await zero("saldo de créditos diferente do extrato", `SELECT 1 FROM credit_wallets w LEFT JOIN (SELECT partner_id, sum(delta) s FROM credit_ledger GROUP BY 1) l USING (partner_id) WHERE w.balance <> COALESCE(l.s, 0)`);
   await zero("estoque de licenças diferente do extrato", `SELECT 1 FROM license_stock w LEFT JOIN (SELECT partner_id, months, sum(delta) s FROM license_stock_ledger GROUP BY 1, 2) l USING (partner_id, months) WHERE w.quantity <> COALESCE(l.s, 0)`);
   await zero("mesmo pagamento usado em dois pedidos do Revenda Pro", `SELECT 1 FROM revenda_pro_orders WHERE provider_ref IS NOT NULL AND status = 'paid' GROUP BY method, provider_ref HAVING count(*) > 1`);
   await zero("mesmo pagamento usado em duas renovações do WhatsApp", `SELECT 1 FROM whatsapp_renewals WHERE paid_at IS NOT NULL AND COALESCE(mp_payment_id, ip_transaction_nsu) IS NOT NULL GROUP BY provider, COALESCE(mp_payment_id, ip_transaction_nsu) HAVING count(*) > 1`);
   await zero("Pix pago e não entregue há mais de 1 hora", `SELECT 1 FROM pix_charges WHERE status = 'paid' AND fulfilled_at IS NULL AND paid_at < now() - interval '1 hour'`);
-  await zero("chaves antigas do Mercado Pago guardadas em tabela sem uso", `SELECT 1 FROM reseller_master_pix_accounts`);
 
   title("9. Ligações quebradas (colunas que o banco não protege; o certo é 0)");
   for (const [t, c, x] of [["auth_sessions", "portal_partner_id", "partners"], ["code_failovers", "current_provider_id", "partner_providers"], ["device_provider_routes", "provider_id", "partner_providers"], ["device_trials", "license_id", "licenses"], ["pix_charges", "panel_id", "iptv_panels"], ["revenda_pro_orders", "panel_id", "iptv_panels"], ["trial_generations", "provider_id", "partner_providers"], ["tv_message_campaigns", "partner_id", "partners"], ["whatsapp_renewals", "activation_id", "activations"]]) await orphan(t, c, x);
