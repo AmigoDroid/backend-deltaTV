@@ -50,7 +50,7 @@ export async function panelOfDns(partnerId, providerId) {
   return cfg ? { id: null, name: RENEW_TYPES[cfg.type]?.label || cfg.type, type: cfg.type, cfg, dns: [{ id: providerId, name: row.name }] } : null;
 }
 
-const sameAccess = (a, b) => ["type", "url", "userId", "apiKey", "secret", "method", "message", "body", "headers", "bouquets", "newPackage"].every((k) => String(a[k] ?? "") === String(b[k] ?? ""))
+const sameAccess = (a, b) => ["type", "url", "userId", "apiKey", "secret", "method", "message", "body", "panelName", "panelUrl", "headers", "bouquets", "newPackage"].every((k) => String(a[k] ?? "") === String(b[k] ?? ""))
   && JSON.stringify(a.packages || {}) === JSON.stringify(b.packages || {});
 
 /** Leva a configuração antiga, salva por DNS, para painéis: DNS com o mesmo acesso ficam no mesmo painel. Pode rodar de novo sem repetir. */
@@ -105,11 +105,11 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
   let check = null;
   const { feature } = RENEW_TYPES[config?.type] || {};
   if (feature && !(await featureOn(feature, partnerId)) && !(id && (await load(partnerId, id)).type === config.type)) throw new AppError(403, "FEATURE_NOT_AVAILABLE", "Este jeito de ligar o painel ainda não está liberado para a sua conta.");
-  if (["login", "deadpool", "sigma", "sigma_login"].includes(config?.type)) {
+  if (["login", "deadpool", "sigma", "sigma_login", "painel_api"].includes(config?.type)) {
     const old = id ? (await load(partnerId, id)).cfg : null;
     const out = mergeRenewConfig(config, old);
     if (out.error) throw new AppError(422, "RENEW_CONFIG_INVALID", out.error);
-    if ((out.cfg.type === "login" || byDeadpool(out.cfg) || bySigma(out.cfg)) && (!old || !sameAccess(old, out.cfg))) { await assertPublicUrl(out.cfg.url); if (out.cfg.type === "sigma_login") await endSession(out.cfg); check = await checkOn(out.cfg); }
+    if ((out.cfg.type === "login" || byDeadpool(out.cfg) || bySigma(out.cfg)) && (!old || !sameAccess(old, out.cfg))) { await assertPublicUrl(out.cfg.url.replace(/\{[a-z]+\}/g, "x")); if (["sigma_login", "painel_api"].includes(out.cfg.type)) await endSession(out.cfg); check = await checkOn(out.cfg); }
   }
   const saved = await sequelize.transaction(async (t) => {
     await lock(partnerId, t);
@@ -133,6 +133,7 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
       const out = mergeRenewConfig(config, old?.cfg, same.cfg, same.type);
       if (out.error) throw new AppError(422, "RENEW_CONFIG_INVALID", out.error);
       cfg = out.cfg;
+      if (check?.actions !== undefined) cfg.actions = check.actions;
       await assertPublicUrl(cfg.url.replace(/\{[a-z]+\}/g, "x"));
     }
     if (cfg?.type === "chatbot" && gens.some((g) => g.cfg.url && sameLink(cfg.url, g.cfg.url)))
@@ -150,6 +151,7 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
   if (saved.before) await endSession(saved.before);
   await audit({ actor, action: id ? "iptv_panel.update" : "iptv_panel.create", entityType: "iptv_panel", entityId: saved.panelId, metadata: { name: saved.title, type: saved.type, access: !!config, ...(providerIds ? { dns: providerIds.length } : {}) } });
   const panel = (await listPanels(partnerId)).panels.find((p) => p.id === saved.panelId);
+  if (check) delete check.actions;
   return check ? { ...panel, check } : panel;
 }
 
@@ -184,7 +186,12 @@ export async function removePanel(partnerId, id, actor) {
 export async function checkPanel(partnerId, id, { fresh = false } = {}) {
   const { cfg } = await panelById(partnerId, id);
   if (fresh) await endSession(cfg);
-  return checkOn(cfg);
+  const { actions, ...check } = await checkOn(cfg);
+  if (actions !== undefined && JSON.stringify(actions) !== JSON.stringify(cfg.actions ?? null)) await sequelize.transaction(async (t) => { // a API passou a fazer mais (ou menos): a tela acompanha
+    await lock(partnerId, t); const now = await load(partnerId, id, t);
+    if (now.cfg && sameAccess(now.cfg, cfg)) await exec(`UPDATE iptv_panels SET config_enc = :enc WHERE id = :id AND partner_id = :partnerId`, { id, partnerId, enc: seal({ ...now.cfg, actions }) }, t);
+  });
+  return check;
 }
 
 /**

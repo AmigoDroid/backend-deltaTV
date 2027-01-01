@@ -36,10 +36,10 @@ function fieldsOf(json) {
   return json.data && typeof json.data === "object" && !Array.isArray(json.data) ? [...top, `data: ${names(json.data).join(" ")}`] : top;
 }
 /** Chamado por request(): espera a resposta e anota, sem mudar nada nela. */
-export function trace({ method, url, body }, promise) {
+export function trace({ method, url, body, label = "" }, promise) {
   const run = store.getStore(); if (!run) return promise;
   const at = Date.now();
-  const note = (extra) => { try { if (run.calls.length < MAX) run.calls.push({ method, path: pathOf(url, run.cfg), ms: Date.now() - at, ...extra }); } catch { /* o relatório nunca atrapalha a chamada */ } };
+  const note = (extra) => { try { if (run.calls.length < MAX) run.calls.push({ method, path: label ? `/${label}` : pathOf(url, run.cfg), ms: Date.now() - at, ...extra }); } catch { /* o relatório nunca atrapalha a chamada */ } };
   let sent = []; try { sent = names(JSON.parse(body)); } catch { /* sem corpo JSON */ }
   return promise.then((res) => {
     let json = null; try { json = JSON.parse(res.text); } catch { /* página */ }

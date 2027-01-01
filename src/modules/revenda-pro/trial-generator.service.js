@@ -107,13 +107,13 @@ export function parseCredentials(raw) {
 /* ------------------------------------------------------------------ chamada HTTP segura */
 
 export const request = (options, redirects = 2) => trace(options, send(options, redirects)); // trace: só anota durante o teste de integração
-function send({ method, url, headers = {}, body = null, maxBody = MAX_BODY, timeoutMs = TIMEOUT_MS }, redirects) {
+function send({ method, url, headers = {}, body = null, maxBody = MAX_BODY, timeoutMs = TIMEOUT_MS, signal }, redirects) {
   return new Promise((resolve, reject) => {
     let u;
     try { u = parseHttpUrl(url); } catch (e) { return reject(e); }
     const client = u.protocol === "https:" ? https : http;
     const req = client.request(u, { method, headers: { "user-agent": "DeltaTV-Revenda/1.0", accept: "application/json, text/plain, */*", ...headers },
-      lookup: safeLookup, timeout: timeoutMs }, (res) => {
+      lookup: safeLookup, timeout: timeoutMs, ...(signal ? { signal } : {}) }, (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
         res.resume();
         let next;
@@ -121,7 +121,7 @@ function send({ method, url, headers = {}, body = null, maxBody = MAX_BODY, time
         const keep = res.statusCode === 307 || res.statusCode === 308;
         const h = { ...headers };
         if (next.origin !== u.origin) delete h.authorization;
-        return send({ method: keep ? method : "GET", url: next.href, headers: h, body: keep ? body : null, maxBody, timeoutMs }, redirects - 1).then(resolve, reject);
+        return send({ method: keep ? method : "GET", url: next.href, headers: h, body: keep ? body : null, maxBody, timeoutMs, signal }, redirects - 1).then(resolve, reject);
       }
       let size = 0;
       const chunks = [];

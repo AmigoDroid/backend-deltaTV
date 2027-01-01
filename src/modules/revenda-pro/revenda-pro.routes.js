@@ -476,10 +476,10 @@ router.post("/trial-generators/:providerId/check", macWriteLimiter, validate({ p
 /* ---------- Renovação da linha no painel IPTV (quando o Pix é pago): o tipo e o acesso ficam no painel ---------- */
 const packageId = z.string().trim().max(60).optional();
 const renewalBody = z.object({
-  type: z.enum(["neey", "login", "deadpool", "xui", "xtream", "sigma", "sigma_login", "chatbot", "client_api", "activation", "custom"]),
+  type: z.enum(["neey", "login", "deadpool", "xui", "xtream", "sigma", "sigma_login", "painel_api", "chatbot", "client_api", "activation", "custom"]),
   url: z.string().trim().max(1000).optional(), apiKey: z.string().trim().max(1000).optional(), secret: z.string().trim().max(500).optional(),
   userId: z.string().trim().max(80).optional(), method: z.enum(["", "GET", "POST", "PUT", "PATCH"]).optional(), message: z.string().trim().max(200).optional(),
-  headers: z.string().max(2000).optional(), body: z.string().max(4000).optional(),
+  headers: z.string().max(2000).optional(), body: z.string().max(4000).optional(), panelName: z.string().trim().max(40).optional(), panelUrl: z.string().trim().max(300).optional(),
   packages: z.object({ 1: packageId, 3: packageId, 6: packageId, 12: packageId }).strict().optional(), bouquets: z.string().trim().max(300).optional(), newPackage: z.string().trim().max(120).optional(),
 }).strict();
 const lineBody = { username: z.string().trim().min(1).max(128), months: z.number().int().min(1).max(12).default(1) };

@@ -7,9 +7,10 @@ import crypto from "node:crypto";
 import { AppError } from "../../shared/errors.js";
 import { deadpoolAccess, deadpoolBlock, deadpoolCheck, deadpoolClients, deadpoolCreate, deadpoolEndSession, deadpoolPackages, deadpoolUpdate } from "./panel-deadpool.js";
 import { neeyAccess, neeyDomains, neeyCheck, neeyClients, neeyCreate, neeyDelete, neeyEndSession, neeyPackages, neeyUpdate } from "./panel-neey.js";
-import { sigmaAccess, sigmaBlock, sigmaCheck, sigmaClient, sigmaClients, sigmaCourtesy, sigmaCreate, sigmaDelete, sigmaDomains, sigmaPackages, sigmaResync, sigmaUpdate } from "./panel-sigma.js";
+import { sigmaAccess, sigmaBlock, sigmaCheck, sigmaClient, sigmaClients, sigmaCourtesy, sigmaCreate, sigmaDelete, sigmaDomains, sigmaPackages, sigmaResync, sigmaUpdate } from "./panel-sigma-named.js";
 import { sigmaEndSession } from "./panel-sigma-login.js";
-import { addMonthsSec, byDeadpool, byLogin, bySigma, bySigmaLogin, sleep } from "./panel-renew.util.js";
+import { panelApiForget } from "./panel-api.js";
+import { addMonthsSec, byPanelApi, byDeadpool, byLogin, bySigma, bySigmaLogin, sleep } from "./panel-renew.util.js";
 import { xuiAccess, xuiBlock, xuiCheck, xuiClients, xuiCreate, xuiDelete, xuiPackages, xuiUpdate } from "./panel-xui.js";
 import { form, mask, panelSays, parseCredentials, request } from "./trial-generator.service.js";
 
@@ -23,12 +24,17 @@ export const CAPS = {
   activation: { ...NONE, create: true, packages: true, months: [1, 3, 6, 12], check: true },
   // `spends`: o painel pode descontar crédito nessas mudanças.
   sigma: { ...NONE, source: "panel", create: true, packages: true, screens: true, period: "package", edit: ["name", "phone", "packageName", "connections", "notes"], spends: true, purge: true, check: true, domains: true, courtesy: true, resync: true },
+  get painel_api() { return { ...this.sigma, block: true }; },
   // Pela tela do Sigma: só o que o mapa de rotas mostrou. Trocar pacote e telas e dar cortesia continuam no token.
   sigma_login: { ...NONE, source: "panel", create: true, packages: true, screens: true, period: "package", edit: ["name", "phone", "notes"], purge: true, block: true, check: true, domains: true },
   client_api: NONE, chatbot: NONE, custom: NONE,
 };
 export const capsOf = (cfg) => {
   const c = CAPS[cfg?.type] || NONE;
+  if (byPanelApi(cfg) && Array.isArray(cfg.actions)) { // a API disse o que sabe fazer: a tela não mostra botão que não funciona
+    const has = (x) => cfg.actions.includes(x);
+    return { ...c, create: has("criar"), edit: c.edit.filter((k) => has({ packageName: "trocar_pacote", connections: "trocar_telas" }[k] || "editar")), block: has("situacao"), purge: has("apagar"), courtesy: has("cortesia"), resync: has("sincronizar"), domains: has("dns") };
+  }
   // Tipos em que o período só vale com o pacote dele configurado.
   if (cfg?.type === "sigma" && !bySigma(cfg)) return { ...NONE, months: [1, 3, 6, 12].filter((m) => cfg.packages?.[m]) };
   return c;
@@ -158,7 +164,7 @@ export async function accessOn(cfg, { id, username }) {
 /** DNS que o painel informa. */
 export async function domainsOf(cfg) { need(capsOf(cfg).domains, "buscar os DNS"); return bySigma(cfg) ? sigmaDomains(cfg) : neeyDomains(cfg); }
 /** Encerra a sessão guardada do painel, nos tipos por usuário e senha. */
-export const endSession = async (cfg) => { if (byLogin(cfg)) await neeyEndSession(cfg).catch(() => {}); if (byDeadpool(cfg)) await deadpoolEndSession(cfg); if (bySigmaLogin(cfg)) await sigmaEndSession(cfg).catch(() => {}); };
+export const endSession = async (cfg) => { if (byLogin(cfg)) await neeyEndSession(cfg).catch(() => {}); if (byDeadpool(cfg)) await deadpoolEndSession(cfg); if (bySigmaLogin(cfg)) await sigmaEndSession(cfg).catch(() => {}); if (byPanelApi(cfg)) panelApiForget(cfg); };
 /** Confere o acesso sem mudar nada. */
 export async function checkOn(cfg) {
   if (byLogin(cfg)) return neeyCheck(cfg);

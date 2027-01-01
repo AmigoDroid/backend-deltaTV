@@ -4,7 +4,7 @@
  * Cada painel renova de um jeito. A revenda escolhe o tipo por DNS e preenche só os campos dele. Nenhum tipo é tratado como
  * "deu certo" só porque o painel respondeu: a renovação é conferida no vencimento da própria linha (ver panel-renew.service.js).
  */
-import { byDeadpool, byLogin, bySigma, bySigmaLogin } from "./panel-renew.util.js";
+import { byDeadpool, byLogin, bySigma, byPanelApi, bySigmaLogin } from "./panel-renew.util.js";
 import { panelSays, parseCredentials } from "./trial-generator.service.js";
 
 export const PERIODS = [1, 3, 6, 12];
@@ -33,6 +33,9 @@ export const RENEW_TYPES = {
   sigma_login: { label: "Sigma (usuário e senha)", fields: ["url", "userId", "apiKey", "packages"], feature: "sigma-login",
     help: "Digite o endereço, o usuário e a senha com que você entra no seu Sigma. O DeltaTV entra pela tela do painel para conferir, e isso pode levar até 1 minuto. Se o seu Sigma pedir captcha para entrar, a ligação é pelo token.",
     labels: { url: "Endereço do painel Sigma", userId: "Usuário do Sigma", apiKey: "Senha do Sigma" } },
+  painel_api: { label: "Painel por API", fields: ["url", "panelName", "panelUrl", "userId", "secret", "apiKey", "packages"], feature: "painel-api",
+    help: "Para qualquer painel, Sigma ou outro, ligado por uma API. O DeltaTV manda a ela o nome, o endereço, o usuário e a senha do painel em cada pedido: use só uma API de confiança. Se ela der um token, cole também. Se for uma rota para cada função, termine o endereço com {rota}.",
+    labels: { url: "Endereço da API", panelName: "Qual é o painel", panelUrl: "Endereço do painel", userId: "Usuário do painel", secret: "Senha do painel", apiKey: "Token da API (se ela pedir)" } },
   chatbot: { label: "Link de renovação do Chatbot", fields: ["url", "method", "message"],
     help: "Para painéis que têm um link de chatbot SÓ para renovar (kOffice, PlayFast, Warez, GOAT, Club e outros, quando o painel oferece). Não use o link de teste.",
     labels: { url: "Link de renovação (com o token)" } },
@@ -59,7 +62,7 @@ export function renewView(cfg) {
   const r = renewConfigOf(cfg);
   if (!r) return { configured: false };
   return { configured: true, type: r.type, label: RENEW_TYPES[r.type]?.label || r.type, host: hostOf(r.url), userId: r.userId || "", ...(r.type === "sigma" ? { legacy: !bySigma(r) } : {}), packages: r.packages || {},
-    method: r.method || "", message: r.message || "", body: r.body || "", bouquets: r.bouquets || "", newPackage: r.newPackage || "", insecure: r.type === "login" && /^http:/i.test(r.url), saved: Object.fromEntries(SECRET_FIELDS.map((k) => [k, !!r[k]])) };
+    method: r.method || "", message: r.message || "", panelName: r.panelName || "", panelUrl: r.panelUrl || "", body: r.body || "", bouquets: r.bouquets || "", newPackage: r.newPackage || "", insecure: r.type === "login" && /^http:/i.test(r.url), saved: Object.fromEntries(SECRET_FIELDS.map((k) => [k, !!r[k]])) };
 }
 export const renewTypesView = () => Object.fromEntries(Object.entries(RENEW_TYPES).map(([k, v]) => [k, v]));
 
@@ -73,6 +76,33 @@ export function sameLink(a, b) {
 
 /** Junta o que veio da tela com o que já estava salvo e valida. Devolve { cfg } ou { error }. */
 const originOf = (url) => { try { return new URL(url).origin; } catch { return ""; } };
+/** Endereço do painel como a API precisa: com o caminho (XUI e painel em subpasta), sem a tela de entrada, sem “?” e sem “#”. Vazio = inválido. */
+function panelAddress(text) {
+  try {
+    const u = new URL(/^[a-z]+:\/\//i.test(text) ? text : `https://${text}`);
+    return !/^https?:$/.test(u.protocol) || u.username || u.password ? "" : `${u.origin}${u.pathname.replace(/\/+$/, "").replace(/\/(login(\.php)?|dashboard|index\.php)$/i, "").replace(/\/+$/, "")}`;
+  } catch { return ""; }
+}
+/** Painel por API: confere e arruma o que foi digitado. Devolve o erro, ou "". */
+function checkPanelApi(cfg, prev, input) {
+  const MARK = "rota-da-acao"; const holes = cfg.url.match(/[{}]/g) ? cfg.url.split("{rota}").length - 1 : 0;
+  if (/[{}]/.test(cfg.url.replace("{rota}", "")) || holes > 1) return "No endereço da API, use só {rota}, uma vez, ou nenhuma chave.";
+  let u; try { u = new URL(cfg.url.replace("{rota}", MARK)); } catch { return "Endereço da API inválido."; }
+  if (u.username || u.password || u.hash || (holes && !u.pathname.includes(MARK))) return "Endereço da API inválido.";
+  if (u.protocol !== "https:" && process.env.ALLOW_PRIVATE_SOURCES !== "true") return "Use o endereço da API com https://, para a senha do painel ir protegida.";
+  cfg.url = u.href.replace(MARK, "{rota}");
+  // "Streaming Pro" e "streaming pro" são o mesmo painel para a API: streaming-pro
+  cfg.panelName = cfg.panelName.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  if (!cfg.panelName) return "Informe qual é o painel. Ex.: Sigma.";
+  if (!cfg.panelUrl || !cfg.userId || !cfg.secret) return "Preencha o endereço, o usuário e a senha do painel.";
+  cfg.panelUrl = panelAddress(cfg.panelUrl); if (!cfg.panelUrl) return "Endereço do painel inválido.";
+  // A senha e o token salvos nunca vão para outra API, nem a senha para outro painel ou usuário, sem serem digitados de novo.
+  if (prev.secret && !input.secret && (prev.url !== cfg.url || prev.panelUrl !== cfg.panelUrl || prev.userId !== cfg.userId)) return "Você mudou o usuário ou o endereço: digite a senha do painel de novo.";
+  if (prev.apiKey && !input.apiKey && prev.url !== cfg.url) cfg.apiKey = "";
+  if (!/^[\x21-\x7e ]*$/.test(cfg.apiKey)) return "O token da API tem letras que não valem. Copie e cole de novo.";
+  if (prev.actions && ["url", "panelName", "panelUrl", "userId"].every((k) => prev[k] === cfg[k])) cfg.actions = prev.actions;
+  return "";
+}
 export function mergeRenewConfig(input, old, trialCfg = {}, trialType = "") {
   const def = RENEW_TYPES[input.type];
   if (!def) return { error: "Escolha o tipo do painel para renovar." };
@@ -96,7 +126,9 @@ export function mergeRenewConfig(input, old, trialCfg = {}, trialType = "") {
   if ((input.type === "login" || bySigma(cfg)) && cfg.url && !/^[a-z]+:\/\//i.test(cfg.url)) cfg.url = `https://${cfg.url}`; // digitou só "painel.exemplo.com"
   if (!cfg.url) return { error: "Informe o endereço (URL) para renovar." };
   if (!/^https?:\/\//i.test(cfg.url)) return { error: "O endereço precisa começar com http:// ou https://." };
-  for (const f of ["apiKey", "secret"]) if (def.fields.includes(f) && !cfg[f]) return { error: `Preencha “${def.labels[f]}”.` };
+  if (byPanelApi(cfg)) {
+    const error = checkPanelApi(cfg, prev, input); if (error) return { error };
+  } else for (const f of ["apiKey", "secret"]) if (def.fields.includes(f) && !cfg[f]) return { error: `Preencha “${def.labels[f]}”.` };
   if (["neey", "login", "sigma_login", "deadpool"].includes(input.type) && !cfg.userId) return { error: `Preencha “${def.labels.userId}”.` };
   if (byLogin(input) || byDeadpool(input)) {
     try { cfg.url = new URL(cfg.url).origin; } catch { return { error: "Endereço do painel inválido." }; }
@@ -105,7 +137,7 @@ export function mergeRenewConfig(input, old, trialCfg = {}, trialType = "") {
     if (input.type !== "login" && cfg.url.startsWith("http:") && process.env.ALLOW_PRIVATE_SOURCES !== "true") return { error: "Use o endereço com https://, para a sua senha ir protegida." };
   }
   if (/\/api\/chatbot\/[^/]+\/[^/]+\/?$/i.test(cfg.url.split("?")[0]) && ["sigma", "sigma_login"].includes(input.type)) return { error: `Este é o link de teste do chatbot. Informe só o endereço do painel Sigma${input.type === "sigma" ? " e o token da API de Revenda" : ""}.` };
-  if (bySigma(cfg)) {
+  if (bySigma(cfg) && !byPanelApi(cfg)) {
     try { cfg.url = new URL(cfg.url).origin; } catch { return { error: "Endereço do painel inválido." }; }
     if (bySigmaLogin(cfg) && prev.apiKey && !input.apiKey && (originOf(prev.url) !== cfg.url || prev.userId !== cfg.userId)) return { error: "Você mudou o usuário ou o endereço: digite a senha do painel de novo." };
     if (prev.apiKey && !input.apiKey && originOf(prev.url) !== cfg.url) return { error: "Você mudou o endereço: cole o token de novo." }; // o token nunca vai para outro endereço

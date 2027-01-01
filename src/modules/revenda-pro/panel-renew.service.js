@@ -18,8 +18,8 @@ import { chatbotIdentity, fill, form, mask, request, withIdentity } from "./tria
 import { neeyLookup, neeyRenew } from "./panel-neey.js";
 import { deadpoolLookup, deadpoolRenew } from "./panel-deadpool.js";
 import { xuiLookup, xuiRenew } from "./panel-xui.js";
-import { sigmaLookup, sigmaRenew } from "./panel-sigma.js";
-import { addMonthsSec, byDeadpool, byLogin, bySigma, lineGone, sleep } from "./panel-renew.util.js";
+import { sigmaLookup, sigmaRenew } from "./panel-sigma-named.js";
+import { addMonthsSec, byPanelApi, byDeadpool, byLogin, bySigma, lineGone, sleep } from "./panel-renew.util.js";
 import { panelById, panelOfDns } from "./iptv-panel.service.js";
 import { readRenewAnswer } from "./panel-renew.types.js";
 import { queuePaid } from "./sigma-fila.service.js";
@@ -126,15 +126,15 @@ export async function renewLine(partnerId, providerId, line) {
 }
 
 /** Renova num painel já carregado. `providerId` (o DNS da linha) serve para conferir o vencimento no servidor. */
-export async function renewOnPanel(partnerId, { id: panelId, cfg }, providerId, { username, password = "", months, packageId = "", until, mac = "", phone = "", name = "", retry = false }) {
+export async function renewOnPanel(partnerId, { id: panelId, cfg }, providerId, { username, password = "", months, packageId = "", until, mac = "", phone = "", name = "", retry = false, renewalId = "" }) {
   const key = `${panelId || providerId}|${username.toLowerCase()}`;
   if (running.has(key)) return manual("Já havia uma renovação desta linha em andamento. Confira no painel IPTV.");
   running.add(key);
   try {
     if (byLogin(cfg) || byDeadpool(cfg) || cfg.type === "xui" || bySigma(cfg)) { // informam a lista e o vencimento: a conferência é feita no próprio painel
-      const r = await (byLogin(cfg) ? neeyRenew : byDeadpool(cfg) ? deadpoolRenew : bySigma(cfg) ? sigmaRenew : xuiRenew)(cfg, { username, months, retry, packageId, paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
+      const r = await (byLogin(cfg) ? neeyRenew : byDeadpool(cfg) ? deadpoolRenew : bySigma(cfg) ? sigmaRenew : xuiRenew)(cfg, { username, months, retry, packageId, ...(byPanelApi(cfg) && renewalId ? { key: `${renewalId}|${panelId}|${username}` } : {}), paidUntil: until ? Math.floor(new Date(`${until}T23:59:59-03:00`).getTime() / 1000) : 0, ...(process.env.NODE_ENV === "test" ? { waits: [0] } : {}) });
       if (r.status === "renewed") return { status: "renewed", panelUntil: isoDay(r.until), verified: true, ...(r.already ? { already: true } : {}) };
-      return { status: r.status, reason: mask(r.reason, [password, cfg.apiKey]), ...(r.gone ? { gone: true, was: r.was } : {}) };
+      return { status: r.status, reason: mask(r.reason, [password, cfg.apiKey, cfg.secret]), ...(r.gone ? { gone: true, was: r.was } : {}) };
     }
     const base = await providerUrl(partnerId, providerId);
     const before = await lineExpiry(base, username, password);

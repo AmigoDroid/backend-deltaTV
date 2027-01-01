@@ -12,7 +12,7 @@ import { renewPanelClient } from "./panel-client.service.js";
 import { previewRenewal } from "./panel-renew.service.js";
 import { mergeRenewConfig, RENEW_TYPES } from "./panel-renew.types.js";
 import { bySigma } from "./panel-renew.util.js";
-import { sigmaForget, sigmaTrial } from "./panel-sigma.js";
+import { sigmaForget, sigmaTrial } from "./panel-sigma-named.js";
 import { scrub, traced } from "./panel-trace.js";
 
 export const STEPS = ["login", "clients", "packages", "domains", "plan", "create", "renew"];
@@ -49,7 +49,7 @@ const RUN = {
     if (!bySigma(cfg)) throw new AppError(409, "PANEL_UNSUPPORTED", "Este tipo de painel ainda não tem teste de criação por aqui.");
     const r = await sigmaTrial(cfg);
     await audit({ actor, action: "iptv_panel.integration_create", entityType: "iptv_panel", entityId: panelId, metadata: { partnerId, removed: r.removed } });
-    return say(r.sameAccess, [`Criou um cliente de teste (${r.username})`, r.sameAccess ? "o Sigma aceitou o usuário e a senha do DeltaTV" : "o Sigma trocou o usuário ou a senha que o DeltaTV mandou", r.removed ? "e já apagou" : "ele vence sozinho"].join(" · "));
+    return say(r.sameAccess, [`Criou um cliente de teste (${r.username})`, r.sameAccess ? "o painel aceitou o usuário e a senha do DeltaTV" : "o painel trocou o usuário ou a senha que o DeltaTV mandou", r.removed ? "e já apagou" : "ele vence sozinho"].join(" · "));
   },
   async renew({ partnerId, panelId, username, months, actor }) {
     if (!username) throw new AppError(422, "USERNAME_REQUIRED", "Digite o usuário do cliente.");
@@ -72,7 +72,7 @@ export async function runIntegrationStep(partnerId, { panelId, config, step, use
   const caps = capsOf(cfg);
   if (!caps.check || (["clients", "plan"].includes(step) && caps.source !== "panel") || (step === "packages" && !caps.packages) || (step === "domains" && !caps.domains)) throw new AppError(409, "PANEL_UNSUPPORTED", "Este tipo de painel não tem essa etapa.");
   let host = ""; try { host = new URL(cfg.url).host; } catch { /* endereço com variáveis */ }
-  const hide = [host, cfg.apiKey, cfg.secret, cfg.userId, username].filter((x) => x && String(x).length >= 3).map(String);
+  const hide = [host, ...(cfg.panelUrl ? [new URL(cfg.panelUrl).host, new URL(cfg.panelUrl).pathname.slice(1)] : []), cfg.apiKey, cfg.secret, cfg.userId, username].filter((x) => x && String(x).length >= 3).map(String);
   const at = Date.now();
   const { result, error, calls } = await traced(cfg, hide, () => RUN[step]({ cfg, partnerId, panelId, username, months, actor }));
   if (error && !(error instanceof AppError)) throw error;

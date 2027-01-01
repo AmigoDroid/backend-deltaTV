@@ -148,6 +148,19 @@ Repita o segundo comando quando a versão do `playwright-core` mudar.
 - **Nginx:** deixe `proxy_read_timeout` em 90s ou mais na rota da API.
 - **Testes:** `tests/integration/panel-sigma-login.test.js` precisa do Chromium instalado.
 
+## Painel por API (`painel_api`): Sigma e qualquer outro
+A VPS fala com uma API e manda em cada pedido o nome (`sigma`, `koffice`…), o endereço, o usuário e a senha do painel. Contrato em `API_PAINEL_DELTATV.md`. Novidade `painel-api` (começa em beta): libere em Novidades, no painel do admin.
+
+- **Código:** `panel-api.js` traduz os pedidos do `panel-sigma.js`. Telas, renovação por Pix e conferência são as mesmas do Sigma por token. `panel-sigma-named.js` tira o nome Sigma das mensagens.
+- **Endereço:** completo. Sem `{rota}`, tudo vai por `POST` na mesma rota. Com `{rota}`, cada função usa a sua.
+- **Senha:** cifrada com a `ENCRYPTION_KEY`, vai no corpo ou em cabeçalho, nunca na URL. Mudar a API, o painel ou o usuário pede a senha de novo.
+- **Sem repetição:** só o 429 é repetido. Mudança sem resposta clara relê o cliente. O mesmo pagamento manda sempre o mesmo `id_pedido`.
+- **Prova da renovação:** a resposta só vale se for do mesmo cliente e se o vencimento andou o que foi pago. Se andou menos, vira "confira no painel".
+- **Senha recusada:** não é tentada de novo por 5 minutos com os mesmos dados. Conferir o acesso na tela libera na hora.
+- **Funções:** `conta` pode dizer em `acoes` o que a API faz; fica em `actions`, na configuração cifrada, e é atualizado ao salvar ou conferir o acesso.
+- **Prazo:** `PANEL_API_TIMEOUT_SECONDS` (padrão 30 para consultas e 45 para mudanças).
+- **Testes:** `tests/integration/panel-api.test.js`.
+
 ## Sigma no navegador do administrador (programa local)
 Roda no **computador do administrador**, não na VPS. Abre o Chrome instalado, a pessoa entra no Sigma pela janela, e a sessão fica só nesse computador (pasta `.deltatv/sigma` do usuário). O programa não pede, não lê e não envia a senha.
 

@@ -10,7 +10,8 @@
  */
 import crypto from "node:crypto";
 import { AppError } from "../../shared/errors.js";
-import { bySigmaLogin, sleep, lineGone } from "./panel-renew.util.js";
+import { byPanelApi, bySigmaLogin, sleep, lineGone } from "./panel-renew.util.js";
+import { panelApi } from "./panel-api.js";
 import { sigmaPanel } from "./panel-sigma-login.js";
 import { mask, request } from "./trial-generator.service.js";
 
@@ -31,6 +32,8 @@ const FORBIDDEN = {
   panel_expired: () => "a assinatura do painel Sigma está vencida. Fale com o dono do painel",
 };
 const refusal = (r, what, scope) => {
+  if (r.own && r.status === 401) return new AppError(422, "RENEW_LOGIN", r.error === "login" ? "O painel recusou o usuário ou a senha. Confira em Painéis → Editar painel." : r.error === "token" ? "A API do painel não aceitou o token. Confira com o dono da API." : "A API do painel não aceitou o acesso. Confira o usuário, a senha e o token.");
+  if (r.own && r.error === "ip_not_allowed") return new AppError(422, "PANEL_FORBIDDEN", `O Sigma recusou ${what}: peça ao dono do painel para liberar o IP da VPS do DeltaTV.`);
   if (r.status === 401) return new AppError(422, "RENEW_LOGIN", "O Sigma não aceitou o token. Crie um token novo em Integrações → API de Revenda e cole aqui.");
   if (r.status === 403 && FORBIDDEN[r.error]) return new AppError(422, "PANEL_FORBIDDEN", `O Sigma recusou ${what}: ${FORBIDDEN[r.error](scope)}.`);
   if (r.status === 429) return new AppError(503, "PANEL_BUSY", "O Sigma pediu para esperar: foram muitos pedidos em pouco tempo. Tente de novo em 1 minuto.");
@@ -38,7 +41,8 @@ const refusal = (r, what, scope) => {
   return new AppError(502, "PANEL_REFUSED", `O Sigma recusou ${what} (HTTP ${r.status})${r.said ? `: ${r.said.replace(/\.$/, "")}` : ""}.`);
 };
 
-async function api(cfg, method, path, { query = {}, body = null } = {}) {
+async function api(cfg, method, path, { query = {}, body = null, key = "" } = {}) {
+  if (byPanelApi(cfg)) return panelApi(cfg, method, path, { query, body, key });
   if (bySigmaLogin(cfg)) return sigmaPanel(cfg, method, path, { query, body });
   const u = new URL(`${new URL(cfg.url).origin}/api/reseller-api/v1${path}`);
   for (const [k, v] of Object.entries(query)) u.searchParams.set(k, String(v));
@@ -60,8 +64,10 @@ async function api(cfg, method, path, { query = {}, body = null } = {}) {
 async function get(cfg, path, what, scope, query) { const r = await api(cfg, "GET", path, { query }); if (!r.ok) throw refusal(r, what, scope); return r; }
 async function all(cfg, path, what, scope) {
   const first = await get(cfg, path, what, scope, { page: 1, per_page: PAGE });
+  if (byPanelApi(cfg) && Number(first.meta?.last_page) > MAX_PAGES) throw new AppError(502, "RENEW_PANEL_ANSWER", `A API do painel dividiu ${what.replace("a consulta de ", "")} em ${first.meta.last_page} páginas. Peça ao dono da API para respeitar per_page (100 por página).`);
   const last = Math.min(Number(first.meta?.last_page) || 1, MAX_PAGES); const pages = [first.data || []];
   for (let p = 2; p <= last; p += 4) pages.push(...(await Promise.all(Array.from({ length: Math.min(4, last - p + 1) }, (_, i) => get(cfg, path, what, scope, { page: p + i, per_page: PAGE })))).map((r) => r.data || []));
+  if (byPanelApi(cfg) && pages.length > 1) { const one = new Set(pages[0].map((x) => String(x.id))); if (pages.slice(1).some((p) => p.length && p.every((x) => one.has(String(x.id))))) throw new AppError(502, "RENEW_PANEL_ANSWER", "A API do painel repetiu a mesma página. A lista viria incompleta."); }
   return [...new Map(pages.flat().filter((x) => x?.id).map((x) => [String(x.id), x])).values()]; // cliente novo no meio da leitura não aparece duas vezes
 }
 
@@ -75,7 +81,7 @@ function monthsOf({ duration, duration_in: unit }) {
   return null;
 }
 const known = new Map();
-const packKey = (cfg) => crypto.createHash("sha256").update(`${cfg.url}|${cfg.userId || ""}|${cfg.apiKey}`).digest("hex");
+const packKey = (cfg) => crypto.createHash("sha256").update(`${cfg.url}|${cfg.userId || ""}|${cfg.apiKey}${byPanelApi(cfg) ? `|${JSON.stringify([cfg.panelName, cfg.panelUrl, cfg.secret])}` : ""}`).digest("hex");
 /** O teste de integração lê os pacotes de novo, sem usar o que está guardado. */
 export const sigmaForget = (cfg) => known.delete(packKey(cfg));
 /** Pacotes da conta, por 5 minutos. */
@@ -83,7 +89,7 @@ async function packages(cfg) {
   const key = packKey(cfg);
   const hit = known.get(key); if (hit && hit.at > Date.now() - 300_000) return hit.list;
   const list = (await all(cfg, "/packages", "a consulta de pacotes", "packages.read")).map((p) => ({ id: String(p.id), serverId: String(p.server_id ?? ""), server: String(p.server || ""), name: String(p.name || p.id), months: monthsOf(p), hours: /^hour|^hora/i.test(p.duration_in || "") ? Number(p.duration) || 1 : 1,
-    credits: Number(p.credits) || 0, screens: Number(p.connections) || 1, trial: p.is_trial === "YES", adult: !!p.is_adult, active: !/^(inactive|disabled|inativo)$/i.test(String(p.status || "")) }));
+    credits: Number(p.credits) || 0, free: p.credits != null && Number(p.credits) === 0, screens: Number(p.connections) || 1, trial: p.is_trial === "YES", adult: !!p.is_adult, active: !/^(inactive|disabled|inativo)$/i.test(String(p.status || "")) }));
   if (known.size > 500) known.clear();
   known.set(key, { at: Date.now(), list }); return list;
 }
@@ -131,7 +137,7 @@ export async function sigmaClients(cfg) {
 export async function sigmaCheck(cfg) {
   const [some, me] = [await get(cfg, "/customers", "a consulta de clientes", "customers.read", { page: 1, per_page: 1 }), await api(cfg, "GET", "/me").catch(() => null)];
   await get(cfg, "/packages", "a consulta de pacotes", "packages.read", { page: 1, per_page: 1 }); // sem isto não dá para renovar
-  return { ok: true, clients: Number(some.meta?.total) || (some.data || []).length, ...(me?.ok ? accountOf(me.data) : { credits: null }) };
+  return { ok: true, clients: Number(some.meta?.total) || (some.data || []).length, ...(me?.ok ? accountOf(me.data) : { credits: null }), ...(byPanelApi(cfg) && me?.ok ? { actions: me.data.actions } : {}) };
 }
 
 async function byUsername(cfg, username) {
@@ -167,7 +173,7 @@ export async function sigmaLookup(cfg, { username, months }) {
   return { until: seconds(c.expires_at), trial: c.is_trial === "YES", plan: `Pacote: ${p?.name || c.package || "o atual"}${p?.server ? ` (${p.server})` : ""} · ${c.connections} tela(s)` };
 }
 /** Mesmo formato dos outros painéis: { status, until?, reason?, already? }. */
-export async function sigmaRenew(cfg, { username, months, paidUntil = 0, retry = false, packageId = "", waits = [0, 2_000] }) {
+export async function sigmaRenew(cfg, { username, months, paidUntil = 0, retry = false, packageId = "", key = "", waits = null }) {
   let sent = false;
   try {
     const c = await byUsername(cfg, username); const before = seconds(c.expires_at);
@@ -175,14 +181,18 @@ export async function sigmaRenew(cfg, { username, months, paidUntil = 0, retry =
     if (!before) return { status: "manual", reason: "Este cliente não tem vencimento no Sigma. Confira no painel." };
     const pick = await plan(cfg, c, { months, packageId, configured: cfg.packages?.[months] });
     if (pick.error) return { status: "manual", reason: `Não renovei no Sigma: ${pick.error}.` };
-    const moved = (x) => { const u = seconds(x?.expires_at); return u && u >= Math.max(before, now()) + HALF_DAY ? u : null; };
+    const from = Math.max(before, now()); const start = c.is_trial === "YES" ? now() : from; /* teste vira cliente a partir de hoje */ let short = 0; // `short`: andou, mas menos do que foi pago
+    const moved = (x) => { const u = seconds(x?.expires_at); if (!u || u < from + HALF_DAY) return null; if (byPanelApi(cfg) && u < start + (months * 28 - 3) * 2 * HALF_DAY) { short = u; return null; } return u; };
     let r = null;
     sent = true;
-    try { r = await api(cfg, "POST", `/customers/${encodeURIComponent(c.id)}/renew`, { body: bySigmaLogin(cfg) ? { package_id: pick.id || c.package_id, connections: c.connections } : pick.id ? { package_id: pick.id } : {} }); } catch { /* sem resposta: o cliente relido diz se renovou */ }
+    try { r = await api(cfg, "POST", `/customers/${encodeURIComponent(c.id)}/renew`, { body: bySigmaLogin(cfg) || byPanelApi(cfg) ? { package_id: pick.id || c.package_id, connections: c.connections, ...(byPanelApi(cfg) ? { months, username } : {}) } : pick.id ? { package_id: pick.id } : {}, key }); } catch { /* sem resposta: o cliente relido diz se renovou */ }
     if (r && !r.ok && r.status < 500) return { status: "failed", reason: refusal(r, "a renovação", "customers.renew").message };
     let until = r?.ok ? moved(r.data) : null;
-    for (const w of until ? [] : waits) { if (w) await sleep(w); until = moved(await read(cfg, c.id).catch(() => null)); if (until) break; }
+    // A API pode ainda estar renovando quando o prazo acaba: dá mais tempo antes de reler.
+    const again = waits || (byPanelApi(cfg) && !r?.ok ? [3_000, 12_000] : [0, 2_000]);
+    for (const w of until ? [] : again) { if (w) await sleep(w); until = moved(await read(cfg, c.id).catch(() => null)); if (until) break; }
     if (until) return { status: "renewed", until };
+    if (short) return { status: "manual", reason: `O Sigma renovou só até ${brDay(short)}, e foram pagos ${months === 1 ? "1 mês" : `${months} meses`}. Confira no painel antes de tentar de novo.` };
     return { status: "manual", reason: r?.ok ? `O Sigma respondeu, mas o vencimento continua ${brDay(before)}. Confira no painel antes de tentar de novo.` : "O Sigma não confirmou a renovação. Confira no painel antes de tentar de novo." };
   } catch (e) {
     const reason = e instanceof AppError ? e.message : "Não foi possível falar com o Sigma.";
@@ -208,7 +218,7 @@ export async function sigmaCreate(cfg, { name, phone = "", packageName: packageI
 
 /** Teste de integração: cria um cliente num pacote de teste que não gasta crédito. Pelo token, já apaga; por usuário e senha, ele vence sozinho. */
 export async function sigmaTrial(cfg) {
-  const p = (await packages(cfg)).find((x) => x.trial && x.active && x.credits === 0);
+  const p = (await packages(cfg)).find((x) => x.trial && x.active && x.free);
   if (!p) throw new AppError(409, "PANEL_UNSUPPORTED", "Não achei um pacote de teste sem custo neste Sigma. Teste criando um cliente à mão em Clientes → Novo cliente.");
   const made = await sigmaCreate(cfg, { name: "Teste DeltaTV", packageName: p.id, connections: p.screens || 1, trial: true, ...(test() ? { waits: [0] } : {}) });
   const removed = !bySigmaLogin(cfg) && !!made.id && await sigmaDelete(cfg, { id: made.id, username: made.username }).then(() => true, () => false);
@@ -224,6 +234,8 @@ async function change(cfg, method, path, body, { id, what, scope, done, trust = 
   for (const w of waits) { if (w) await sleep(w); const c = await read(cfg, id).catch(() => null); if (c && done(c)) return c; }
   throw new AppError(502, "PANEL_UPDATE_UNCONFIRMED", `O Sigma não confirmou ${what}. Atualize a lista e confira antes de tentar de novo.`);
 }
+/** O painel pode guardar o telefone sem o 55. */
+const samePhone = (a, b) => { const [x, y] = [a, b].map((v) => String(v ?? "").replace(/\D/g, "")); return x === y || (x.length >= 10 && y.length >= 10 && (x.endsWith(y) || y.endsWith(x))); };
 /** `patch`: name, phone, notes (ficha); packageName e connections têm chamada própria no Sigma. */
 export async function sigmaUpdate(cfg, { id, username, patch, waits }) {
   const c = await exact(cfg, { id, username }); const at = `/customers/${encodeURIComponent(id)}`; const said = [];
@@ -235,7 +247,7 @@ export async function sigmaUpdate(cfg, { id, username, patch, waits }) {
   }
   const card = { ...(patch.name !== undefined ? { name: patch.name } : {}), ...(patch.phone !== undefined ? { whatsapp: withDdi(patch.phone) } : {}), ...(patch.notes !== undefined ? { note: patch.notes || null } : {}) };
   const steps = [
-    Object.keys(card).length && ["os dados", () => change(cfg, "PUT", at, card, { id, what: "a edição", scope: "customers.update", waits, trust: true, done: (x) => Object.entries(card).every(([k, v]) => (k === "whatsapp" ? String(x[k] ?? "").replace(/\D/g, "") : String(x[k] ?? "").trim()) === String(v ?? "")) })],
+    Object.keys(card).length && ["os dados", () => change(cfg, "PUT", at, card, { id, what: "a edição", scope: "customers.update", waits, trust: !byPanelApi(cfg), done: (x) => Object.entries(card).every(([k, v]) => (k === "whatsapp" ? samePhone(x[k], v) : String(x[k] ?? "").trim() === String(v ?? "").trim())) })],
     pack && ["o pacote", () => change(cfg, "PUT", `${at}/package`, { package_id: pack.id }, { id, what: "a troca de pacote", scope: "customers.change-package", waits, done: (x) => String(x.package_id) === pack.id })],
     patch.connections !== undefined && ["as telas", () => change(cfg, "PUT", `${at}/connections`, { connections: patch.connections }, { id, what: "a troca de telas", scope: "customers.change-connections", waits, done: (x) => Number(x.connections) === patch.connections })],
   ].filter(Boolean);
@@ -244,7 +256,7 @@ export async function sigmaUpdate(cfg, { id, username, patch, waits }) {
     try { last = await run(); said.push(what); }
     catch (e) { if (!said.length) throw e; throw new AppError(e.status || 502, e.code || "PANEL_REFUSED", `Mudei ${said.join(" e ")}, mas não ${what}. ${e.message}`); }
   }
-  if (bySigmaLogin(cfg) && said.length) { // a tela regrava a ficha toda: confere que nada além do pedido mudou
+  if ((bySigmaLogin(cfg) || byPanelApi(cfg)) && said.length && !pack && patch.connections === undefined) { // a tela regrava a ficha toda: confere que nada além do pedido mudou
     const after = await read(cfg, id).catch(() => null); const names = { plan_price: "o preço", package_id: "o pacote", connections: "as telas", expires_at: "o vencimento", username: "o usuário", password: "a senha", status: "a situação" };
     const odd = after ? Object.keys(names).filter((k) => String(after[k] ?? "") !== String(c[k] ?? "")).map((k) => names[k]) : [];
     if (odd.length) throw new AppError(502, "PANEL_UPDATE_SIDE_EFFECT", `O Sigma salvou, mas também mudou ${odd.join(", ")} deste cliente. Confira a ficha dele no painel.`);
@@ -254,10 +266,11 @@ export async function sigmaUpdate(cfg, { id, username, patch, waits }) {
 /** Bloqueia ou libera, pela tela do Sigma. O botão de lá só inverte: por isso lê antes e não repete. */
 export async function sigmaBlock(cfg, { id, username, on }) {
   const want = on ? "INACTIVE" : "ACTIVE"; const c = await exact(cfg, { id, username });
-  if (c.status === want) return { ok: true };
-  let r = null; try { r = await api(cfg, "PUT", `/customers/${encodeURIComponent(id)}/toggle-status`); } catch { /* confere abaixo */ }
+  const there = (x) => !!x && (on ? x.status === "INACTIVE" : x.status !== "INACTIVE"); // liberado pode continuar vencido ou em teste
+  if (there(c)) return { ok: true };
+  let r = null; try { r = await api(cfg, "PUT", `/customers/${encodeURIComponent(id)}/toggle-status`, { body: { status: want } }); } catch { /* confere abaixo */ }
   if (r && !r.ok && r.status < 500) throw refusal(r, on ? "o bloqueio" : "a liberação", "customers.update");
-  if ((await read(cfg, id).catch(() => null))?.status !== want) throw new AppError(502, "PANEL_UPDATE_UNCONFIRMED", "O Sigma não confirmou. Atualize a lista e confira.");
+  if (!there(await read(cfg, id).catch(() => null))) throw new AppError(502, "PANEL_UPDATE_UNCONFIRMED", "O Sigma não confirmou. Atualize a lista e confira.");
   return { ok: true };
 }
 /** Dias de cortesia: soma ao vencimento. */
