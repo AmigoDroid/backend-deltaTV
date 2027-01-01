@@ -31,6 +31,11 @@ function clientIp(req) {
   return checkIp(remote) ? remote : null;
 }
 const MAX_PEERS = Math.min(10000, Math.max(100, Number(process.env.DEVICE_WS_MAX_PEERS) || 5000));
+// TVs que já abriram a conexão e ainda não foram reconhecidas. Passou disso, a próxima recebe 503 e tenta de novo.
+const MAX_PENDING = Math.min(10000, Math.max(50, Number(process.env.DEVICE_WS_MAX_PENDING) || 3000));
+const AUTH_MESSAGE_MS = 7000; // para a TV mandar a identificação
+const AUTH_WAIT_MS = 20000;   // para o servidor responder; conta só depois de a identificação chegar
+const WL_SLOTS = 50;          // apps white-label reconhecidos por vez (os outros canais são reconhecidos em grupo)
 const RECHECK_MS = 30000;
 const peers = new Set();
 const recent = [];
@@ -71,6 +76,43 @@ export function transportForActivation(activationId) {
 let sequence = Math.floor(Date.now() / 1000);
 let rechecking = false;
 let pendingAuth = 0;
+/**
+ * Junta consultas iguais que chegam ao mesmo tempo: mil TVs entrando juntas viram poucas consultas de até 200, e não milhares na fila do
+ * banco, disputando com os painéis. A primeira sai na hora; o que chega enquanto ela roda vai no próximo grupo.
+ * `load(chaves)` devolve um Map; chave ausente vale null.
+ */
+function grouped(load, { size = 200, parallel = 2 } = {}) {
+  const waiting = []; let running = 0;
+  const drain = async () => {
+    if (running >= parallel) return;
+    running++;
+    try {
+      while (waiting.length) {
+        const part = waiting.splice(0, size);
+        try { const found = await load([...new Set(part.map(x => x.key))]); for (const x of part) x.resolve(found.get(x.key) ?? null); }
+        catch (e) { for (const x of part) x.reject(e); }
+      }
+    } finally { running--; }
+  };
+  return key => new Promise((resolve, reject) => { waiting.push({ key, resolve, reject }); void drain(); });
+}
+const byId = rows => new Map(rows.map(x => [String(x.id), x]));
+const sessionById = grouped(async ids => byId(await DeviceSession.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'activationId', 'revokedAt', 'expiresAt'], raw: true })));
+const activationById = grouped(async ids => byId(await Activation.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'deviceId', 'partnerId', 'partnerCodeId'], raw: true })));
+/** TV pelo MAC, já com o escopo (listas, parceiros e códigos dela). */
+const deviceByMac = grouped(async macs => {
+  const rows = await Device.findAll({ where: { mac: { [Op.in]: macs } }, attributes: ['id', 'mac', 'platform', 'appId', 'clientAppId', 'lastInstallationId'] });
+  const scopes = rows.length ? await loadDeviceScopes(rows.map(d => d.id)) : new Map();
+  return new Map(rows.map(device => [String(device.mac).trim().toUpperCase(), { device, scope: scopes.get(String(device.id)) }]));
+});
+let wlRunning = 0;
+const wlQueue = [];
+/** Vez de um app white-label, por ordem de chegada. Devolve a função que libera a vaga. */
+async function wlSlot() {
+  if (wlRunning >= WL_SLOTS) await new Promise(resolve => wlQueue.push(resolve)); // quem sai passa a vaga adiante
+  else wlRunning++;
+  return () => { const next = wlQueue.shift(); if (next) next(); else wlRunning--; };
+}
 
 function safeSend(ws, payload) {
   if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 262144) return false;
@@ -302,11 +344,9 @@ export function currentDeviceChannelStats() { return { websocket: peers.size, wa
 export async function authorizeDevice(token) {
   const claims = verifyJwt(token, 'telemetry');
   if (!claims.sid || !claims.aid) throw new Error('Invalid claims');
-  const session = await DeviceSession.findByPk(claims.sid, {
-    attributes: ['id', 'activationId', 'revokedAt', 'expiresAt'], raw: true,
-  });
+  const session = await sessionById(String(claims.sid));
   if (!session || session.revokedAt || String(session.activationId) !== String(claims.aid) || new Date(session.expiresAt) <= new Date()) throw new Error('Revoked');
-  const activation = await Activation.findByPk(claims.aid, { attributes: ['id', 'deviceId', 'partnerId', 'partnerCodeId'], raw: true });
+  const activation = await activationById(String(claims.aid));
   if (!activation?.deviceId) throw new Error('Invalid activation');
   return { sessionId: session.id, activationId: activation.id, deviceId: activation.deviceId, partnerId: activation.partnerId, codeId: activation.partnerCodeId, tokenExp: claims.exp * 1000 };
 }
@@ -349,7 +389,7 @@ export function createDeviceWebSocketServer() {
     let peer = null;
     let pending = true;
     let authenticating = false;
-    const timeout = setTimeout(() => { if (!peer) ws.close(1008, 'Authentication timeout'); }, 7000);
+    let timeout = setTimeout(() => { if (!peer) ws.close(1008, 'Authentication timeout'); }, AUTH_MESSAGE_MS);
     const cleanup = () => {
       clearTimeout(timeout); if (pending) { pendingAuth--; pending = false; }
       if (peer) {
@@ -365,11 +405,18 @@ export function createDeviceWebSocketServer() {
       if (!peer) {
         if (authenticating || msg?.type !== 'auth' || typeof msg.token !== 'string' || msg.token.length > 4096) { ws.close(1008, 'Auth required'); return; }
         authenticating = true;
+        // A TV já fez a parte dela: a espera na fila do servidor não pode derrubá-la no prazo de identificação.
+        clearTimeout(timeout);
+        timeout = setTimeout(() => { if (!peer) ws.close(1013, 'Try again later'); }, AUTH_WAIT_MS);
         try {
           if (msg.mode === 'wl') {
             // App white-label: valida o sessionToken do app; peer só recebe avisos de DNS.
             const appKey = typeof (msg.appKey ?? msg.appkey) === 'string' ? String(msg.appKey ?? msg.appkey).slice(0, 64) : null;
-            const wl = await (await whiteLabelChannel()).authorizeWhiteLabelPeer(msg.token, appKey);
+            const release = await wlSlot(); let wl;
+            try {
+              if (ws.readyState !== WebSocket.OPEN) return; // desistiu enquanto esperava: não gasta consulta
+              wl = await (await whiteLabelChannel()).authorizeWhiteLabelPeer(msg.token, appKey);
+            } finally { release(); }
             if (ws.readyState !== WebSocket.OPEN) return;
             peer = { ...wl, ws, alive: true, lastSeen: Date.now(), build: String(msg.build || '').slice(0, 16) };
             peers.add(peer);
@@ -381,8 +428,7 @@ export function createDeviceWebSocketServer() {
           }
           if (msg.mode === 'device') {
             // Conexão pelo MAC: funciona sem lista, com lista expirada ou cancelada. Só recebe avisos/comandos de aparelho.
-            const dev = await authorizeDeviceByMac(msg);
-            const scope = (await loadDeviceScopes([dev.id])).get(String(dev.id));
+            const { device: dev, scope } = await authorizeDeviceByMac(msg);
             if (ws.readyState !== WebSocket.OPEN) return;
             peer = { kind: 'dev', deviceId: dev.id, activationId: null, partnerId: null, codeId: null, tokenExp: Infinity, sessionId: null, scope,
               ws, alive: true, lastSeen: Date.now(), build: String(msg.build || '').slice(0, 16), lastProbe: Date.now(), pendingProbe: null,
@@ -554,7 +600,7 @@ export function createDeviceWebSocketServer() {
   timer.unref();
   return {
     handleUpgrade(req, socket, head) {
-      if (peers.size >= MAX_PEERS || pendingAuth >= 250) { socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+      if (peers.size >= MAX_PEERS || pendingAuth >= MAX_PENDING) { socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
       // Roku não envia Origin necessariamente; se houver Origin, aplicar política de browser.
       // App MSX (Samsung/LG): a página vem deste mesmo servidor (x.deltatv.com.br), então a mesma origem é aceita.
       const origin = req.headers.origin;
@@ -673,8 +719,9 @@ const MAC_RE = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
 async function authorizeDeviceByMac(msg) {
   const mac = String(msg.mac || '').trim().toUpperCase();
   if (!MAC_RE.test(mac)) throw new Error('MAC inválido');
-  const device = await Device.findOne({ where: { mac }, attributes: ['id', 'mac', 'platform', 'appId', 'clientAppId', 'lastInstallationId'] });
-  if (!device) throw new Error('Aparelho desconhecido');
+  const found = await deviceByMac(mac);
+  if (!found) throw new Error('Aparelho desconhecido');
+  const { device } = found;
   const inst = typeof msg.installationId === 'string' ? msg.installationId.slice(0, 100) : '';
   // Vale o MAC (o prefixo roku-/androidtv-/... é só o rótulo do app): a troca de roku- para androidtv- não pode derrubar o aparelho.
   if (device.lastInstallationId && inst && !sameInstallation(device.lastInstallationId, inst)) throw new Error('Instalação diferente');
@@ -685,7 +732,7 @@ async function authorizeDeviceByMac(msg) {
   } else if (inst && parsed && device.lastInstallationId !== inst && !device.clientAppId) {
     await device.update({ lastInstallationId: inst });
   }
-  return device;
+  return found;
 }
 
 // Lista nova / lista alterada para um aparelho: a TV (mesmo sem lista) busca na hora, sem esperar o polling.

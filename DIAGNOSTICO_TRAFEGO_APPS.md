@@ -35,7 +35,7 @@ grep ' 429 ' /var/log/nginx/access.log | awk '{print $7}' | cut -d'?' -f1 | sort
 Se o bloqueio vier de fora do app (fail2ban, Cloudflare, `limit_req` do nginx), ele não aparece nesse log com 429 do Express: verifique também esses.
 
 ## Ajustes opcionais de capacidade
-`DEVICE_POLL_MAX_WAITERS` (padrão 4500) e `DEVICE_WS_MAX_PEERS` (padrão 5000): aumente conforme o nº de TVs, junto com `worker_connections` do nginx e o limite de arquivos abertos do Node/PM2.
+`DEVICE_POLL_MAX_WAITERS` (padrão 4500) e `DEVICE_WS_MAX_PEERS` (padrão 5000), e `DEVICE_WS_MAX_PENDING` (padrão 3000, TVs entrando no mesmo instante): aumente conforme o nº de TVs, junto com `worker_connections` do nginx e o limite de arquivos abertos do Node/PM2.
 
 ## Ordem de publicação
 1. Backend (`painel/backend-deltaTV`) + `pm2 reload`. 2. Painéis (`npm ci && npm run build`). 3. Novos pacotes Roku (Delta build 69, Dream build 2). TVs antigas já melhoram só com o backend (itens 1–4, 11).
