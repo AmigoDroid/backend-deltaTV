@@ -1,12 +1,12 @@
 # API de painel para o DeltaTV
 
-Serve para Sigma e para qualquer outro painel. O servidor do DeltaTV chama a API direto, de servidor para servidor, e diz em cada pedido em qual painel entrar: nome, endereço, usuário e senha. Basta **uma rota** que recebe a ação desejada. Quem preferir uma rota para cada função pode usar a coluna "Rota separada".
+Serve para Sigma e para qualquer outro painel. O servidor do DeltaTV chama a API direto, de servidor para servidor, com **um token só, que a sua API cria e entrega ao DeltaTV**. Em cada pedido ele diz em qual painel entrar e com qual conta: nome, endereço, usuário e senha, **que são de cada revenda**. Basta **uma rota** que recebe a ação desejada. Quem preferir uma rota para cada função pode usar a coluna "Rota separada".
 
 ## 1. O pedido
 
 ```
 POST https://SUA-API/deltatv
-Authorization: Bearer TOKEN        (só se a sua API usar token)
+Authorization: Bearer TOKEN-QUE-A-SUA-API-CRIOU
 Content-Type: application/json
 User-Agent: DeltaTV-Revenda/1.0
 
@@ -18,11 +18,15 @@ User-Agent: DeltaTV-Revenda/1.0
 }
 ```
 
+- São dois acessos diferentes. Não misture:
+  - **`Authorization`** identifica o DeltaTV. **Quem cria o token é você, dono da API**: um só, longo e aleatório. Entregue ao DeltaTV, que guarda no servidor e manda igual em todos os pedidos. Nenhuma revenda o vê. O DeltaTV não gera token.
+  - **`painel`** identifica a revenda. Muda de um pedido para outro, porque todas as revendas passam pelo mesmo token.
 - HTTPS, sem redirecionamento, sem captcha e sem desafio da Cloudflare para o IP liberado.
 - `painel.nome` diz qual é o sistema, para a API saber como entrar: `sigma`, `koffice`, `streaming-pro`... Vem sempre em minúsculas, sem acento e com hífen no lugar de espaços e pontos. Se a API não atende esse painel, responda `painel_desconhecido`.
 - `painel.url`, `usuario` e `senha` dizem em qual endereço e com qual conta. A `url` pode ter caminho, como `http://painel.com:8080/AbCdEf`. A resposta só pode trazer os clientes dessa conta.
 - **Confira a `url` antes de acessar:** recuse endereço interno (`localhost`, `127.x`, `10.x`, `172.16.x` a `172.31.x`, `192.168.x`, `169.254.x`), para ninguém usar a sua API para entrar na sua rede.
 - A senha é da revenda: **não grave em log** e não devolva em nenhuma resposta. Se guardar sessão, use `nome` + `url` + `usuario` + `senha` como chave, para nunca misturar duas contas. Reaproveite a sessão: o DeltaTV pede até 4 páginas ao mesmo tempo, e um login por pedido pode travar a conta.
+- Se limitar a quantidade de pedidos, limite **por conta de painel**, e não pelo token: um limite baixo no token pararia todas as revendas por causa de uma.
 - Resposta em até 30 segundos nas consultas e 45 nas mudanças. Passou disso, o DeltaTV desiste e confere o cliente.
 
 ### `id_pedido`: o que evita cobrar duas vezes
@@ -77,8 +81,8 @@ Não deu certo:
 
 | `erro` | HTTP | Quando usar |
 |---|---|---|
-| `login_invalido` | 401 | O painel recusou o usuário ou a senha. O DeltaTV espera 5 minutos antes de tentar de novo |
-| `token_invalido` | 401 | Token errado ou cancelado |
+| `login_invalido` | 401 | O painel recusou o usuário ou a senha **da revenda**. O DeltaTV espera 5 minutos antes de tentar de novo |
+| `token_invalido` | 401 | O token que você entregou ao DeltaTV veio errado ou foi cancelado. Nunca use para a senha da revenda |
 | `ip_bloqueado` | 403 | IP fora da lista liberada |
 | `sem_permissao` | 403 | A conta não pode fazer isso |
 | `saldo_insuficiente` | 402 | Falta crédito |
@@ -114,7 +118,7 @@ Fora o `em_andamento`, use esses códigos **só quando nada foi executado**. Em 
 
 | `acao` | `dados` | Devolve | Rota separada |
 |---|---|---|---|
-| `conta` | nenhum | `{ "credits": 50, "acoes": ["clientes", "pacotes", ...] }` | `GET /me` |
+| `conta` | nenhum | `{ "credits": 50, "expires_at": "2027-03-10T23:59:59-03:00", "acoes": ["clientes", "pacotes", ...] }` | `GET /me` |
 | `dns` | nenhum | lista de `{ server_id, server_name, dns }` | `GET /me/dns` |
 | `editar` | `id` e só o que mudou: `name`, `whatsapp`, `note` | cliente | `PUT /customers/{id}` |
 | `trocar_pacote` | `id`, `package_id` | cliente | `PUT /customers/{id}/package` |
@@ -123,6 +127,8 @@ Fora o `em_andamento`, use esses códigos **só quando nada foi executado**. Em 
 | `cortesia` | `id`, `days` | cliente com o vencimento novo | `POST /customers/{id}/courtesy-days` |
 | `sincronizar` | `id` | cliente | `POST /customers/{id}/resync` |
 | `apagar` | `id` | `{}` | `DELETE /customers/{id}` |
+
+**`expires_at`** em `conta` é o vencimento da conta **da revenda** no painel. Se o painel não tiver isso, mande `null` ou deixe de fora.
 
 **`acoes`** é a lista do que a sua API já faz. O DeltaTV esconde da tela os botões das outras. Sem ela, mostra todos.
 
@@ -151,8 +157,8 @@ Fora o `em_andamento`, use esses códigos **só quando nada foi executado**. Em 
 ## 5. O que enviar ao DeltaTV
 
 1. Endereço completo da API.
-2. Token, se a API usar, por canal privado.
+2. O token que você criou para o DeltaTV, um só, por canal privado.
 3. Confirmação do IP liberado.
-4. Limite de pedidos por minuto.
+4. Limite de pedidos por minuto, e se ele é por conta de painel.
 5. Quais painéis a API atende, com o `nome` de cada um.
 6. Quais ações opcionais estarão disponíveis.

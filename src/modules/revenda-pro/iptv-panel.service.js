@@ -11,7 +11,8 @@ import { assertPublicUrl } from "../../shared/ssrf.js";
 import { capsOf, checkOn, domainsOf, endSession } from "./panel-adapters.js";
 import { assertCanAdd, assertUsable, extraView } from "./extra-panel.service.js";
 import { featureOn, featureState } from "../features/features.service.js";
-import { byDeadpool, bySigma } from "./panel-renew.util.js";
+import { byDeadpool, byPanelApi, bySigma, siteOf } from "./panel-renew.util.js";
+import { panelLabel } from "./panel-api-server.js";
 import { mergeRenewConfig, RENEW_TYPES, renewConfigOf, renewTypesView, renewView, sameLink } from "./panel-renew.types.js";
 
 const MAX_PANELS = 50;
@@ -36,7 +37,7 @@ export async function panelById(partnerId, panelId) {
   await assertUsable(partnerId, panelId); // painel extra sem pagamento não renova nem entra no painel IPTV
   if (!p.cfg) throw new AppError(409, "PANEL_CONFIG_UNREADABLE", `Não consegui ler o acesso do painel “${p.name}”. Edite o painel e digite de novo.`);
   const { feature } = RENEW_TYPES[p.cfg.type] || {}; // jeito de ligar que ainda é novidade: "Desligar" no painel do admin para de usar na hora
-  if (feature && (await featureState(feature)) === "off") throw new AppError(409, "PANEL_PAUSED", `A ligação do painel “${p.name}” por usuário e senha está pausada pelo DeltaTV. Ligue pelo token ou aguarde.`);
+  if (feature && (await featureState(feature)) === "off") throw new AppError(409, "PANEL_PAUSED", `A ligação do painel “${p.name}” ${byPanelApi(p.cfg) ? "está pausada pelo DeltaTV. Aguarde a liberação" : "por usuário e senha está pausada pelo DeltaTV. Ligue pelo token ou aguarde"}.`);
   return { ...p, dns: await dnsOf(partnerId, panelId) };
 }
 
@@ -88,7 +89,7 @@ export async function listPanels(partnerId) {
     q(`SELECT id, name, panel_id AS "panelId" FROM partner_providers WHERE partner_id = :partnerId AND panel_id IS NOT NULL AND deleted_at IS NULL ORDER BY created_at`, { partnerId }),
   ]);
   // Tipo que ainda é novidade só aparece para quem já tem a novidade, ou para quem já tem um painel ligado assim.
-  const shown = await Promise.all(Object.entries(renewTypesView()).map(async ([type, t]) => !t.feature || panels.some((p) => p.type === type) || featureOn(t.feature, partnerId)));
+  const shown = await Promise.all(Object.entries(renewTypesView()).map(async ([type, t]) => !t.feature || panels.some((p) => p.type === type) || (t.ready !== false && featureOn(t.feature, partnerId))));
   const types = Object.fromEntries(Object.entries(renewTypesView()).filter((_, i) => shown[i]).map(([type, t]) => [type, { ...t, caps: capsOf({ type }) }]));
   return { types, extra, panels: panels.map((p) => {
     const cfg = open(p.enc);
@@ -109,7 +110,7 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
     const old = id ? (await load(partnerId, id)).cfg : null;
     const out = mergeRenewConfig(config, old);
     if (out.error) throw new AppError(422, "RENEW_CONFIG_INVALID", out.error);
-    if ((out.cfg.type === "login" || byDeadpool(out.cfg) || bySigma(out.cfg)) && (!old || !sameAccess(old, out.cfg))) { await assertPublicUrl(out.cfg.url.replace(/\{[a-z]+\}/g, "x")); if (["sigma_login", "painel_api"].includes(out.cfg.type)) await endSession(out.cfg); check = await checkOn(out.cfg); }
+    if ((out.cfg.type === "login" || byDeadpool(out.cfg) || bySigma(out.cfg)) && (!old || !sameAccess(old, out.cfg))) { await assertPublicUrl(siteOf(out.cfg).replace(/\{[a-z]+\}/g, "x")); if (["sigma_login", "painel_api"].includes(out.cfg.type)) await endSession(out.cfg); check = await checkOn(out.cfg); }
   }
   const saved = await sequelize.transaction(async (t) => {
     await lock(partnerId, t);
@@ -134,11 +135,11 @@ export async function savePanel(partnerId, id, { name, config, providerIds }, ac
       if (out.error) throw new AppError(422, "RENEW_CONFIG_INVALID", out.error);
       cfg = out.cfg;
       if (check?.actions !== undefined) cfg.actions = check.actions;
-      await assertPublicUrl(cfg.url.replace(/\{[a-z]+\}/g, "x"));
+      await assertPublicUrl(siteOf(cfg).replace(/\{[a-z]+\}/g, "x"));
     }
     if (cfg?.type === "chatbot" && gens.some((g) => g.cfg.url && sameLink(cfg.url, g.cfg.url)))
       throw new AppError(422, "RENEW_CONFIG_INVALID", "Este é o link de TESTE de um dos DNS: ele criaria um teste novo em vez de renovar. Use o link de renovação do seu painel.");
-    const title = name || old?.name || RENEW_TYPES[cfg.type].label;
+    const title = name || old?.name || (byPanelApi(cfg) ? panelLabel(cfg.panelName) : RENEW_TYPES[cfg.type].label);
     let panelId = id;
     if (old) await exec(`UPDATE iptv_panels SET name = :title${config ? ", type = :type, config_enc = :enc" : ""}, updated_at = now() WHERE id = :id`, { id, title, ...(config ? { type: cfg.type, enc: seal(cfg) } : {}) }, t);
     else [{ id: panelId }] = await q(`INSERT INTO iptv_panels (partner_id, name, type, config_enc, extra_pending) VALUES (:partnerId, :title, :type, :enc, :extra) RETURNING id`, { partnerId, title, type: cfg.type, enc: seal(cfg), extra }, t);

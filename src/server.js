@@ -15,6 +15,7 @@ import dotenv from "dotenv";
 import { pruneRemoteCommands } from './realtime/remote-control.service.js';
 import { cleanupDeviceFailover } from './modules/provider-monitor/device-failover.service.js';
 import {startPortalUsageMeter,stopPortalUsageMeter} from "./modules/partner-portal-usage/meter.js";
+import { apiServerNotice } from "./modules/revenda-pro/panel-api-server.js";
 import { startProviderMonitor,stopProviderMonitor } from "./modules/provider-monitor/monitor.service.js";
 dotenv.config();
 
@@ -24,6 +25,7 @@ const app = createApp();
 const server = app.listen(env.port, env.bindHost, () => {
   console.log(`API de licenciamento em ${env.bindHost}:${env.port} (${env.nodeEnv}); trust proxy=${String(env.trustProxy)}`);
   for (const warning of proxyConfigurationWarnings(env)) console.warn(`[proxy] ${warning}`);
+  const panelApi = apiServerNotice(); if (panelApi) console[panelApi.ok ? "log" : "warn"](`[painel-api] ${panelApi.text}`);
 });
 const stopRealtime = attachRealtime(server);
 startDeviceChangeBus(msg => {

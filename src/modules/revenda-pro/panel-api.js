@@ -1,20 +1,31 @@
 /*
  * Painel por API: qualquer painel (Sigma ou outro) que fala direto com a VPS. Recebe os pedidos do panel-sigma.js e traduz para um de dois jeitos:
  *
- *   https://painel/api/deltatv          rota única: POST { acao, painel: { nome, url, usuario, senha }, dados, id_pedido } (contrato em API_PAINEL_DELTATV.md)
- *   https://painel/api/deltatv/{rota}   o mesmo contrato, com uma rota por função
+ *   https://api/deltatv          rota única: POST { acao, painel: { nome, url, usuario, senha }, dados, id_pedido } (contrato em API_PAINEL_DELTATV.md)
+ *   https://api/deltatv/{rota}   o mesmo contrato, com uma rota por função
+ *
+ * O endereço e o token da API são do DeltaTV, um só para todas as revendas (panel-api-server.js). `painel` é o acesso de cada revenda.
  *
  * Dinheiro: só vira "recusado" o que o painel disse com um código conhecido ou um HTTP de recusa. Erro sem explicação é dúvida (500): quem
  * chamou relê o cliente. "Não existe" também só vale quando é certo: um 404 de rota errada não pode fazer o DeltaTV recriar a lista do cliente.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { AppError } from "../../shared/errors.js";
+import { apiServer } from "./panel-api-server.js";
 import { sleep } from "./panel-renew.util.js";
 import { mask, request } from "./trial-generator.service.js";
 
 const ROUTE = "{rota}";
 const test = () => process.env.NODE_ENV === "test";
 const wrong = (why) => new AppError(502, "RENEW_PANEL_ANSWER", why);
+/** Para o log do DeltaTV, no máximo uma vez por minuto cada. Sem senha, token nem dados de cliente. */
+const told = new Map();
+function note(detail) {
+  if (told.get(detail) > Date.now() - 60_000) return;
+  if (told.size > 100) told.clear(); told.set(detail, Date.now()); console.warn(`[painel-api] ${detail}`);
+}
+/** Falha entre o DeltaTV e a API: a revenda não tem o que corrigir. Ela vê o motivo curto, e o detalhe vai para o log. */
+const ours = (why, detail) => { note(detail); return wrong(`${why} Não é a sua senha. Avise o suporte do DeltaTV.`); };
 const LISTS = ["clientes", "pacotes", "dns"];
 /** Código de erro do contrato → [HTTP, código que o panel-sigma.js já entende]. */
 const ERRORS = {
@@ -39,12 +50,12 @@ export function actionOf(method, path, { query = {}, body = null } = {}) {
 }
 /** Qual sistema é e em qual painel a API deve entrar. Vai no corpo ou em cabeçalho, nunca na URL. */
 const panelOf = (cfg) => ({ nome: cfg.panelName, url: cfg.panelUrl, usuario: cfg.userId, senha: cfg.secret });
-function build(cfg, method, path, { query = {}, body = null }, acao, dados, key) {
-  const headers = { accept: "application/json", ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey.replace(/^Bearer\s+/i, "")}` } : {}), "content-type": "application/json" };
+function build(server, cfg, method, path, { query = {}, body = null }, acao, dados, key) {
+  const headers = { accept: "application/json", ...(server.token ? { authorization: `Bearer ${server.token}` } : {}), "content-type": "application/json" };
   const painel = panelOf(cfg);
-  if (!cfg.url.includes(ROUTE)) return { method: "POST", url: cfg.url, headers, body: JSON.stringify({ acao, painel, dados, id_pedido: key }) };
+  if (!server.url.includes(ROUTE)) return { method: "POST", url: server.url, headers, body: JSON.stringify({ acao, painel, dados, id_pedido: key }) };
   headers["x-painel"] = Buffer.from(JSON.stringify(painel)).toString("base64");
-  const u = new URL(cfg.url.replace(ROUTE, path.slice(1).replace(/\/toggle-status$/, "/status")));
+  const u = new URL(server.url.replace(ROUTE, path.slice(1).replace(/\/toggle-status$/, "/status")));
   for (const [k, v] of Object.entries(query)) u.searchParams.set(k, String(v));
   return { method, url: u.href, headers: method === "GET" ? headers : { ...headers, "idempotency-key": key }, body: body ? JSON.stringify(body) : null };
 }
@@ -73,7 +84,7 @@ const REFUSED = [400, 401, 402, 403, 404, 422, 429]; // HTTP que, mesmo sem cód
 /** O que dizer quando a API manda só o código. */
 const SAY = {
   saldo_insuficiente: "créditos insuficientes", nao_encontrado: "o cliente não existe no painel", duplicado: "já existe um cliente com esse usuário, ou há mais de um igual", dados_invalidos: "o painel não aceitou os dados",
-  acao_desconhecida: "a API ainda não faz essa ação", painel_desconhecido: "a API não atende este painel. Confira “Qual é o painel” em Painéis → Editar painel", em_andamento: "o pedido ainda está em andamento",
+  acao_desconhecida: "a API ainda não faz essa ação", painel_desconhecido: "o DeltaTV ainda não atende este tipo de painel. Avise o suporte", em_andamento: "o pedido ainda está em andamento",
 };
 /** A API entra no painel antes de responder: mais tempo para quem muda algo. É o prazo total, não só o silêncio. */
 const limitMs = (acao) => (Number(process.env.PANEL_API_TIMEOUT_SECONDS) || (CHANGES.has(acao) ? 45 : 30)) * 1000;
@@ -86,8 +97,8 @@ async function ask(acao, call) {
   }
 }
 /** Uma ação. Devolve { ok, status, json, error, said }. Só o 429 (pedido nem começou) é repetido, com o mesmo id_pedido. */
-async function send(cfg, acao, call) {
-  const hide = [Buffer.from(JSON.stringify(panelOf(cfg))).toString("base64"), cfg.secret, encodeURIComponent(cfg.secret), cfg.apiKey].filter(Boolean);
+async function send(server, cfg, acao, call) {
+  const hide = [Buffer.from(JSON.stringify(panelOf(cfg))).toString("base64"), cfg.secret, encodeURIComponent(cfg.secret), server.token, new URL(server.url).host].filter(Boolean);
   for (let turn = 0; ; turn += 1) {
     const res = await ask(acao, call);
     let j = null; try { j = JSON.parse(res.text); } catch { /* página */ }
@@ -98,8 +109,9 @@ async function send(cfg, acao, call) {
     if (!good && !known && json && !REFUSED.includes(status)) status = 500; // não disse por quê, ou pode ter executado
     const wait = Number(res.headers?.["retry-after"]);
     if (status === 429 && turn < 2 && !(wait > 20)) { await sleep(test() ? 5 : (wait > 0 ? wait : 3) * 1000 + Math.random() * 400); continue; }
-    if (!good && !json && ![401, 429].includes(status)) throw wrong(`A API do painel não respondeu em JSON (HTTP ${res.status}). Confira o endereço e se o IP da VPS está liberado, sem captcha nem desafio da Cloudflare.`);
-    if (status === 404 && code !== "nao_encontrado") throw wrong(`A API do painel respondeu 404 em “${acao}” sem o erro nao_encontrado. Confira o endereço da API com o dono do painel.`);
+    if (!good && !json && ![401, 429].includes(status)) throw ours(`A API do painel não respondeu como deveria (HTTP ${res.status}).`, `“${acao}”: a resposta não é JSON (HTTP ${res.status}). Confira PANEL_API_URL e se a API libera o IP desta VPS, sem captcha nem desafio da Cloudflare.`);
+    if (status === 404 && code !== "nao_encontrado") throw ours("A API do painel não reconheceu o pedido (HTTP 404).", `“${acao}”: HTTP 404 sem o erro nao_encontrado. Confira PANEL_API_URL.`);
+    if (error === "token") note("a API recusou o PANEL_API_TOKEN."); else if (error === "ip_not_allowed") note("a API não aceita o IP desta VPS.");
     const text = json ? [Object.values(j.errors && typeof j.errors === "object" ? j.errors : {}).flat()[0], j.mensagem, j.message, j.msg, known || code === "em_andamento" ? SAY[code] : code].find((v) => typeof v === "string" && v) || (j.ok === undefined ? "a resposta veio sem “ok”" : "") : "";
     return { ok: good, status, json: j, error, said: good ? "" : mask(text, hide).slice(0, 200) };
   }
@@ -131,22 +143,23 @@ function clientOf(r, field, value) {
 /* ---------- acesso recusado ---------- */
 // Senha errada não é tentada de novo por 5 minutos com os mesmos dados: renovações automáticas travariam a conta da revenda no painel.
 const COOL = 300_000; const refused = new Map();
-const keyOf = (cfg) => createHash("sha256").update(JSON.stringify([cfg.url, cfg.apiKey, panelOf(cfg)])).digest("hex");
+const keyOf = (cfg) => createHash("sha256").update(JSON.stringify(panelOf(cfg))).digest("hex");
 export const panelApiForget = (cfg) => refused.delete(keyOf(cfg));
 
 /** `key`: o mesmo pagamento manda sempre o mesmo id_pedido, para a API não executar duas vezes se a revenda tentar de novo. */
 export async function panelApi(cfg, method, path, { query = {}, body = null, key = "" } = {}) {
+  const server = apiServer(); if (!server.ready) throw new AppError(503, "PANEL_API_OFF", "A ligação com este painel está desligada no DeltaTV no momento. Avise o suporte.");
   const [acao, dados] = actionOf(method, path, { query, body }); const who = keyOf(cfg); const last = refused.get(who);
   if (last && last.at > Date.now() - COOL) return last.answer;
   const id = key ? createHash("sha256").update(key).digest("hex").replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, "$1-$2-$3-$4-$5") : randomUUID();
-  const r = await send(cfg, acao, build(cfg, method, path, { query, body }, acao, dados, id));
-  if (!r.ok) { const answer = no(r); if (r.status === 401) { if (refused.size > 500) refused.clear(); refused.set(who, { at: Date.now(), answer }); } return answer; }
+  const r = await send(server, cfg, acao, build(server, cfg, method, path, { query, body }, acao, dados, id));
+  if (!r.ok) { const answer = no(r); if (r.status === 401 && r.error !== "token") { /* token é do DeltaTV: não trava conta de ninguém */ if (refused.size > 500) refused.clear(); refused.set(who, { at: Date.now(), answer }); } return answer; }
   refused.delete(who);
   if (LISTS.includes(acao)) return listOf(acao, r, query);
   if (acao === "cliente") return yesOf(clientOf(r, "id", dados.id));
   if (acao === "cliente_por_usuario") { const c = clientOf(r, "username", dados.username); return c.deleted_at ? no({ status: 404, error: "", said: SAY.nao_encontrado }) : yesOf(c); } // na lixeira do painel: não renova
   const data = r.json.data ?? r.json.dados;
-  if (acao === "conta") return yesOf({ creditsBalance: data?.credits ?? null, membership: {}, actions: Array.isArray(data?.acoes) ? ACTIONS.filter((a) => data.acoes.includes(a)) : null });
+  if (acao === "conta") return yesOf({ creditsBalance: data?.credits ?? null, due: dateOf(data?.expires_at), actions: Array.isArray(data?.acoes) ? ACTIONS.filter((a) => data.acoes.includes(a)) : null });
   // Mudança: resposta sem o id, ou de outro cliente, não serve de prova. Vai vazia, e quem chamou relê.
   return yesOf(isRow(data) && (dados.id === undefined || String(data.id) === String(dados.id)) ? clean(data) : {}, null, r.status);
 }

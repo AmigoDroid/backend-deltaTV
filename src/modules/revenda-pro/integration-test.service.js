@@ -11,7 +11,8 @@ import { capsOf, checkOn, clientsOf, domainsOf, endSession, packagesOf } from ".
 import { renewPanelClient } from "./panel-client.service.js";
 import { previewRenewal } from "./panel-renew.service.js";
 import { mergeRenewConfig, RENEW_TYPES } from "./panel-renew.types.js";
-import { bySigma } from "./panel-renew.util.js";
+import { apiServer } from "./panel-api-server.js";
+import { byPanelApi, bySigma, siteOf } from "./panel-renew.util.js";
 import { sigmaForget, sigmaTrial } from "./panel-sigma-named.js";
 import { scrub, traced } from "./panel-trace.js";
 
@@ -67,12 +68,13 @@ export async function runIntegrationStep(partnerId, { panelId, config, step, use
     if (feature && !(await featureOn(feature, partnerId))) throw new AppError(403, "FEATURE_NOT_AVAILABLE", "Este jeito de ligar o painel ainda não está liberado para a sua conta.");
     const out = mergeRenewConfig(config, panelId ? (await panelById(partnerId, panelId)).cfg : null);
     if (out.error) throw new AppError(422, "RENEW_CONFIG_INVALID", out.error);
-    cfg = out.cfg; await assertPublicUrl(cfg.url.replace(/\{[a-z]+\}/g, "x"));
+    cfg = out.cfg; await assertPublicUrl(siteOf(cfg).replace(/\{[a-z]+\}/g, "x"));
   } else cfg = (await panelById(partnerId, panelId)).cfg;
   const caps = capsOf(cfg);
   if (!caps.check || (["clients", "plan"].includes(step) && caps.source !== "panel") || (step === "packages" && !caps.packages) || (step === "domains" && !caps.domains)) throw new AppError(409, "PANEL_UNSUPPORTED", "Este tipo de painel não tem essa etapa.");
-  let host = ""; try { host = new URL(cfg.url).host; } catch { /* endereço com variáveis */ }
-  const hide = [host, ...(cfg.panelUrl ? [new URL(cfg.panelUrl).host, new URL(cfg.panelUrl).pathname.slice(1)] : []), cfg.apiKey, cfg.secret, cfg.userId, username].filter((x) => x && String(x).length >= 3).map(String);
+  let host = ""; try { host = new URL(siteOf(cfg)).host; } catch { /* endereço com variáveis */ }
+  const api = byPanelApi(cfg) ? apiServer() : null; // da API não sai nem o endereço
+  const hide = [host, ...(api ? [new URL(cfg.panelUrl).pathname.slice(1), api.token, api.url && new URL(api.url.replace("{rota}", "x")).host] : []), cfg.apiKey, cfg.secret, cfg.userId, username].filter((x) => x && String(x).length >= 3).map(String);
   const at = Date.now();
   const { result, error, calls } = await traced(cfg, hide, () => RUN[step]({ cfg, partnerId, panelId, username, months, actor }));
   if (error && !(error instanceof AppError)) throw error;

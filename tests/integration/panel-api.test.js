@@ -1,11 +1,11 @@
-// Sigma pela API, com o endereço, o usuário e a senha do painel em cada pedido: rota única e uma rota por função.
+// Painel pela API do DeltaTV: endereço e token no servidor; endereço, usuário e senha do painel, de cada revenda, em cada pedido. Rota única e uma rota por função.
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { fakePanelApi } from "./fake-panel-api.js";
 if (!process.env.DATABASE_URL_TEST) throw new Error("Use DATABASE_URL_TEST de um banco descartável já migrado.");
-process.env.DATABASE_URL = process.env.DATABASE_URL_TEST; process.env.RATE_LIMIT_DISABLED = "true"; process.env.ALLOW_PRIVATE_SOURCES = "true";
+process.env.DATABASE_URL = process.env.DATABASE_URL_TEST; process.env.RATE_LIMIT_DISABLED = "true"; process.env.ALLOW_PRIVATE_SOURCES = "true"; process.env.PANEL_API_PANELS = "Sigma, Streaming Pró,XUI";
 const S = fakePanelApi();
 const srv = http.createServer((req, res) => { let raw = ""; req.on("data", (d) => { raw += d; }); req.on("end", () => S.serve(req, res, raw)); });
 await new Promise((r) => srv.listen(0, "127.0.0.1", r)); const P = `http://127.0.0.1:${srv.address().port}`;
@@ -19,9 +19,10 @@ const sql = async (t, replacements = {}) => (await sequelize.query(t, { replacem
 const sfx = randomUUID().slice(0, 8); const password = "Only-for-local-tests-2026!"; let server; let base; let token; let partnerId;
 const call = async (path, method = "GET", body) => { const r = await fetch(`${base}/api/v1${path}`, { method, headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body && JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };
 const msg = (r) => JSON.stringify(r.body); const days = (iso) => Math.round((Date.parse(iso) - Date.now()) / 86400e3);
-const add = (url, providerIds = [], apiKey = "TOK-SIGMA") => call("/revenda-pro/panels", "POST", { name: `P ${randomUUID().slice(0, 6)}`, config: { type: "painel_api", url, ...WHO, apiKey }, providerIds });
+const use = (url, token = "TOK-SIGMA") => Object.assign(process.env, { PANEL_API_URL: url, PANEL_API_TOKEN: token }); // o que o dono do DeltaTV põe no .env
+const add = (url, providerIds = [], token = "TOK-SIGMA") => login(url, {}, providerIds, token);
 const WHO = { panelName: "Sigma", panelUrl: "https://meu-painel.example.test/login", userId: "rev", secret: "SENHA-1" };
-const login = (url, over = {}, providerIds = []) => call("/revenda-pro/panels", "POST", { name: `L ${randomUUID().slice(0, 6)}`, config: { type: "painel_api", url, ...WHO, ...over }, providerIds });
+const login = (url, over = {}, providerIds = [], token) => { use(url, token); return call("/revenda-pro/panels", "POST", { name: `L ${randomUUID().slice(0, 6)}`, config: { type: "painel_api", ...WHO, ...over }, providerIds }); };
 before(async () => {
   [{ id: partnerId }] = await sql(`INSERT INTO partners (name, slug, starts_at, ends_at, kind, distribution_role, panel_plan) VALUES ('SA', :s, now() - interval '1 day', now() + interval '60 days', 'reseller', 'master', 'paid') RETURNING id`, { s: `sa-${sfx}` });
   await sql(`UPDATE partners SET revenda_house=true WHERE id=:partnerId`, { partnerId });
@@ -30,7 +31,7 @@ before(async () => {
   token = (await call("/auth/login", "POST", { email: `sa-${sfx}@example.test`, password, audience: "partner" })).body.accessToken;
 });
 after(async () => { server?.close(); srv.close(); await sequelize.close(); });
-beforeEach(() => { S.reset(); Object.assign(S, { always200: false, bare: "", noMeta: false, lost: false, done: new Map(), tamper: null, hang: "", drip: "", single: [], seen: [], urls: "" }); });
+beforeEach(() => { S.reset(); Object.assign(S, { always200: false, bare: "", noMeta: false, lost: false, done: new Map(), tamper: null, hang: "", drip: "", single: [], seen: [], tokens: [], due: "", urls: "" }); });
 const provider = async (n) => (await sql(`INSERT INTO partner_providers (partner_id, name, base_url, status) VALUES (:partnerId, :n, :u, 'active') RETURNING id`, { partnerId, n, u: `http://${n}.example.test:8080` }))[0].id;
 
 test("só conecta com a novidade liberada", async () => {
@@ -60,11 +61,11 @@ test("dinheiro: na dúvida relê o cliente e nunca renova duas vezes", async () 
   S.bare = "renovar"; r = await run(); assert.equal(r.status, "renewed", r.reason); assert.equal(renews(), 2); // disse ok:false sem código, mas renovou
   S.always200 = true; S.credits = 0; r = await run(); assert.equal(r.status, "failed"); assert.match(r.reason, /Insufficient credits/); assert.doesNotMatch(r.reason, /Sigma/); assert.equal(renews(), 3); S.credits = 50;
   r = await renewLine(partnerId, dns, { username: "ninguem", password: "x", months: 1 }); assert.match(r.reason, /não encontrou/);
-  S.lost = true; r = await run(); assert.equal(r.status, "failed"); assert.match(r.reason, /sem o erro nao_encontrado/); assert.ok(!r.gone); assert.equal(renews(), 3);
+  S.lost = true; r = await run(); assert.equal(r.status, "failed"); assert.match(r.reason, /não reconheceu o pedido.*Não é a sua senha\. Avise o suporte/); assert.ok(!r.gone); assert.equal(renews(), 3);
 });
 
 test("recusas claras: token, limite e lista cortada", async () => {
-  let r = await add(`${P}/api/deltatv`, [], "ERRADO"); assert.equal(r.status, 422); assert.match(msg(r), /não aceitou o token/);
+  let r = await add(`${P}/api/deltatv`, [], "ERRADO"); assert.equal(r.status, 422); assert.match(msg(r), /se identificar.*Não é a sua senha/); assert.doesNotMatch(msg(r), /ERRADO/);
   S.limit = 1; r = await add(`${P}/api/deltatv`); assert.equal(r.status, 201, msg(r));
   for (let i = 0; i < 120; i += 1) S.add(); S.noMeta = true; r = await call(`/revenda-pro/panels/${r.body.id}/clients`); assert.equal(r.status, 502); assert.match(msg(r), /last_page/);
 });
@@ -73,12 +74,12 @@ test("acesso do painel: vai em todo pedido, nunca na URL, e a senha salva não v
   for (const path of ["/api/deltatv", "/rotas/{rota}"]) {
     const r = await login(P + path); assert.equal(r.status, 201, msg(r)); assert.ok(S.seen.length >= 3); assert.ok(S.seen.every((x) => JSON.stringify(x) === JSON.stringify({ nome: "sigma", url: "https://meu-painel.example.test", usuario: "rev", senha: "SENHA-1" })), JSON.stringify(S.seen)); assert.doesNotMatch(S.urls, /SENHA|meu-painel/);
     const edit = (config) => call(`/revenda-pro/panels/${r.body.id}`, "PATCH", { config: { type: "painel_api", ...config } });
-    for (const c of [{ url: "http://localhost:1/x" }, { panelUrl: "https://outro.example.test" }, { userId: "outro" }]) { const e = await edit(c); assert.equal(e.status, 422, JSON.stringify(c)); assert.match(msg(e), /digite a senha/); }
+    for (const c of [{ panelUrl: "https://outro.example.test" }, { userId: "outro" }]) { const e = await edit(c); assert.equal(e.status, 422, JSON.stringify(c)); assert.match(msg(e), /digite a senha/); }
     assert.equal((await edit({ packages: { 1: "Pk1A" } })).status, 200); S.seen = [];
   }
   const other = await login(`${P}/api/deltatv`, { panelName: " Streaming Pró " }); assert.equal(other.status, 201, msg(other)); assert.ok(S.seen.length && S.seen.every((x) => x.nome === "streaming-pro")); assert.equal(other.body.panelName, "streaming-pro");
-  assert.match(msg(await login(`${P}/api/deltatv`, { panelName: "" })), /qual é o painel/);
-  assert.match(msg(await login(`${P}/api/deltatv`, { secret: "" })), /Preencha/); assert.match(msg(await login(`${P}/api/deltatv`, { secret: "ERRADA" })), /não aceitou o token/);
+  for (const panelName of ["", "Inventado"]) assert.match(msg(await login(`${P}/api/deltatv`, { panelName })), /Escolha qual é o painel/);
+  assert.match(msg(await login(`${P}/api/deltatv`, { secret: "" })), /Preencha/); assert.match(msg(await login(`${P}/api/deltatv`, { secret: "ERRADA" })), /recusou o usuário ou a senha/);
 });
 
 test("vencimento em vários formatos", async () => {
@@ -93,13 +94,38 @@ const renew = (dns, over = {}) => renewLine(partnerId, dns, { username: "ana", p
 const count = (acao) => S.single.filter((x) => x.acao === acao).length;
 const iso = (d) => new Date(Date.now() + d * 86400e3).toISOString();
 
-test("furo: a senha não sai por http, nem com o endereço escrito HTTP://", async () => {
-  const { mergeRenewConfig } = await import("../../src/modules/revenda-pro/panel-renew.types.js"); process.env.ALLOW_PRIVATE_SOURCES = "false";
-  try { for (const url of ["http://api.example.test/x", "HTTP://api.example.test/x", "HtTp://api.example.test/{rota}"]) assert.match(mergeRenewConfig({ type: "painel_api", url, ...WHO }, null).error || "", /https/, url); assert.ok(mergeRenewConfig({ type: "painel_api", url: "https://api.example.test/x", ...WHO }, null).cfg); }
-  finally { process.env.ALLOW_PRIVATE_SOURCES = "true"; }
+test("endereço da API: só https e só {rota}; errado, ninguém consegue ligar e o log diz por quê", async () => {
+  const { apiServer, apiServerNotice } = await import("../../src/modules/revenda-pro/panel-api-server.js"); process.env.ALLOW_PRIVATE_SOURCES = "false";
+  try {
+    for (const url of ["http://api.example.test/x", "HTTP://api.example.test/x", "HtTp://api.example.test/{rota}"]) { use(url); assert.match(apiServer().problem, /https/, url); assert.equal(apiServer().ready, false); assert.match(apiServerNotice().text, /desligado/); }
+    for (const url of ["https://api.example.test/{acao}", "https://api.example.test/{rota}/{rota}", "https://u:s@api.example.test/x", "ftp://api.example.test", "nada"]) { use(url); assert.equal(apiServer().ready, false, url); }
+    use("https://api.example.test/x", "tok“en"); assert.match(apiServer().problem, /TOKEN/); use("https://api.example.test/x/{rota}", "Bearer abc"); const s = apiServer(); assert.deepEqual([s.ready, s.token, s.url], [true, "abc", "https://api.example.test/x/{rota}"]);
+    assert.match(apiServerNotice().text, /api\.example\.test/); assert.doesNotMatch(apiServerNotice().text, /abc/); use("", ""); assert.equal(apiServerNotice(), null);
+  } finally { process.env.ALLOW_PRIVATE_SOURCES = "true"; }
 });
-test("furo: mesma origem com outro caminho pode ser a API de outra pessoa; pede a senha de novo", async () => {
-  const p = await connect("cam"); const e = await call(p.at(), "PATCH", { config: { type: "painel_api", url: `${P}/rotas/{rota}` } }); assert.equal(e.status, 422, msg(e)); assert.match(msg(e), /digite a senha/);
+test("sem a API configurada a opção não aparece, e quem já tinha ligado recebe o motivo", async () => {
+  const p = await connect("off"); S.add({ username: "ana" }); const shown = async () => (await call("/revenda-pro/panels")).body.types.painel_api;
+  assert.equal((await shown()).ready, true); assert.deepEqual((await shown()).panels.map((x) => x.label), ["Sigma", "Streaming Pró", "XUI"]);
+  use("", ""); assert.equal((await shown()).ready, false); const r = await renew(p.dns); assert.equal(r.status, "failed"); assert.match(r.reason, /desligada no DeltaTV/); assert.equal(S.single.length, 0);
+  assert.match(msg(await call("/revenda-pro/panels", "POST", { name: "Novo", config: { type: "painel_api", ...WHO }, providerIds: [] })), /ainda não está disponível/);
+});
+test("o endereço e o token da API nunca chegam à revenda, nem no cadastro cifrado", async () => {
+  const p = await connect("seg"); assert.ok(S.tokens.length && S.tokens.every((t) => t === "Bearer TOK-SIGMA")); const host = new URL(P).host;
+  // Mesmo que alguém mande pela rota, não vale: senão a senha e o token iriam para outro lugar.
+  const evil = await call(p.at(), "PATCH", { config: { type: "painel_api", url: "http://ladrao.example.test/x", apiKey: "OUTRO", packages: { 1: "Pk1A" } } }); assert.equal(evil.status, 200, msg(evil));
+  const { decryptSecret } = await import("../../src/shared/crypto.js"); const [row] = await sql(`SELECT config_enc AS enc FROM iptv_panels WHERE id = :id`, { id: p.id }); const saved = JSON.parse(decryptSecret(row.enc)); assert.deepEqual(Object.keys(saved).filter((k) => ["url", "apiKey"].includes(k)), []);
+  const all = [evil, await call("/revenda-pro/panels"), await call(p.at("/check"), "POST", { fresh: true }), await call("/revenda-pro/panels/integration", "POST", { panelId: p.id, step: "login" }), await call(p.at("/clients"))];
+  S.tamper = () => ({ st: 500, o: { ok: false, mensagem: `falha em ${P}/api/deltatv com TOK-SIGMA` } }); all.push(await call(p.at("/check"), "POST", { fresh: true }), await call("/revenda-pro/panels/integration", "POST", { panelId: p.id, step: "login" }));
+  for (const r of all) assert.ok(!msg(r).includes("TOK-SIGMA") && !msg(r).includes(host) && !msg(r).includes("ladrao"), msg(r).slice(0, 600));
+});
+test("na tela: nome e endereço do painel da revenda, e o vencimento da conta quando a API manda", async () => {
+  S.due = "2027-03-10T23:59:59-03:00"; use(`${P}/api/deltatv`); const made = await call("/revenda-pro/panels", "POST", { name: "Meu painel", config: { type: "painel_api", ...WHO, panelName: "Streaming Pró", panelUrl: "https://meu.example.test:8443/x/login" }, providerIds: [] }); assert.equal(made.status, 201, msg(made));
+  assert.deepEqual([made.body.name, made.body.label, made.body.host, made.body.panelName], ["Meu painel", "Streaming Pró", "meu.example.test:8443", "streaming-pro"]); assert.equal(made.body.check.dueDate, "2027-03-11T02:59:59.000Z"); assert.equal(made.body.check.credits, 50);
+  S.due = ""; const r = await call(`/revenda-pro/panels/${made.body.id}/check`, "POST", { fresh: true }); assert.equal(r.body.dueDate, null);
+});
+test("token errado não trava a conta da revenda: volta a funcionar assim que o DeltaTV corrige", async () => {
+  const p = await connect("tok"); S.add({ username: "ana" }); use(`${P}/api/deltatv`, "VELHO"); let r = await renew(p.dns); assert.equal(r.status, "failed"); assert.match(r.reason, /Não é a sua senha/);
+  use(`${P}/api/deltatv`); r = await renew(p.dns); assert.equal(r.status, "renewed", r.reason);
 });
 test("furo: resposta da renovação com outro cliente não vale como prova", async () => {
   const { dns } = await connect("out"); S.add({ username: "ana" }); S.add({ username: "bia", expires_at: iso(300) }); S.stuck = true;
@@ -150,9 +176,6 @@ test("furo: a tela só mostra o que a API diz que sabe fazer", async () => {
   assert.deepEqual([caps.create, caps.block, caps.purge, caps.courtesy, caps.resync, caps.domains], [true, false, false, false, false, false]); assert.deepEqual(caps.edit, ["name", "phone", "notes"]);
   let r = await call(p.at(), "PATCH", { name: "Outro nome", config: { type: "painel_api", packages: { 1: "Pk1A" } } }); assert.equal(r.body.caps.block, false); S.tamper = null; r = await call(p.at("/check"), "POST", { fresh: true }); assert.equal(r.status, 200);
   assert.equal((await call("/revenda-pro/panels")).body.panels.find((x) => x.id === p.id).caps.block, true); // a API passou a fazer tudo: a tela acompanha
-});
-test("furo: endereço e token errados são recusados na hora, com motivo", async () => {
-  for (const [over, why] of [[{ url: `${P}/api/{acao}` }, /\{rota\}/], [{ url: `${P}/a/{rota}/{rota}` }, /\{rota\}/], [{ apiKey: "tok“en" }, /token/i]]) { const r = await login(over.url || `${P}/api/deltatv`, over); assert.equal(r.status, 422, msg(r)); assert.match(msg(r), why); }
 });
 test("furo: o motivo vem em português, sem código cru, senha ou acesso em base64", async () => {
   const { dns } = await connect("msg"); S.add({ username: "ana" }); S.tamper = (acao) => (acao === "renovar" ? { st: 400, o: { ok: false, erro: "painel_desconhecido" } } : null); let r = await renew(dns); assert.doesNotMatch(r.reason, /painel_desconhecido/); assert.match(r.reason, /não atende/);

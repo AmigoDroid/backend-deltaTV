@@ -149,15 +149,29 @@ Repita o segundo comando quando a versão do `playwright-core` mudar.
 - **Testes:** `tests/integration/panel-sigma-login.test.js` precisa do Chromium instalado.
 
 ## Painel por API (`painel_api`): Sigma e qualquer outro
-A VPS fala com uma API e manda em cada pedido o nome (`sigma`, `koffice`…), o endereço, o usuário e a senha do painel. Contrato em `API_PAINEL_DELTATV.md`. Novidade `painel-api` (começa em beta): libere em Novidades, no painel do admin.
+A VPS fala com **uma API do DeltaTV**, que entra no painel de cada revenda. Contrato em `API_PAINEL_DELTATV.md`. São dois acessos:
 
-- **Código:** `panel-api.js` traduz os pedidos do `panel-sigma.js`. Telas, renovação por Pix e conferência são as mesmas do Sigma por token. `panel-sigma-named.js` tira o nome Sigma das mensagens.
-- **Endereço:** completo. Sem `{rota}`, tudo vai por `POST` na mesma rota. Com `{rota}`, cada função usa a sua.
-- **Senha:** cifrada com a `ENCRYPTION_KEY`, vai no corpo ou em cabeçalho, nunca na URL. Mudar a API, o painel ou o usuário pede a senha de novo.
+| Acesso | De quem é | Onde fica |
+|---|---|---|
+| Endereço e token da API | O dono da API cria e entrega ao DeltaTV; um só para todas as revendas | `.env`: `PANEL_API_URL` e `PANEL_API_TOKEN`. Nunca vai para a tela, o cadastro ou o relatório |
+| Endereço, usuário e senha do painel | De cada revenda | Cadastro do painel, cifrado com a `ENCRYPTION_KEY` |
+
+**Para ligar:**
+1. No `.env`, preencha `PANEL_API_URL`, `PANEL_API_TOKEN` e `PANEL_API_PANELS` (os painéis que a API atende, como `Sigma,kOffice`).
+2. Reinicie o backend. O log diz `[painel-api] ligado em …` ou o que está errado.
+3. Libere a novidade `painel-api` em Novidades, no painel do admin. Ela começa em beta.
+
+Sem o `PANEL_API_URL`, a opção não aparece para ninguém, nem para quem é beta.
+
+- **Código:** `panel-api-server.js` lê a configuração; `panel-api.js` traduz os pedidos do `panel-sigma.js`. Telas, renovação por Pix e conferência são as mesmas do Sigma por token. `panel-sigma-named.js` tira o nome Sigma das mensagens.
+- **Endereço da API:** completo. Sem `{rota}`, tudo vai por `POST` na mesma rota. Com `{rota}`, cada função usa a sua.
+- **Senha da revenda:** vai no corpo ou em cabeçalho, nunca na URL. Mudar o painel ou o usuário pede a senha de novo.
+- **Trocar a API:** ao mudar o `PANEL_API_URL`, os acessos das revendas passam a ir para o endereço novo. Use só uma API de confiança.
+- **Problema na API** (token recusado, IP bloqueado, resposta que não é JSON): a revenda lê que não é a senha dela e que deve avisar o suporte. O detalhe sai no log com `[painel-api]`.
 - **Sem repetição:** só o 429 é repetido. Mudança sem resposta clara relê o cliente. O mesmo pagamento manda sempre o mesmo `id_pedido`.
 - **Prova da renovação:** a resposta só vale se for do mesmo cliente e se o vencimento andou o que foi pago. Se andou menos, vira "confira no painel".
 - **Senha recusada:** não é tentada de novo por 5 minutos com os mesmos dados. Conferir o acesso na tela libera na hora.
-- **Funções:** `conta` pode dizer em `acoes` o que a API faz; fica em `actions`, na configuração cifrada, e é atualizado ao salvar ou conferir o acesso.
+- **Funções:** `conta` pode dizer em `acoes` o que a API faz; fica em `actions`, na configuração cifrada, e é atualizado ao salvar ou conferir o acesso. Também pode mandar `expires_at`, o vencimento da conta da revenda.
 - **Prazo:** `PANEL_API_TIMEOUT_SECONDS` (padrão 30 para consultas e 45 para mudanças).
 - **Testes:** `tests/integration/panel-api.test.js`.
 

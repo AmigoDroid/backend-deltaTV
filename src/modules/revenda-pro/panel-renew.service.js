@@ -19,7 +19,7 @@ import { neeyLookup, neeyRenew } from "./panel-neey.js";
 import { deadpoolLookup, deadpoolRenew } from "./panel-deadpool.js";
 import { xuiLookup, xuiRenew } from "./panel-xui.js";
 import { sigmaLookup, sigmaRenew } from "./panel-sigma-named.js";
-import { addMonthsSec, byPanelApi, byDeadpool, byLogin, bySigma, lineGone, sleep } from "./panel-renew.util.js";
+import { addMonthsSec, byPanelApi, byDeadpool, byLogin, bySigma, lineGone, siteOf, sleep } from "./panel-renew.util.js";
 import { panelById, panelOfDns } from "./iptv-panel.service.js";
 import { readRenewAnswer } from "./panel-renew.types.js";
 import { queuePaid } from "./sigma-fila.service.js";
@@ -210,7 +210,7 @@ export async function previewRenewal(partnerId, panelId, { username, months }) {
   }
   if (cfg.type === "xui" || bySigma(cfg)) {
     const c = await (bySigma(cfg) ? sigmaLookup : xuiLookup)(cfg, { username, months });
-    return { method: "POST", host: new URL(cfg.url).host, body: c.plan, known: !!acc, currentUntil: c.until ? isoDay(c.until) : null, login: true, trial: c.trial };
+    return { method: "POST", host: new URL(siteOf(cfg)).host, body: c.plan, known: !!acc, currentUntil: c.until ? isoDay(c.until) : null, login: true, trial: c.trial };
   }
   const current = acc ? await lineExpiry(await providerUrl(partnerId, acc.providerId), acc.username, acc.password) : null;
   const now = Math.floor(Date.now() / 1000);

@@ -32,8 +32,8 @@ const FORBIDDEN = {
   panel_expired: () => "a assinatura do painel Sigma está vencida. Fale com o dono do painel",
 };
 const refusal = (r, what, scope) => {
-  if (r.own && r.status === 401) return new AppError(422, "RENEW_LOGIN", r.error === "login" ? "O painel recusou o usuário ou a senha. Confira em Painéis → Editar painel." : r.error === "token" ? "A API do painel não aceitou o token. Confira com o dono da API." : "A API do painel não aceitou o acesso. Confira o usuário, a senha e o token.");
-  if (r.own && r.error === "ip_not_allowed") return new AppError(422, "PANEL_FORBIDDEN", `O Sigma recusou ${what}: peça ao dono do painel para liberar o IP da VPS do DeltaTV.`);
+  if (r.own && r.status === 401) return new AppError(422, "RENEW_LOGIN", r.error === "login" ? "O painel recusou o usuário ou a senha. Confira em Painéis → Editar painel." : r.error === "token" ? "O DeltaTV não conseguiu se identificar na API deste painel. Não é a sua senha. Avise o suporte do DeltaTV." : "O painel não aceitou o acesso. Confira o endereço, o usuário e a senha em Painéis → Editar painel.");
+  if (r.own && r.error === "ip_not_allowed") return new AppError(422, "PANEL_FORBIDDEN", `A API deste painel não aceitou ${what} vindo do DeltaTV. Não é a sua senha. Avise o suporte do DeltaTV.`);
   if (r.status === 401) return new AppError(422, "RENEW_LOGIN", "O Sigma não aceitou o token. Crie um token novo em Integrações → API de Revenda e cole aqui.");
   if (r.status === 403 && FORBIDDEN[r.error]) return new AppError(422, "PANEL_FORBIDDEN", `O Sigma recusou ${what}: ${FORBIDDEN[r.error](scope)}.`);
   if (r.status === 429) return new AppError(503, "PANEL_BUSY", "O Sigma pediu para esperar: foram muitos pedidos em pouco tempo. Tente de novo em 1 minuto.");
@@ -64,7 +64,7 @@ async function api(cfg, method, path, { query = {}, body = null, key = "" } = {}
 async function get(cfg, path, what, scope, query) { const r = await api(cfg, "GET", path, { query }); if (!r.ok) throw refusal(r, what, scope); return r; }
 async function all(cfg, path, what, scope) {
   const first = await get(cfg, path, what, scope, { page: 1, per_page: PAGE });
-  if (byPanelApi(cfg) && Number(first.meta?.last_page) > MAX_PAGES) throw new AppError(502, "RENEW_PANEL_ANSWER", `A API do painel dividiu ${what.replace("a consulta de ", "")} em ${first.meta.last_page} páginas. Peça ao dono da API para respeitar per_page (100 por página).`);
+  if (byPanelApi(cfg) && Number(first.meta?.last_page) > MAX_PAGES) throw new AppError(502, "RENEW_PANEL_ANSWER", `A API do painel dividiu ${what.replace("a consulta de ", "")} em ${first.meta.last_page} páginas, e a lista viria cortada. Avise o suporte do DeltaTV.`);
   const last = Math.min(Number(first.meta?.last_page) || 1, MAX_PAGES); const pages = [first.data || []];
   for (let p = 2; p <= last; p += 4) pages.push(...(await Promise.all(Array.from({ length: Math.min(4, last - p + 1) }, (_, i) => get(cfg, path, what, scope, { page: p + i, per_page: PAGE })))).map((r) => r.data || []));
   if (byPanelApi(cfg) && pages.length > 1) { const one = new Set(pages[0].map((x) => String(x.id))); if (pages.slice(1).some((p) => p.length && p.every((x) => one.has(String(x.id))))) throw new AppError(502, "RENEW_PANEL_ANSWER", "A API do painel repetiu a mesma página. A lista viria incompleta."); }
@@ -81,7 +81,7 @@ function monthsOf({ duration, duration_in: unit }) {
   return null;
 }
 const known = new Map();
-const packKey = (cfg) => crypto.createHash("sha256").update(`${cfg.url}|${cfg.userId || ""}|${cfg.apiKey}${byPanelApi(cfg) ? `|${JSON.stringify([cfg.panelName, cfg.panelUrl, cfg.secret])}` : ""}`).digest("hex");
+const packKey = (cfg) => crypto.createHash("sha256").update(byPanelApi(cfg) ? JSON.stringify([cfg.panelName, cfg.panelUrl, cfg.userId, cfg.secret]) : `${cfg.url}|${cfg.userId || ""}|${cfg.apiKey}`).digest("hex");
 /** O teste de integração lê os pacotes de novo, sem usar o que está guardado. */
 export const sigmaForget = (cfg) => known.delete(packKey(cfg));
 /** Pacotes da conta, por 5 minutos. */
@@ -122,6 +122,7 @@ const view = (c) => ({ id: String(c.id), username: String(c.username ?? ""), pas
 
 /** Conta da revenda no Sigma. */
 function accountOf(me) {
+  if (me && "due" in me) return { credits: me.creditsBalance != null && Number.isFinite(Number(me.creditsBalance)) ? Number(me.creditsBalance) : null, dueDate: me.due || null }; // pela API do DeltaTV
   const m = me?.membership || {}; const on = m.membership_active === "YES"; const due = [m.membership_expiry_at, m.membership_expiry_date].find((v) => /^\d{4}-\d\d-\d\d/.test(v || "")) || null;
   const plug = (me?.integrationStatus || []).find((x) => /^reseller_?api$/i.test(x?.key || ""));
   return { credits: Number.isFinite(Number(me?.creditsBalance)) && me?.creditsBalance != null ? Number(me.creditsBalance) : null, member: on, dueDate: on && due ? (due.includes("T") ? due : due.slice(0, 10)) : null,
