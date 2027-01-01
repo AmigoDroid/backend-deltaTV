@@ -1,6 +1,7 @@
 import {panelMessages,clientMessages} from "./modules/tv-messages/routes.js";
 import {authenticate} from './middleware/authenticate.js';
 import {maintenanceGate,publicControls} from './modules/superadmin/settings.js';
+import { backupPublic, restoreGate } from './modules/backup/backup.routes.js';
 import { broadcastDeviceHint } from "./realtime/device-channel.js";
 import { classifyDeviceChange } from "./realtime/change-routing.js";
 import express from "express";
@@ -107,6 +108,9 @@ export function createApp() {
       allowedHeaders: ["Content-Type", "Authorization", "Range", "X-Webhook-Signature", "X-Webhook-Timestamp", "X-App-Registration-Key"],
     })),
   );
+  // Backup: download e andamento da restauração têm prova própria e respondem mesmo com o banco sendo trocado; o resto espera.
+  app.use("/api/v1", backupPublic);
+  app.use(restoreGate);
   // Importação de até 32 MB: validar papel ANTES de analisar payload grande.
   app.use('/api/v1/admin/control/data/import', authenticate, (req,_res,next) => {
     if(req.user?.role !== 'superadmin')
@@ -151,6 +155,7 @@ export function createApp() {
     if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
     const completesPartnerInvite = req.method === "POST" && req.path === "/api/v1/auth/partner-invite/complete";
     if (!completesPartnerInvite && !/^\/api\/v1\/(admin|partner|content-partner|revenda-pro)\//.test(req.path)) return next();
+    if (req.path.startsWith("/api/v1/admin/backup")) return next(); // não muda nada que as telas mostrem, e o envio vem em centenas de pedaços
     res.on("finish", () => {
       if (res.statusCode >= 200 && res.statusCode < 300 && (req.user || completesPartnerInvite)) {
         const isPartner = req.user?.role === "partner";

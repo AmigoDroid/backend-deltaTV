@@ -9,6 +9,7 @@
     "start": "node src/server.js",
     "dev": "HOST=0.0.0.0 node --watch src/server.js",
     "db:backup": "node scripts/db-backup.mjs",
+    "backup:restaurar": "node scripts/restaurar-backup.mjs",
     "db:migrate": "sequelize-cli db:migrate --config config/sequelize-cli.cjs --migrations-path src/db/migrations",
     "db:migrate:undo": "sequelize-cli db:migrate:undo --config config/sequelize-cli.cjs --migrations-path src/db/migrations",
     "db:migrate:undo:all": "sequelize-cli db:migrate:undo:all --config config/sequelize-cli.cjs --migrations-path src/db/migrations",

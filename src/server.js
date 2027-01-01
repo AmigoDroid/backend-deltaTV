@@ -4,6 +4,7 @@ import { sequelize } from "./db/sequelize.js";
 import { verifyRequiredSchema } from "./db/schema-preflight.js";
 import { createApp } from "./app.js";
 import { startScheduler } from "./jobs/scheduler.js";
+import { beforeRestore, recover as recoverBackup } from "./modules/backup/backup.service.js";
 import { startPresence, stopPresence, countOnline } from "./modules/devices/presence.js";
 import { attachRealtime, broadcastDevicePresence } from "./realtime/socket.js";
 import { startDeviceChangeBus, stopDeviceChangeBus } from "./realtime/change-bus.js";
@@ -20,6 +21,7 @@ import { startProviderMonitor,stopProviderMonitor } from "./modules/provider-mon
 dotenv.config();
 
 await sequelize.authenticate();
+if (await recoverBackup().catch((e) => { console.warn("[backup]", e.message); return false; })) { console.log("[backup] chaves do backup colocadas; reiniciando"); process.exit(0); }
 await verifyRequiredSchema(sequelize);
 const app = createApp();
 const server = app.listen(env.port, env.bindHost, () => {
@@ -70,6 +72,12 @@ let stopScheduler = () => {};
 if (env.enableScheduler) {
   stopScheduler = startScheduler(); startProviderMonitor();
 }
+
+// Restauração de backup: para tudo que usa o banco antes de ele ser trocado. Depois o processo termina, e o PM2 sobe de novo.
+beforeRestore(async () => {
+  clearInterval(devicePresenceTimer); clearInterval(remotePruneTimer); stopScheduler(); stopProviderMonitor(); stopRealtime();
+  await stopDeviceChangeBus().catch(() => {}); await stopPortalUsageMeter().catch(() => {}); await stopPresence();
+});
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {

@@ -119,6 +119,10 @@ export function startScheduler() {
     .catch(e=>console.warn('[jobs] limpeza do histórico:',e.message));
   after(historyCleanup,600_000);
   every(historyCleanup,24*60*60*1000);
+  // Backup automático: um por dia, de madrugada (só com a senha do backup criada no painel do admin).
+  const backup=()=>import("../modules/backup/backup.service.js").then((m)=>m.autoTick()).catch(e=>console.warn('[jobs] backup:',e.message));
+  after(backup,330_000);
+  every(backup,10*60*1000);
   startMailWorker(); // fila de e-mails (só age se SMTP_HOST/MAIL_FROM estiverem definidos)
   return () => {stopped=true;for(const handle of timers){clearInterval(handle);clearTimeout(handle);}};
 }
