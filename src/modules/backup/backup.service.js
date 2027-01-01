@@ -14,6 +14,7 @@ import { audit } from "../../shared/audit.js";
 import { decryptSecret, encryptSecret, sha256, verifyPassword } from "../../shared/crypto.js";
 import { AppError } from "../../shared/errors.js";
 import { applyBackup, createBackup, discard, folderSizes, openBackup, randomId, sweepWork, wasSwapped, ENV_FILE, mergeEnv } from "./backup.core.js";
+import { driveBackup, driveScript, testDrive } from "./backup.drive.js";
 import { BackupError, EXT, headerOf } from "./backup.file.js";
 import { mailBackup, mailFailure, mailTargets } from "./backup.mail.js";
 
@@ -87,17 +88,42 @@ export async function startBackup({ packages = false }, actor) {
   return view(begin("backup", async (step) => { const r = await make("manual", password, packages, step); await audit({ actor, action: "backup.create", entityType: "backup", entityId: r.name, metadata: { size: r.size, packages } }); return r; }));
 }
 const today = (now) => now.toLocaleString("sv-SE", { timeZone: TZ }).split(" ");
-async function sendFile(file, step) {
-  const { header } = await headerOf(file); const r = await mailBackup(file, { createdAt: header.createdAt, onStep: step }); await audit({ actor: null, action: "backup.mail", entityType: "backup", entityId: path.basename(file), metadata: { parts: r.parts, recipients: r.to.length } }); return r;
+/* ---------- cópias fora da VPS: e-mail e Google Drive ---------- */
+const driveOf = (c) => { try { return c.driveUrlEnc && c.driveKeyEnc ? { url: decryptSecret(c.driveUrlEnc), key: decryptSecret(c.driveKeyEnc) } : null; } catch { return null; } };
+const OUT = {
+  mail: { label: "e-mail", on: (c) => c.mail !== false && env.mail.configured, send: (_c, file, createdAt, onStep) => mailBackup(file, { createdAt, onStep }) },
+  drive: { label: "Google Drive", on: (c) => !!driveOf(c), send: (c, file, _createdAt, onStep) => driveBackup(file, { ...driveOf(c), onStep }) },
+};
+async function sendOut(way, c, name, step) {
+  const file = path.join(backupDir(), name); const { header } = await headerOf(file); const r = await OUT[way].send(c, file, header.createdAt, step);
+  await audit({ actor: null, action: `backup.${way}`, entityType: "backup", entityId: name, metadata: { parts: r.parts } }); return { parts: r.parts, size: r.size };
 }
-/** Botão "Enviar por e-mail": serve para mandar na hora e para ver se o envio funciona sem esperar a madrugada. */
-export function startMail(name) {
-  const file = pathOf(name); if (!fs.existsSync(file)) throw bad(404, "BACKUP_NOT_FOUND", "Backup não encontrado. Atualize a página.");
-  return view(begin("mail", async (step) => { const r = await sendFile(file, step); saveState({ mail: { ...readState().mail, ok: true, at: new Date().toISOString(), sentAt: new Date().toISOString(), error: null } }); return r; }));
+/** Botão "Enviar": manda na hora e mostra se o envio funciona, sem esperar a madrugada. */
+export async function startSend(name, way) {
+  const file = pathOf(name); if (!fs.existsSync(file)) throw bad(404, "BACKUP_NOT_FOUND", "Backup não encontrado. Atualize a página."); const c = await readConfig();
+  if (way === "drive" && !driveOf(c)) throw bad(422, "DRIVE_OFF", "Ligue o Google Drive primeiro.");
+  return view(begin(way, async (step) => { const r = await sendOut(way, c, name, step); const at = new Date().toISOString(); saveState({ [way]: { ...readState()[way], ok: true, at, sentAt: at, error: null } }); return r; }));
+}
+/** O código do script já com a chave deste servidor. A chave não muda, para o código colado continuar valendo. */
+let coding = null; // dois pedidos juntos recebem a mesma chave
+export const driveCode = () => (coding ||= makeCode().finally(() => { coding = null; }));
+async function makeCode() {
+  const c = await readConfig(); let key = ""; try { key = c.driveKeyEnc ? decryptSecret(c.driveKeyEnc) : ""; } catch { /* chave de outro servidor: cria outra */ }
+  if (!key) { key = crypto.randomBytes(24).toString("hex"); await PlatformSetting.upsert({ key: KEY, value: { ...c, driveKeyEnc: encryptSecret(key), driveUrlEnc: undefined } }); }
+  return { code: driveScript(key) };
+}
+/** Liga (com um teste de verdade antes de salvar) ou desliga. */
+export async function saveDrive({ url, accountPassword }, actor) {
+  await confirmAccount(actor, accountPassword); const c = await readConfig();
+  if (url) {
+    if (!c.driveKeyEnc) throw bad(422, "DRIVE_CODE", "Copie o código do script primeiro."); await testDrive({ url, key: decryptSecret(c.driveKeyEnc) }).catch((e) => { throw asApp(e); });
+  }
+  await PlatformSetting.upsert({ key: KEY, value: { ...c, driveUrlEnc: url ? encryptSecret(url) : undefined } }); saveState({ drive: url ? { ...readState().drive, error: null, day: null } : null }); // dia zerado: o backup de hoje já vai no próximo ciclo
+  await audit({ actor, action: url ? "backup.drive.on" : "backup.drive.off", entityType: "backup" }); return overview();
 }
 /**
- * Chamado de tempos em tempos: um backup por dia, depois das 4h, e o arquivo por e-mail. Se a VPS estava desligada na hora, faz quando voltar.
- * Cada parte tem até 3 tentativas no dia; se só o e-mail falhar, só ele é tentado de novo.
+ * Chamado de tempos em tempos: um backup por dia, depois das 4h, e a cópia para o e-mail e o Drive. Se a VPS estava desligada na hora, faz quando voltar.
+ * Cada coisa tem até 3 tentativas no dia: se só um envio falhar, só ele é tentado de novo.
  */
 export async function autoTick(now = new Date()) {
   const c = await readConfig(); const password = passwordOf(c); if (!password || c.auto === false || job?.state === "running") return null;
@@ -105,12 +131,15 @@ export async function autoTick(now = new Date()) {
   if (last.day !== day || (!last.ok && last.tries < 3)) {
     const count = last.day === day ? last.tries + 1 : 1; const j = begin("backup", (step) => make("auto", password, false, step)); await j.done;
     last = { day, tries: count, ok: j.state === "done", at: new Date().toISOString(), error: j.error, name: j.result?.name || null }; saveState({ auto: last }); made = view(j);
-    if (j.error) { console.warn(`[backup] automático falhou: ${j.error}`); if (count >= 3 && c.mail !== false) await mailFailure(j.error).catch((e) => console.warn("[backup] aviso por e-mail:", e.message)); }
+    if (j.error) { console.warn(`[backup] automático falhou: ${j.error}`); if (count >= 3 && OUT.mail.on(c)) await mailFailure(j.error).catch((e) => console.warn("[backup] aviso por e-mail:", e.message)); }
   }
-  const sent = readState().mail || {}; if (!env.mail.configured || !last.ok || !last.name || c.mail === false || !fs.existsSync(path.join(backupDir(), last.name)) || (sent.day === day && (sent.done || sent.tries >= 3))) return made;
-  const j = begin("mail", (step) => sendFile(path.join(backupDir(), last.name), step)); await j.done; const ok = j.state === "done"; const at = new Date().toISOString();
-  saveState({ mail: { day, done: ok, tries: sent.day === day ? sent.tries + 1 : 1, ok, at, sentAt: ok ? at : sent.sentAt || null, error: j.error } });
-  if (j.error) console.warn(`[backup] e-mail falhou: ${j.error}`); return made || view(j);
+  if (!last.ok || !last.name || !fs.existsSync(path.join(backupDir(), last.name))) return made;
+  for (const way of Object.keys(OUT)) {
+    const sent = readState()[way] || {}; if (!OUT[way].on(c) || job?.state === "running" || (sent.day === day && (sent.done || sent.tries >= 3))) continue;
+    const j = begin(way, (step) => sendOut(way, c, last.name, step)); await j.done; const ok = j.state === "done"; const at = new Date().toISOString(); made ||= view(j);
+    saveState({ [way]: { day, done: ok, tries: sent.day === day ? sent.tries + 1 : 1, ok, at, sentAt: ok ? at : sent.sentAt || null, error: j.error } }); if (j.error) console.warn(`[backup] envio por ${OUT[way].label} falhou: ${j.error}`);
+  }
+  return made;
 }
 
 /* ---------- baixar: link curto, para o navegador baixar direto no disco ---------- */
@@ -195,7 +224,7 @@ export async function enableAutomation(accountPassword, actor, { exit = leave } 
 export async function overview() {
   const c = await readConfig(); const s = readState(); const [files, sizes, to] = await Promise.all([listFiles(), folderSizes(), mailTargets()]); const disk = await fsp.statfs(backupDir()).catch(() => fsp.statfs(os.homedir()));
   const last = s.restore && { name: s.restore.name, state: s.restore.state, error: s.restore.error, at: s.restore.finishedAt || s.restore.startedAt, result: s.restore.result, test: s.restore.test };
-  return { ready: !!passwordOf(c), auto: c.auto !== false, passwordAt: c.passwordAt || null, files, sizes, free: disk.bavail * disk.bsize, lastAuto: s.auto || null, lastDownload: s.download || null, mail: { on: c.mail !== false, configured: env.mail.configured, to, at: s.mail?.at || null, sentAt: s.mail?.sentAt || null, error: s.mail?.error || null }, lastRestore: last || null, automation: env.enableScheduler, job: currentJob() };
+  return { ready: !!passwordOf(c), auto: c.auto !== false, passwordAt: c.passwordAt || null, files, sizes, free: disk.bavail * disk.bsize, lastAuto: s.auto || null, lastDownload: s.download || null, mail: { on: c.mail !== false, configured: env.mail.configured, to, at: s.mail?.at || null, sentAt: s.mail?.sentAt || null, error: s.mail?.error || null }, drive: { on: !!driveOf(c), at: s.drive?.at || null, sentAt: s.drive?.sentAt || null, error: s.drive?.error || null }, lastRestore: last || null, automation: env.enableScheduler, job: currentJob() };
 }
 /**
  * Antes de abrir as portas: limpa sobras e, se a VPS caiu no meio de uma restauração, descobre como o banco ficou.

@@ -6,9 +6,10 @@ Painel do admin → **Configurações → Backup e restauração** (só o supera
 1. Crie a senha do backup e anote fora da VPS. Sem ela ninguém abre o arquivo.
 2. O primeiro backup é feito na hora. Depois, um por dia, a partir das 4h. Ficam os 7 últimos automáticos e os 5 últimos manuais.
 3. O backup da madrugada vai anexado para o e-mail do superadmin. Precisa do envio de e-mail configurado (`SMTP_HOST` e `MAIL_FROM` no `.env`). Toque em **Enviar por e-mail** em um backup da lista para ver se chega.
-4. Backup grande demais para um e-mail vai em partes. Para restaurar, selecione todas juntas.
+4. **Google Drive** (não precisa de conta no Google Cloud): em **Cópias fora desta VPS → Google Drive → Ligar**, siga os passos da tela. Um script na sua conta Google recebe o arquivo e guarda na pasta "Backups DeltaTV" por 30 dias. O código do script tem uma chave secreta: não mande para ninguém.
+5. Backup grande vai em partes. Para restaurar, selecione todas juntas.
 
-Se o e-mail estiver desligado ou falhando, baixe um arquivo de vez em quando: os que ficam só na VPS se perdem com ela.
+Se nenhum dos dois estiver ligado, baixe um arquivo de vez em quando: os que ficam só na VPS se perdem com ela.
 
 ## Restaurar em outra VPS
 1. Instale o DeltaTV na VPS nova como na atual: PostgreSQL da mesma versão ou mais novo, backend (`npm ci`, `.env`, `npm run db:migrate`, `npm run db:seed`, PM2), Nginx, certificados e painéis.
