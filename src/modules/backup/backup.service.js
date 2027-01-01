@@ -71,13 +71,13 @@ export async function removeFile(name, accountPassword, actor) {
 
 /* ---------- um trabalho por vez ---------- */
 let job = null; let opened = null; // `opened`: backup já conferido, esperando a confirmação
-const view = (j) => j && { id: j.id, type: j.type, state: j.state, step: j.step, error: j.error, result: j.result, startedAt: j.startedAt };
+const view = (j) => j && { id: j.id, type: j.type, state: j.state, step: j.step, error: j.error, result: j.result, startedAt: j.startedAt, auto: j.auto, percent: j.percent, seconds: Math.round(((j.endedAt || Date.now()) - Date.parse(j.startedAt)) / 1000) };
 export const currentJob = () => view(job);
-function begin(type, work) {
-  if (job?.state === "running") throw bad(409, "BACKUP_BUSY", "Já há um backup ou uma restauração em andamento. Espere terminar.");
-  const mine = { id: randomId(), type, state: "running", step: "Preparando", error: null, result: null, startedAt: new Date().toISOString() }; job = mine;
-  mine.done = Promise.resolve().then(() => work((step) => { mine.step = step; })).then((result) => Object.assign(mine, { state: "done", result: result ?? null }),
-    (e) => { if (!(e instanceof BackupError) && !(e instanceof AppError)) console.error("[backup]", e.stack || e.message); Object.assign(mine, { state: "error", error: e instanceof BackupError || e instanceof AppError ? e.message : "Algo inesperado falhou. Veja o log do backend." }); });
+function begin(type, work, auto = false) {
+  if (job?.state === "running") throw bad(409, "BACKUP_BUSY", `O servidor está ocupado: ${job.step}. Espere terminar.`);
+  const mine = { id: randomId(), type, auto, state: "running", step: "Preparando", percent: null, error: null, result: null, startedAt: new Date().toISOString() }; job = mine;
+  mine.done = Promise.resolve().then(() => work((step, percent = null) => { mine.step = step; mine.percent = percent; })).then((result) => Object.assign(mine, { state: "done", endedAt: Date.now(), result: result ?? null }),
+    (e) => { if (!(e instanceof BackupError) && !(e instanceof AppError)) console.error("[backup]", e.stack || e.message); Object.assign(mine, { state: "error", endedAt: Date.now(), error: e instanceof BackupError || e instanceof AppError ? e.message : "Algo inesperado falhou. Veja o log do backend." }); });
   return mine;
 }
 const keysNow = () => ({ ENCRYPTION_KEY: env.encryptionKey.toString("base64"), CODE_PEPPER: env.codePepper, JWT_SECRET: env.jwtSecret, WEBHOOK_SECRET: env.webhookSecret });
@@ -96,13 +96,24 @@ const OUT = {
 };
 async function sendOut(way, c, name, step) {
   const file = path.join(backupDir(), name); const { header } = await headerOf(file); const r = await OUT[way].send(c, file, header.createdAt, step);
-  await audit({ actor: null, action: `backup.${way}`, entityType: "backup", entityId: name, metadata: { parts: r.parts } }); return { parts: r.parts, size: r.size };
+  await audit({ actor: null, action: `backup.${way}`, entityType: "backup", entityId: name, metadata: { parts: r.parts } }); return { parts: r.parts, size: r.size, mode: r.mode };
+}
+const HISTORY = 30;
+/** Envia e anota no histórico, dando certo ou não. `extra`: o controle de tentativas do automático. */
+function beginSend(way, c, name, { auto = false, extra = () => ({}) } = {}) {
+  const { size } = fs.statSync(path.join(backupDir(), name)); const j = begin(way, (step) => sendOut(way, c, name, step), auto);
+  j.done = j.done.then(() => {
+    const s = readState(); const ok = j.state === "done"; const at = new Date().toISOString();
+    saveState({ [way]: { ...s[way], ...extra(ok), ok, at, sentAt: ok ? at : s[way]?.sentAt || null, error: j.error, ...(j.result?.mode ? { mode: j.result.mode } : {}) }, sends: [{ id: j.id, at, way, name, size, parts: j.result?.parts || null, seconds: view(j).seconds, auto, ok, error: j.error }, ...(s.sends || [])].slice(0, HISTORY) });
+    if (j.error) console.warn(`[backup] envio por ${OUT[way].label} falhou: ${j.error}`);
+  });
+  return j;
 }
 /** Botão "Enviar": manda na hora e mostra se o envio funciona, sem esperar a madrugada. */
 export async function startSend(name, way) {
   const file = pathOf(name); if (!fs.existsSync(file)) throw bad(404, "BACKUP_NOT_FOUND", "Backup não encontrado. Atualize a página."); const c = await readConfig();
   if (way === "drive" && !driveOf(c)) throw bad(422, "DRIVE_OFF", "Ligue o Google Drive primeiro.");
-  return view(begin(way, async (step) => { const r = await sendOut(way, c, name, step); const at = new Date().toISOString(); saveState({ [way]: { ...readState()[way], ok: true, at, sentAt: at, error: null } }); return r; }));
+  return view(beginSend(way, c, name));
 }
 /** O código do script já com a chave deste servidor. A chave não muda, para o código colado continuar valendo. */
 let coding = null; // dois pedidos juntos recebem a mesma chave
@@ -114,11 +125,11 @@ async function makeCode() {
 }
 /** Liga (com um teste de verdade antes de salvar) ou desliga. */
 export async function saveDrive({ url, accountPassword }, actor) {
-  await confirmAccount(actor, accountPassword); const c = await readConfig();
+  await confirmAccount(actor, accountPassword); const c = await readConfig(); let mode;
   if (url) {
-    if (!c.driveKeyEnc) throw bad(422, "DRIVE_CODE", "Copie o código do script primeiro."); await testDrive({ url, key: decryptSecret(c.driveKeyEnc) }).catch((e) => { throw asApp(e); });
+    if (!c.driveKeyEnc) throw bad(422, "DRIVE_CODE", "Copie o código do script primeiro."); ({ mode } = await testDrive({ url, key: decryptSecret(c.driveKeyEnc) }).catch((e) => { throw asApp(e); }));
   }
-  await PlatformSetting.upsert({ key: KEY, value: { ...c, driveUrlEnc: url ? encryptSecret(url) : undefined } }); saveState({ drive: url ? { ...readState().drive, error: null, day: null } : null }); // dia zerado: o backup de hoje já vai no próximo ciclo
+  await PlatformSetting.upsert({ key: KEY, value: { ...c, driveUrlEnc: url ? encryptSecret(url) : undefined } }); saveState({ drive: url ? { ...readState().drive, error: null, day: null, mode } : null }); // dia zerado: o backup de hoje já vai no próximo ciclo
   await audit({ actor, action: url ? "backup.drive.on" : "backup.drive.off", entityType: "backup" }); return overview();
 }
 /**
@@ -129,15 +140,14 @@ export async function autoTick(now = new Date()) {
   const c = await readConfig(); const password = passwordOf(c); if (!password || c.auto === false || job?.state === "running") return null;
   const [day, time] = today(now); if (Number(time.slice(0, 2)) < AUTO_HOUR) return null; let last = readState().auto || {}; let made = null;
   if (last.day !== day || (!last.ok && last.tries < 3)) {
-    const count = last.day === day ? last.tries + 1 : 1; const j = begin("backup", (step) => make("auto", password, false, step)); await j.done;
+    const count = last.day === day ? last.tries + 1 : 1; const j = begin("backup", (step) => make("auto", password, false, step), true); await j.done;
     last = { day, tries: count, ok: j.state === "done", at: new Date().toISOString(), error: j.error, name: j.result?.name || null }; saveState({ auto: last }); made = view(j);
     if (j.error) { console.warn(`[backup] automático falhou: ${j.error}`); if (count >= 3 && OUT.mail.on(c)) await mailFailure(j.error).catch((e) => console.warn("[backup] aviso por e-mail:", e.message)); }
   }
   if (!last.ok || !last.name || !fs.existsSync(path.join(backupDir(), last.name))) return made;
   for (const way of Object.keys(OUT)) {
     const sent = readState()[way] || {}; if (!OUT[way].on(c) || job?.state === "running" || (sent.day === day && (sent.done || sent.tries >= 3))) continue;
-    const j = begin(way, (step) => sendOut(way, c, last.name, step)); await j.done; const ok = j.state === "done"; const at = new Date().toISOString(); made ||= view(j);
-    saveState({ [way]: { day, done: ok, tries: sent.day === day ? sent.tries + 1 : 1, ok, at, sentAt: ok ? at : sent.sentAt || null, error: j.error } }); if (j.error) console.warn(`[backup] envio por ${OUT[way].label} falhou: ${j.error}`);
+    const j = beginSend(way, c, last.name, { auto: true, extra: (ok) => ({ day, done: ok, tries: sent.day === day ? sent.tries + 1 : 1 }) }); await j.done; made ||= view(j);
   }
   return made;
 }
@@ -191,7 +201,7 @@ export const beforeRestore = (fn) => stops.push(fn);
 const leave = () => setTimeout(() => process.exit(0), process.env.NODE_ENV === "test" ? 50 : 1500); // o PM2 sobe de novo, já com o banco e as chaves restaurados
 export async function startRestore({ checkId, accountPassword, test = false }, actor, { exit = leave } = {}) {
   await confirmAccount(actor, accountPassword); if (!opened || opened.id !== checkId) throw bad(409, "BACKUP_CHECK_EXPIRED", "A conferência venceu. Confira o arquivo de novo.");
-  if (job?.state === "running") throw bad(409, "BACKUP_BUSY", "Já há um backup ou uma restauração em andamento. Espere terminar.");
+  if (job?.state === "running") throw bad(409, "BACKUP_BUSY", `O servidor está ocupado: ${job.step}. Espere terminar.`);
   const o = opened; opened = null; clearTimeout(o.timer); const ticket = crypto.randomBytes(32).toString("hex");
   const mark = (patch) => saveState({ restore: { ...readState().restore, ...patch } });
   saveState({ restore: { ticket: sha256(ticket), name: o.name, test, state: "running", step: "Preparando", startedAt: new Date().toISOString(), finishedAt: null, error: null, result: null } });
@@ -224,7 +234,7 @@ export async function enableAutomation(accountPassword, actor, { exit = leave } 
 export async function overview() {
   const c = await readConfig(); const s = readState(); const [files, sizes, to] = await Promise.all([listFiles(), folderSizes(), mailTargets()]); const disk = await fsp.statfs(backupDir()).catch(() => fsp.statfs(os.homedir()));
   const last = s.restore && { name: s.restore.name, state: s.restore.state, error: s.restore.error, at: s.restore.finishedAt || s.restore.startedAt, result: s.restore.result, test: s.restore.test };
-  return { ready: !!passwordOf(c), auto: c.auto !== false, passwordAt: c.passwordAt || null, files, sizes, free: disk.bavail * disk.bsize, lastAuto: s.auto || null, lastDownload: s.download || null, mail: { on: c.mail !== false, configured: env.mail.configured, to, at: s.mail?.at || null, sentAt: s.mail?.sentAt || null, error: s.mail?.error || null }, drive: { on: !!driveOf(c), at: s.drive?.at || null, sentAt: s.drive?.sentAt || null, error: s.drive?.error || null }, lastRestore: last || null, automation: env.enableScheduler, job: currentJob() };
+  return { ready: !!passwordOf(c), auto: c.auto !== false, passwordAt: c.passwordAt || null, files, sizes, free: disk.bavail * disk.bsize, lastAuto: s.auto || null, lastDownload: s.download || null, mail: { on: c.mail !== false, configured: env.mail.configured, to, at: s.mail?.at || null, sentAt: s.mail?.sentAt || null, error: s.mail?.error || null }, drive: { on: !!driveOf(c), at: s.drive?.at || null, sentAt: s.drive?.sentAt || null, error: s.drive?.error || null, mode: s.drive?.mode || "old" }, sends: s.sends || [], lastRestore: last || null, automation: env.enableScheduler, job: currentJob() };
 }
 /**
  * Antes de abrir as portas: limpa sobras e, se a VPS caiu no meio de uma restauração, descobre como o banco ficou.

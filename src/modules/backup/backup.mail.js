@@ -30,7 +30,7 @@ const smtp = (e) => (e instanceof BackupError ? e : fail(`O e-mail não foi envi
 export async function mailBackup(file, { createdAt, onStep = () => {}, sizes = SIZES }) {
   const to = await ready(); const when = new Date(createdAt).toLocaleString("pt-BR", { timeZone: "America/Fortaleza", dateStyle: "short", timeStyle: "short" });
   const sendOne = async ({ content, name, number, parts, total }) => {
-    onStep(parts > 1 ? `Enviando por e-mail, parte ${number} de ${parts}` : "Enviando por e-mail");
+    onStep(parts > 1 ? `Enviando por e-mail, parte ${number} de ${parts}` : "Enviando por e-mail", parts > 1 ? Math.round(((number - 1) / parts) * 100) : null);
     const body = [`Backup do servidor de ${when}, com ${fmtSize(total)}.`, parts > 1 ? `Ele não coube em um e-mail só: esta é a parte ${number} de ${parts}. Guarde todas.` : "", `Para restaurar: painel do admin, Configurações, Backup e restauração, Enviar arquivo de backup.${parts > 1 ? ` Selecione as ${parts} partes juntas.` : ""}`, "O arquivo só abre com a senha do backup, que não vai neste e-mail."].filter(Boolean).join("\n\n");
     await sendMail({ to: to.join(", "), ...renderMail({ subject: `Backup ${env.mail.brand} de ${when}${parts > 1 ? ` (parte ${number} de ${parts})` : ""}`, body }, options), attachments: [{ filename: name, content, contentType: "application/octet-stream" }] });
   };
