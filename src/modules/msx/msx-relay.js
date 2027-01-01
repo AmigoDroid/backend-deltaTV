@@ -18,6 +18,7 @@ const MAX_BYTES = 32 * 1024 * 1024;       // listas grandes (ex.: "todos os cana
 const TTL_MS = 60_000;
 const MAX_ENTRIES = 200;
 const MAX_CACHED_BYTES = 4 * 1024 * 1024; // respostas maiores não ficam em memória
+const MAX_TOTAL_BYTES = 48 * 1024 * 1024; // soma de tudo o que fica guardado: 200 respostas de 4 MB dariam 800 MB
 const TRIES = 2;
 
 // ação -> parâmetros permitidos
@@ -35,6 +36,16 @@ export const RELAY_ACTIONS = new Map([
 ]);
 const VALUE = /^[A-Za-z0-9_-]{1,40}$/;
 const cache = new Map();
+let cachedBytes = 0;
+function drop(key) { const old = cache.get(key); if (old) { cachedBytes -= old.body.length; cache.delete(key); } }
+function keep(key, body) {
+  const now = Date.now(); drop(key);
+  for (const [k, v] of cache) { if (now - v.at < TTL_MS) break; drop(k); } // em ordem de chegada: os vencidos estão no começo
+  cache.set(key, { at: now, body }); cachedBytes += body.length;
+  while (cache.size > MAX_ENTRIES || cachedBytes > MAX_TOTAL_BYTES) drop(cache.keys().next().value);
+}
+/** Para testes e diagnóstico. */
+export const relayCacheStats = () => ({ entries: cache.size, bytes: cachedBytes });
 
 export function buildRelayUrl({ baseUrl, username, password }, query = {}) {
   const action = typeof query.action === "string" ? query.action : "";
@@ -100,10 +111,7 @@ async function relayOnce(cred, url, { fetcher = safeGet } = {}) {
       const body = await readBody(res);
       const first = body.toString("utf8", 0, 64).trimStart()[0];
       if (first !== "[" && first !== "{") { lastStatus = 200; if (i < TRIES - 1) await new Promise((r) => setTimeout(r, 400)); continue; } // HTML/vazio
-      if (body.length <= MAX_CACHED_BYTES) {
-        cache.delete(key); cache.set(key, { at: Date.now(), body });
-        if (cache.size > MAX_ENTRIES) cache.delete(cache.keys().next().value);
-      }
+      if (body.length <= MAX_CACHED_BYTES) keep(key, body);
       return body;
     } finally { res.destroy(); }
   }
@@ -112,4 +120,4 @@ async function relayOnce(cred, url, { fetcher = safeGet } = {}) {
     : "Não foi possível consultar o servidor do provedor.");
 }
 
-export const forgetRelayCache = () => cache.clear();
+export const forgetRelayCache = () => { cache.clear(); cachedBytes = 0; };
