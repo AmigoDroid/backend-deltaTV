@@ -14,6 +14,7 @@ const SIZES = [10 * MB, 4 * MB]; // só no modo dividido: o Apps Script estoura 
 export const DRIVE_URL = /^https:\/\/script\.google\.com\/(a\/macros\/[a-z0-9.-]+|macros)\/s\/[A-Za-z0-9_-]{20,200}\/exec$/;
 export const DRIVE_FOLDER = "Backups DeltaTV"; const KEEP_DAYS = 30;
 const fail = (code, message) => new BackupError(code, message);
+const PERMISSION = "Falta dar uma permissão ao script. No editor do Google, escolha a função autorizar na barra de cima, clique em Executar e marque todas as caixinhas. Depois volte aqui e tente de novo, com o mesmo endereço.";
 const PUBLISH = "Publique de novo com \"Quem pode acessar: Qualquer pessoa\" e cole o endereço novo.";
 
 /** O código que a pessoa cola no script.google.com. A chave é só letras e números, então entra direto no texto. */
@@ -22,6 +23,13 @@ export const driveScript = (key) => `// Backup do DeltaTV no seu Google Drive.
 const CHAVE = "${key}";
 const PASTA = "${DRIVE_FOLDER}";
 const GUARDAR_DIAS = ${KEEP_DAYS};
+
+// Execute esta função uma vez, antes de publicar: ela pede as permissões e confere se está tudo certo.
+function autorizar() {
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
+  if (abrirEnvio(abrirPasta(), "teste", 1)) console.log("TUDO CERTO. Agora publique em Implantar e cole o endereço no painel.");
+  else console.log("FALTA O DRIVE API: na lateral esquerda, em Serviços, clique no +, escolha Drive API e Adicionar. Depois execute de novo.");
+}
 
 function doGet() {
   return ContentService.createTextOutput("Tudo certo. Copie este endereço e cole na tela de backup do DeltaTV.");
@@ -149,7 +157,7 @@ async function call(url, body) {
   if (data?.ok) return data;
   if (data?.codigo === "API") throw fail("DRIVE_API", "Falta ligar o serviço Drive API no script.");
   if (data?.codigo === "CHAVE") throw fail("DRIVE_KEY", "O script está com uma chave antiga. Copie o código de novo, cole no script e publique uma nova implantação.");
-  if (data?.erro) { const why = String(data.erro).replace(/\s+/g, " ").slice(0, 200); throw fail(/permiss/i.test(why) ? "DRIVE_ACCESS" : /quota|armazenamento|storage|space/i.test(why) ? "DRIVE_FULL" : "DRIVE_SCRIPT", `O Google recusou: ${why}`); }
+  if (data?.erro) { const why = String(data.erro).replace(/\s+/g, " ").slice(0, 200); if (/permiss/i.test(why)) throw fail("DRIVE_PERMISSION", PERMISSION); throw fail( /quota|armazenamento|storage|space/i.test(why) ? "DRIVE_FULL" : "DRIVE_SCRIPT", `O Google recusou: ${why}`); }
   if ([401, 403, 404].includes(r.status) || /accounts\.google\.com|ServiceLogin/.test(text)) throw fail("DRIVE_ACCESS", `O Google não deixou abrir o script. ${PUBLISH}`);
   throw fail("DRIVE_SCRIPT", `O script do Google não respondeu como esperado (código ${r.status}).`);
 }
@@ -174,7 +182,7 @@ async function putWhole(session, file, total, onPercent) {
   } finally { await fd.close(); }
 }
 
-/** Testa o endereço antes de ligar. `mode`: "whole" (arquivo inteiro), "api" (falta o serviço Drive API) ou "old" (código antigo). */
+/** Testa o endereço antes de ligar. `mode`: "whole" (arquivo inteiro), "api" (falta o serviço Drive API) ou "old" (código antigo). No envio pode sair também "permission". */
 export async function testDrive({ url, key }) { const r = await call(url, { chave: key, teste: true }); return { mode: r.versao !== 2 ? "old" : r.inteiro ? "whole" : "api" }; }
 export async function driveBackup(file, { url, key, onStep = () => {}, sizes = SIZES }) {
   const name = path.basename(file); const base = name.replace(/\.[a-z]+$/, ""); const day = /(\d{4}-\d\d-\d\d)/.exec(name)?.[1]; const total = (await fsp.stat(file)).size; const title = "Enviando ao Google Drive"; const common = { chave: key, base, nome: name, dia: day, tamanho: total };
@@ -182,7 +190,7 @@ export async function driveBackup(file, { url, key, onStep = () => {}, sizes = S
   try {
     const { envio } = await call(url, { ...common, acao: "inicio" }); const id = await putWhole(envio, file, total, (percent) => onStep(percent < 100 ? title : "Conferindo no Google Drive", percent));
     onStep("Conferindo no Google Drive", 100); await call(url, { ...common, acao: "fim", id }); return { parts: 1, size: total, mode: "whole" };
-  } catch (e) { if (!["DRIVE_API", "DRIVE_SCRIPT"].includes(e.code)) throw e; mode = e.code === "DRIVE_API" ? "api" : await testDrive({ url, key }).then((r) => r.mode, () => "old"); console.warn(`[backup] Drive: envio inteiro não deu (${e.message}); indo em partes`); }
+  } catch (e) { if (!["DRIVE_API", "DRIVE_SCRIPT", "DRIVE_PERMISSION"].includes(e.code)) throw e; mode = e.code === "DRIVE_API" ? "api" : e.code === "DRIVE_PERMISSION" ? "permission" : await testDrive({ url, key }).then((r) => r.mode, () => "old"); console.warn(`[backup] Drive: envio inteiro não deu (${e.message}); indo em partes`); }
   return { mode, ...await sendParts(file, {
     sizes, max: 60, tooBig: (e) => e.code === "DRIVE_SCRIPT", // memória ou tempo estourado no Google: tenta com partes menores
     sendOne: async ({ content, name: nome, number, parts }) => {

@@ -4,8 +4,8 @@ import fs from "node:fs"; import path from "node:path"; import vm from "node:vm"
  * e responde como o Google responde (POST → desvio 302 → GET com o resultado; envio inteiro em pedaços com 308 e Range).
  * `mode()` simula os problemas de verdade; `api()` diz se o serviço Drive API está ligado; `put()` estraga a resposta de um pedaço.
  */
-export function fakeGoogle({ code, dir, mode = () => "ok", limit = () => Infinity, api = () => true, put = () => null }) {
-  fs.mkdirSync(dir, { recursive: true }); const props = new Map(); const byId = new Map(); const answers = new Map(); const sessions = new Map(); const log = []; let n = 0;
+export function fakeGoogle({ code, dir, mode = () => "ok", limit = () => Infinity, api = () => true, put = () => null, scopes = () => ({ rede: true, drive: true }) }) {
+  fs.mkdirSync(dir, { recursive: true }); const props = new Map(); const byId = new Map(); const answers = new Map(); const sessions = new Map(); const log = []; const said = []; let n = 0;
   const iterate = (list) => { let i = 0; return { hasNext: () => i < list.length, next: () => list[i++] }; }; const alive = (x) => !x.trashed;
   const file = (parent, name, bytes) => { const id = `arquivo${++n}`; const to = path.join(parent.dir, name); fs.writeFileSync(to, bytes); const f = { id, trashed: false, created: new Date(), path: to, getId: () => id, getName: () => name, getSize: () => bytes.length, isTrashed: () => f.trashed, getDateCreated: () => f.created, setTrashed: () => { f.trashed = true; if (!parent.files.some((x) => x !== f && !x.trashed && x.getName() === name)) fs.rmSync(to, { force: true }); } }; parent.files.push(f); byId.set(id, f); return f; };
   const folder = (parentDir, name) => {
@@ -25,8 +25,10 @@ export function fakeGoogle({ code, dir, mode = () => "ok", limit = () => Infinit
     ContentService: { MimeType: { JSON: "json" }, createTextOutput: (text) => ({ text, setMimeType() { return this; } }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props.get(k) ?? null, setProperty: (k, v) => props.set(k, v) }) },
     Utilities: { base64Decode: (t) => new Int8Array(Buffer.from(t, "base64")), newBlob: (bytes, type, name) => ({ bytes, type, name }) },
-    ScriptApp: { getOAuthToken: () => "token-do-dono" }, UrlFetchApp: { fetch: open },
-    DriveApp: { getFolderById: get, getFileById: get, createFolder: (name) => { const d = folder(dir, name); roots.push(d); return d; } },
+    console: { log: (x) => said.push(x) },
+    ScriptApp: { AuthMode: { FULL: "FULL" }, getOAuthToken: () => "token-do-dono", requireAllScopes: (m) => { if (m !== "FULL") throw new Error("modo errado"); if (!scopes().rede || !scopes().drive) throw new Error("PEDIDO DE AUTORIZAÇÃO"); } },
+    UrlFetchApp: { fetch: (...a) => { if (!scopes().rede) throw new Error("Você não tem permissão para chamar UrlFetchApp.fetch. Permissões necessárias: https://www.googleapis.com/auth/script.external_request."); return open(...a); } },
+    DriveApp: { getFolderById: get, getFileById: get, createFolder: (name) => { if (!scopes().drive) throw new Error("You do not have permission to call DriveApp.createFolder."); const d = folder(dir, name); roots.push(d); return d; } },
   });
   const html = (status, text) => new Response(`<!doctype html><title>${text}</title>`, { status, headers: { "content-type": "text/html" } }); const go = (to) => new Response(null, { status: 302, headers: { location: to } });
   const receive = (u, init) => {
@@ -51,5 +53,7 @@ export function fakeGoogle({ code, dir, mode = () => "ok", limit = () => Infinit
   };
   /** O que a pessoa vê na pasta: caminho → arquivo. */
   const tree = () => roots.filter(alive).flatMap((d) => [...d.files.filter(alive).map((f) => f.getName()), ...d.folders.filter(alive).flatMap((x) => x.files.filter(alive).map((f) => `${x.getName()}/${f.getName()}`))]).sort();
-  return { fetch, roots, props, log, tree };
+  /** O botão Executar do editor do Google. */
+  const run = (name) => { said.length = 0; const ctx = sandbox(); vm.runInContext(code(), ctx); vm.runInContext(`${name}()`, ctx); return said.join("\n"); };
+  return { fetch, roots, props, log, tree, run };
 }
