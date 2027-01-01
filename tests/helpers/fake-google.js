@@ -14,7 +14,7 @@ export function fakeGoogle({ code, dir, mode = () => "ok", limit = () => Infinit
       getFiles: () => iterate(d.files.filter(alive)), getFolders: () => iterate(d.folders.filter(alive)), getFoldersByName: (x) => iterate(d.folders.filter((y) => y.getName() === x)), createFolder: (x) => { const y = folder(at, x); d.folders.push(y); return y; }, createFile: (blob) => file(d, blob.name, Buffer.from(blob.bytes)) };
     byId.set(id, d); return d;
   };
-  const roots = []; const get = (id) => { if (!byId.has(id)) throw new Error("não encontrado"); return byId.get(id); };
+  const roots = []; const get = (id) => { if (!scopes().drive) throw new Error("You do not have permission to call DriveApp.getFolderById."); if (!byId.has(id)) throw new Error("não encontrado"); return byId.get(id); };
   const answer = (status, text, headers = {}) => ({ getResponseCode: () => status, getContentText: () => text, getHeaders: () => headers });
   const open = (url, o) => {
     if (url !== "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id" || o.method !== "post" || o.headers.Authorization !== "Bearer token-do-dono") return answer(400, "pedido errado");
@@ -25,8 +25,8 @@ export function fakeGoogle({ code, dir, mode = () => "ok", limit = () => Infinit
     ContentService: { MimeType: { JSON: "json" }, createTextOutput: (text) => ({ text, setMimeType() { return this; } }) },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props.get(k) ?? null, setProperty: (k, v) => props.set(k, v) }) },
     Utilities: { base64Decode: (t) => new Int8Array(Buffer.from(t, "base64")), newBlob: (bytes, type, name) => ({ bytes, type, name }) },
-    console: { log: (x) => said.push(x) },
-    ScriptApp: { AuthMode: { FULL: "FULL" }, getOAuthToken: () => "token-do-dono", requireAllScopes: (m) => { if (m !== "FULL") throw new Error("modo errado"); if (!scopes().rede || !scopes().drive) throw new Error("PEDIDO DE AUTORIZAÇÃO"); } },
+    console: { log: (x) => said.push(x) }, HtmlService: { createHtmlOutput: (text) => ({ text, setTitle() { return this; } }) },
+    ScriptApp: { AuthMode: { FULL: "FULL" }, getAuthorizationInfo: () => ({ getAuthorizationUrl: () => (scopes().rede && scopes().drive ? null : "https://script.google.com/macros/d/x/auth?a=1&b=\"2") }), getOAuthToken: () => "token-do-dono", requireAllScopes: (m) => { if (m !== "FULL") throw new Error("modo errado"); if (!scopes().rede || !scopes().drive) throw new Error("PEDIDO DE AUTORIZAÇÃO"); } },
     UrlFetchApp: { fetch: (...a) => { if (!scopes().rede) throw new Error("Você não tem permissão para chamar UrlFetchApp.fetch. Permissões necessárias: https://www.googleapis.com/auth/script.external_request."); return open(...a); } },
     DriveApp: { getFolderById: get, getFileById: get, createFolder: (name) => { if (!scopes().drive) throw new Error("You do not have permission to call DriveApp.createFolder."); const d = folder(dir, name); roots.push(d); return d; } },
   });
@@ -55,5 +55,6 @@ export function fakeGoogle({ code, dir, mode = () => "ok", limit = () => Infinit
   const tree = () => roots.filter(alive).flatMap((d) => [...d.files.filter(alive).map((f) => f.getName()), ...d.folders.filter(alive).flatMap((x) => x.files.filter(alive).map((f) => `${x.getName()}/${f.getName()}`))]).sort();
   /** O botão Executar do editor do Google. */
   const run = (name) => { said.length = 0; const ctx = sandbox(); vm.runInContext(code(), ctx); vm.runInContext(`${name}()`, ctx); return said.join("\n"); };
-  return { fetch, roots, props, log, tree, run };
+  const page = () => { const ctx = sandbox(); vm.runInContext(code(), ctx); return ctx.doGet().text; };
+  return { fetch, roots, props, log, tree, run, page, said };
 }

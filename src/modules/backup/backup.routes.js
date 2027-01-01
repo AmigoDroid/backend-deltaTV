@@ -19,6 +19,7 @@ backupRoutes.post("/run", validate({ body: z.object({ packages: z.boolean().defa
 backupRoutes.post("/files/:name/link", validate({ params: named }), async (req, res) => res.json(await svc.makeLink(req.valid.params.name, actorOf(req))));
 backupRoutes.post("/files/:name/send/:way", validate({ params: named.extend({ way: z.enum(["mail", "drive"]) }) }), async (req, res) => res.status(202).json({ job: await svc.startSend(req.valid.params.name, req.valid.params.way) }));
 backupRoutes.get("/drive", async (_req, res) => res.json(await svc.driveCode()));
+backupRoutes.post("/drive/check", async (_req, res) => res.json(await svc.checkDrive()));
 backupRoutes.put("/drive", validate({ body: z.object({ url: z.string().trim().max(400).nullable(), accountPassword: account }).strict() }), async (req, res) => res.json(await svc.saveDrive(req.valid.body, actorOf(req))));
 backupRoutes.post("/files/:name/delete", validate({ params: named, body: z.object({ accountPassword: account }).strict() }), async (req, res) => { await svc.removeFile(req.valid.params.name, req.valid.body.accountPassword, actorOf(req)); res.json(await svc.overview()); });
 backupRoutes.post("/files/:name/check", validate({ params: named, body: z.object({ password: z.string().max(200).default("") }).strict() }), async (req, res) => res.status(202).json({ job: await svc.startCheck(req.valid.params.name, req.valid.body.password) }));

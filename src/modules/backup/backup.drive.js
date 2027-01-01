@@ -14,7 +14,7 @@ const SIZES = [10 * MB, 4 * MB]; // só no modo dividido: o Apps Script estoura 
 export const DRIVE_URL = /^https:\/\/script\.google\.com\/(a\/macros\/[a-z0-9.-]+|macros)\/s\/[A-Za-z0-9_-]{20,200}\/exec$/;
 export const DRIVE_FOLDER = "Backups DeltaTV"; const KEEP_DAYS = 30;
 const fail = (code, message) => new BackupError(code, message);
-const PERMISSION = "Falta dar uma permissão ao script. No editor do Google, escolha a função autorizar na barra de cima, clique em Executar e marque todas as caixinhas. Depois volte aqui e tente de novo, com o mesmo endereço.";
+const PERMISSION = "Falta dar uma permissão ao script. Abra o endereço dele no navegador, clique em Dar permissão e marque todas as caixinhas.";
 const PUBLISH = "Publique de novo com \"Quem pode acessar: Qualquer pessoa\" e cole o endereço novo.";
 
 /** O código que a pessoa cola no script.google.com. A chave é só letras e números, então entra direto no texto. */
@@ -24,15 +24,39 @@ const CHAVE = "${key}";
 const PASTA = "${DRIVE_FOLDER}";
 const GUARDAR_DIAS = ${KEEP_DAYS};
 
-// Execute esta função uma vez, antes de publicar: ela pede as permissões e confere se está tudo certo.
-function autorizar() {
-  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
-  if (abrirEnvio(abrirPasta(), "teste", 1)) console.log("TUDO CERTO. Agora publique em Implantar e cole o endereço no painel.");
-  else console.log("FALTA O DRIVE API: na lateral esquerda, em Serviços, clique no +, escolha Drive API e Adicionar. Depois execute de novo.");
+// Abra o endereço do script no navegador: esta página diz se está tudo certo e, se faltar permissão, mostra o botão.
+function doGet() {
+  const s = situacao();
+  const limpo = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+  const botao = s.link ? '<p><a class="b" target="_blank" href="' + limpo(s.link) + '">Dar permissão</a></p><p>Marque todas as caixinhas. Depois volte aqui e recarregue a página.</p>' : "";
+  const textos = {
+    ok: "<h1>TUDO CERTO</h1><p>Cole na tela de backup do DeltaTV o endereço que você copiou em Implantar.</p>",
+    api: "<h1>Falta o Drive API</h1><p>No editor do script, em Serviços, clique no +, escolha Drive API e Adicionar. Espere um minuto e recarregue esta página.</p>",
+    permissao: "<h1>Falta uma permissão</h1>" + (botao || "<p>No editor do script, publique outra Nova implantação e abra o endereço novo.</p>"),
+    erro: "<h1>O Google recusou</h1>" + botao,
+  };
+  const detalhe = s.motivo ? "<p><small>" + limpo(s.motivo) + "</small></p>" : "";
+  return HtmlService.createHtmlOutput("<style>body{font:18px/1.5 sans-serif;max-width:560px;margin:40px auto;padding:0 16px}.b{display:inline-block;background:#1a73e8;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none}small{color:#666}</style>" + textos[s.nome] + detalhe).setTitle("Backup DeltaTV");
 }
 
-function doGet() {
-  return ContentService.createTextOutput("Tudo certo. Copie este endereço e cole na tela de backup do DeltaTV.");
+// O mesmo teste, pelo botão Executar do editor.
+function autorizar() {
+  const s = situacao();
+  if (s.nome === "ok") console.log("TUDO CERTO. Agora publique em Implantar e cole o endereço no painel.");
+  else if (s.nome === "api") console.log("FALTA O DRIVE API: na lateral esquerda, em Serviços, clique no +, escolha Drive API e Adicionar. Depois execute de novo.");
+  else console.log("FALTA PERMISSÃO. Abra este endereço no navegador, marque tudo e execute de novo: " + (s.link || "(sem endereço) " + s.motivo));
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
+}
+
+function situacao() {
+  let link = null;
+  try { link = ScriptApp.getAuthorizationInfo(ScriptApp.AuthMode.FULL).getAuthorizationUrl(); } catch (erro) { /* segue sem o botão */ }
+  try {
+    return { nome: abrirEnvio(abrirPasta(), "teste", 1) ? "ok" : "api" };
+  } catch (erro) {
+    const motivo = String((erro && erro.message) || erro);
+    return { nome: /permiss|autoriza|authoriz/i.test(motivo) ? "permissao" : "erro", link: link, motivo: motivo };
+  }
 }
 
 function doPost(e) {
@@ -48,13 +72,18 @@ function doPost(e) {
 function receber(p) {
   if (p.chave !== CHAVE) return { ok: false, codigo: "CHAVE" };
   const pasta = abrirPasta();
-  if (p.teste) return { ok: true, versao: 2, inteiro: !!abrirEnvio(pasta, "teste", 1) };
+  if (p.teste) {
+    const s = situacao();
+    return { ok: true, versao: 2, inteiro: s.nome === "ok", falta: s.nome, motivo: s.motivo, link: s.link };
+  }
   const dia = pastaDoDia(pasta, p.dia);
 
   // Arquivo inteiro: abre o envio e, no fim, confere e arruma a casa.
   if (p.acao === "inicio") {
-    const envio = abrirEnvio(dia, p.nome, p.tamanho);
-    return envio ? { ok: true, envio: envio } : { ok: false, codigo: "API" };
+    // Sem a permissão ou sem o Drive API, o painel manda em partes, para a mesma pasta do dia.
+    const s = situacao();
+    if (s.nome === "permissao" || s.nome === "api") return { ok: false, codigo: "API", falta: s.nome };
+    return { ok: true, envio: abrirEnvio(dia, p.nome, p.tamanho) };
   }
   if (p.acao === "fim") {
     const novo = DriveApp.getFileById(p.id);
@@ -155,9 +184,9 @@ async function call(url, body) {
   } catch (e) { if (e instanceof BackupError) throw e; throw fail("DRIVE_NETWORK", e.name === "TimeoutError" ? "O Google demorou demais para responder." : "Não deu para falar com o Google agora."); }
   let data; try { data = JSON.parse(text); } catch { data = null; }
   if (data?.ok) return data;
-  if (data?.codigo === "API") throw fail("DRIVE_API", "Falta ligar o serviço Drive API no script.");
+  if (data?.codigo === "API") throw data.falta === "permissao" ? fail("DRIVE_PERMISSION", PERMISSION) : fail("DRIVE_API", "Falta ligar o serviço Drive API no script.");
   if (data?.codigo === "CHAVE") throw fail("DRIVE_KEY", "O script está com uma chave antiga. Copie o código de novo, cole no script e publique uma nova implantação.");
-  if (data?.erro) { const why = String(data.erro).replace(/\s+/g, " ").slice(0, 200); if (/permiss/i.test(why)) throw fail("DRIVE_PERMISSION", PERMISSION); throw fail( /quota|armazenamento|storage|space/i.test(why) ? "DRIVE_FULL" : "DRIVE_SCRIPT", `O Google recusou: ${why}`); }
+  if (data?.erro) { const why = String(data.erro).replace(/\s+/g, " ").slice(0, 200); if (/permiss|autoriza|authoriz/i.test(why)) throw fail("DRIVE_PERMISSION", PERMISSION); throw fail( /quota|armazenamento|storage|space/i.test(why) ? "DRIVE_FULL" : "DRIVE_SCRIPT", `O Google recusou: ${why}`); }
   if ([401, 403, 404].includes(r.status) || /accounts\.google\.com|ServiceLogin/.test(text)) throw fail("DRIVE_ACCESS", `O Google não deixou abrir o script. ${PUBLISH}`);
   throw fail("DRIVE_SCRIPT", `O script do Google não respondeu como esperado (código ${r.status}).`);
 }
@@ -182,8 +211,8 @@ async function putWhole(session, file, total, onPercent) {
   } finally { await fd.close(); }
 }
 
-/** Testa o endereço antes de ligar. `mode`: "whole" (arquivo inteiro), "api" (falta o serviço Drive API) ou "old" (código antigo). No envio pode sair também "permission". */
-export async function testDrive({ url, key }) { const r = await call(url, { chave: key, teste: true }); return { mode: r.versao !== 2 ? "old" : r.inteiro ? "whole" : "api" }; }
+/** Testa o endereço antes de ligar. `link`: a página do Google que dá a permissão que falta. `mode`: "whole" (arquivo inteiro), "api" (falta o serviço Drive API), "permission" (falta permissão) ou "old" (código antigo). Só "whole" vai inteiro; os outros vão em partes. */
+export async function testDrive({ url, key }) { const r = await call(url, { chave: key, teste: true }); const mode = r.versao !== 2 ? "old" : r.inteiro ? "whole" : r.falta === "permissao" ? "permission" : "api"; return { mode, link: mode === "permission" && /^https:\/\/(script|accounts)\.google\.com\//.test(r.link) ? r.link : null }; }
 export async function driveBackup(file, { url, key, onStep = () => {}, sizes = SIZES }) {
   const name = path.basename(file); const base = name.replace(/\.[a-z]+$/, ""); const day = /(\d{4}-\d\d-\d\d)/.exec(name)?.[1]; const total = (await fsp.stat(file)).size; const title = "Enviando ao Google Drive"; const common = { chave: key, base, nome: name, dia: day, tamanho: total };
   onStep(title, 0); let mode;

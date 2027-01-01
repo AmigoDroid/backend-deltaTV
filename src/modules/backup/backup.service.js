@@ -125,12 +125,18 @@ async function makeCode() {
 }
 /** Liga (com um teste de verdade antes de salvar) ou desliga. */
 export async function saveDrive({ url, accountPassword }, actor) {
-  await confirmAccount(actor, accountPassword); const c = await readConfig(); let mode;
+  await confirmAccount(actor, accountPassword); const c = await readConfig(); let mode; let link = null;
   if (url) {
-    if (!c.driveKeyEnc) throw bad(422, "DRIVE_CODE", "Copie o código do script primeiro."); ({ mode } = await testDrive({ url, key: decryptSecret(c.driveKeyEnc) }).catch((e) => { throw asApp(e); }));
+    if (!c.driveKeyEnc) throw bad(422, "DRIVE_CODE", "Copie o código do script primeiro."); ({ mode, link } = await testDrive({ url, key: decryptSecret(c.driveKeyEnc) }).catch((e) => { throw asApp(e); }));
   }
   await PlatformSetting.upsert({ key: KEY, value: { ...c, driveUrlEnc: url ? encryptSecret(url) : undefined } }); saveState({ drive: url ? { ...readState().drive, error: null, day: null, mode } : null }); // dia zerado: o backup de hoje já vai no próximo ciclo
-  await audit({ actor, action: url ? "backup.drive.on" : "backup.drive.off", entityType: "backup" }); return overview();
+  await audit({ actor, action: url ? "backup.drive.on" : "backup.drive.off", entityType: "backup" }); return withLink(await overview(), link);
+}
+const withLink = (o, link) => ({ ...o, drive: { ...o.drive, link } });
+/** Botão "Conferir": pergunta ao script se ainda falta alguma coisa, sem precisar enviar um backup. */
+export async function checkDrive() {
+  const d = driveOf(await readConfig()); if (!d) throw bad(422, "DRIVE_OFF", "Ligue o Google Drive primeiro.");
+  const { mode, link } = await testDrive(d).catch((e) => { throw asApp(e); }); saveState({ drive: { ...readState().drive, mode } }); return withLink(await overview(), link);
 }
 /**
  * Chamado de tempos em tempos: um backup por dia, depois das 4h, e a cópia para o e-mail e o Drive. Se a VPS estava desligada na hora, faz quando voltar.

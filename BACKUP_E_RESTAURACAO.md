@@ -6,7 +6,7 @@ Painel do admin → **Configurações → Backup e restauração** (só o supera
 1. Crie a senha do backup e anote fora da VPS. Sem ela ninguém abre o arquivo.
 2. O primeiro backup é feito na hora. Depois, um por dia, a partir das 4h. Ficam os 7 últimos automáticos e os 5 últimos manuais.
 3. O backup da madrugada vai anexado para o e-mail do superadmin. Precisa do envio de e-mail configurado (`SMTP_HOST` e `MAIL_FROM` no `.env`). Toque em **Enviar por e-mail** em um backup da lista para ver se chega.
-4. **Google Drive** (não precisa de conta no Google Cloud): em **Cópias fora desta VPS → Google Drive → Ligar**, siga os passos da tela. Se o Google reclamar de permissão, execute de novo a função `autorizar` no editor e marque todas as caixinhas. Um script na sua conta Google recebe o arquivo e guarda na pasta "Backups DeltaTV", com uma pasta por dia, por 30 dias. O arquivo vai inteiro. O código do script tem uma chave secreta: não mande para ninguém.
+4. **Google Drive** (não precisa de conta no Google Cloud): em **Cópias fora desta VPS → Google Drive → Ligar**, siga os passos da tela. Se faltar permissão, o painel mostra o botão **Dar permissão**; marque todas as caixinhas e clique em **Conferir**. Abrir o endereço do script no navegador também mostra o que falta. Um script na sua conta Google recebe o arquivo e guarda na pasta "Backups DeltaTV", com uma pasta por dia, por 30 dias. O arquivo vai inteiro. O código do script tem uma chave secreta: não mande para ninguém.
 5. Por e-mail, backup grande vai em partes. Para restaurar, selecione todas juntas.
 
 Se nenhum dos dois estiver ligado, baixe um arquivo de vez em quando: os que ficam só na VPS se perdem com ela.
